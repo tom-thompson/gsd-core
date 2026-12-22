@@ -37,7 +37,7 @@ Orchestrator coordinates, not executes. Each subagent loads the full execute-pla
 **Fallback rule:** If a spawned agent completes its work (commits visible, SUMMARY.md exists) but
 the orchestrator never receives the completion signal, treat it as successful based on spot-checks
 and continue to the next wave/plan. Never block indefinitely waiting for a signal — always verify
-via filesystem and git state.
+via filesystem and check-in state.
 </runtime_compatibility>
 
 <required_reading>
@@ -113,13 +113,13 @@ Reset the wave-failure tally (#4915). Fenced `bash` blocks are separate shells, 
 
 ```bash
 # gsd-handoff:begin wave-failure-reset
-_GSD_HANDOFF="$( { git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/gsd-$(pwd | cksum | cut -d' ' -f1)"; } )/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
+_GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
 : > "$_GSD_HANDOFF/wave-failures"
 : > "$_GSD_HANDOFF/pre-merge-head"
 # gsd-handoff:end wave-failure-reset
 ```
 
-Read runtime/worktree config and fail closed before any executor dispatch:
+Read runtime/executor-checkout config and fail closed before any executor dispatch:
 
 ```bash
 RUNTIME=$(gsd_run query config-get runtime --default claude --raw 2>/dev/null || echo "claude")
@@ -136,23 +136,22 @@ EXECUTOR_STALL_THRESHOLD_MINUTES=$(gsd_run query config-get executor.stall_thres
 
 `ISOLATION` — not `RUNTIME` — is the ONLY fan-out branch point; **never add a `RUNTIME = "codex"` test here.** Per-host dispatch detail lives in `execute-phase/steps/executor-isolation-dispatch.md` (read from step 3).
 
-If the project uses git submodules, worktree isolation is unsafe **only when a plan touches a submodule path** — the executor commit protocol cannot correctly handle submodule commits inside isolated worktrees. Compute submodule paths once and intersect them per-plan with the plan's declared `files_modified` frontmatter.
+If the project contains nested Fossil checkouts (child directories that hold their own checkout DB, `.fslckout` or `_FOSSIL_`; Fossil has no submodules), checkout isolation is unsafe **only when a plan touches one of those paths** — the executor commit protocol cannot commit into a nested repository from an executor checkout. Compute the paths once and intersect them per-plan with the plan's declared `files_modified` frontmatter.
 
 ```bash
-# Parse submodule paths from .gitmodules once (empty if no .gitmodules).
-# SUBMODULE_PATHS is a newline-separated list of repo-relative paths.
-if [ -f .gitmodules ]; then
-  SUBMODULE_PATHS=$(git config --file .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}')
-else
-  SUBMODULE_PATHS=""
-fi
+# SUBMODULE_PATHS is a newline-separated list of repo-relative paths (empty when there are none).
+# detectSubRepos lists child directories holding their own Fossil checkout DB
+# (.fslckout or _FOSSIL_); --pick joins them with commas. Empty when there are none.
+SUBMODULE_PATHS=$(gsd_run init new-project --pick sub_repos_detected 2>/dev/null | tr ',' '\n' | grep -v '^[[:space:]]*$')
 ```
 
-`SUBMODULE_PATHS` is exported to the `execute_waves` step, where the per-plan decision happens (see "Per-plan worktree decision" sub-step inside `execute_waves`). The decision is per-plan because different plans in the same wave can touch different files — only plans whose paths intersect a submodule must drop worktree isolation; plans nowhere near a submodule keep parallel isolation.
+`SUBMODULE_PATHS` is exported to the `execute_waves` step, where the per-plan decision happens (see "Per-plan checkout decision" sub-step inside `execute_waves`). The decision is per-plan because different plans in the same wave can touch different files — only plans whose paths intersect a nested repository must drop checkout isolation; plans nowhere near one keep parallel isolation.
 
-When `USE_WORKTREES` is `false`, `ISOLATION` is forced to `none`: executors run sequentially on the main working tree. The per-plan decision below has no effect when worktrees are project-disabled.
+When `USE_WORKTREES` is `false`, `ISOLATION` is forced to `none`: executors run sequentially on the main checkout. The per-plan decision below has no effect when executor checkouts are project-disabled.
 
-`USE_WORKTREES` and `ISOLATION` are also reset for the run when `worktree base-check` detects the orchestrator HEAD has diverged from the worktree fork base (#683) — read and follow `execute-phase/steps/worktree-base-check.md` for the degrade semantics and the `worktree.baseRef:"head"` escape hatch (#3659).
+`USE_WORKTREES` and `ISOLATION` are also reset for the run when `gsd_run checkout base-check` detects the main checkout is not on the default-branch tip (#683) — read and follow `execute-phase/steps/worktree-base-check.md` for the degrade semantics.
+
+**Ticket sync (Fossil tickets):** run the Guard block of `execute-phase/steps/ticket-sync.md` once now and keep its `TICKETS_ON` value; the same file owns the plan-start, blocked, after-merge and all-plans-merged ticket updates referenced below. They are advisory and skip quietly when the ticket schema is not installed.
 
 Read context window size for adaptive prompt enrichment:
 
@@ -244,7 +243,7 @@ if [ "$TDD_MODE" = "true" ]; then
     # zero-pad tolerant (#4003, #4619, #4748), this branch only. A padded literal grep
     # hard-halted on a correct unpadded RED commit.
     # #4379: this pathspec IS the gate's definition of "a test file". Bare globs match at
-    # every depth; `tests/`, `__tests__/`, `test_*.py` are root-anchored in git, so each
+    # every depth; `tests/`, `__tests__/`, `test_*.py` are root-anchored in the pathspec, so each
     # has a nested twin (#5181). Not widened to ordinary source. Trade-offs, the Rust gap:
     # references/tdd.md § Create first test file.
 
@@ -300,31 +299,29 @@ Check `branching_strategy` from init:
 
 **"phase" or "milestone":** Use pre-computed `branch_name` from init.
 
-Fork the new phase branch off `origin/HEAD` (the project's default branch), not the current HEAD — otherwise consecutive phases compound and stay unpushed (#2916). If `$BRANCH_NAME` already exists locally, reuse it as-is.
+Fork the new phase branch off the project's default branch (`trunk` unless the repository's `main-branch` setting or `vcs.base_branch` says otherwise), not the current check-in — otherwise consecutive phases compound and stay unsynced (#2916). If `$BRANCH_NAME` already exists, reuse it as-is.
 
 ```bash
-DEFAULT_BRANCH=$(gsd_run query git.base-branch 2>/dev/null \
-  || git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' \
-  || echo main)
+DEFAULT_BRANCH=$(gsd_run vcs default-branch --raw 2>/dev/null || echo trunk)
 
-if git show-ref --verify --quiet "refs/heads/$BRANCH_NAME"; then
-  git switch "$BRANCH_NAME" || { echo "ERROR: Could not switch to existing branch '$BRANCH_NAME'." >&2; exit 1; }
+if gsd_run vcs resolve "$BRANCH_NAME" --raw >/dev/null 2>&1; then
+  gsd_run vcs update "$BRANCH_NAME" >/dev/null || { echo "ERROR: Could not switch to existing branch '$BRANCH_NAME'." >&2; exit 1; }
 else
-  if ! git fetch --quiet origin "$DEFAULT_BRANCH"; then  # #2916
-    git show-ref --verify --quiet "refs/remotes/origin/$DEFAULT_BRANCH" \
-      || { echo "ERROR: fetch origin/$DEFAULT_BRANCH failed and no local copy exists. Refusing to create '$BRANCH_NAME' off current HEAD (#2916)." >&2; exit 1; }
-    echo "WARNING: fetch origin/$DEFAULT_BRANCH failed; using local copy as base." >&2
+  # #2916: bring the default branch up to date first when the repository has a remote.
+  _REMOTE=$(fossil remote 2>/dev/null || true)
+  if [ -n "$_REMOTE" ] && [ "$_REMOTE" != "off" ]; then
+    gsd_run vcs sync >/dev/null 2>&1 || echo "WARNING: fossil sync failed; using the local $DEFAULT_BRANCH as base." >&2
   fi
-  if [ -n "$(git status --porcelain)" ]; then
-    echo "WARNING: Uncommitted changes will be carried onto '$BRANCH_NAME' (branched off origin/$DEFAULT_BRANCH, not previous HEAD)."
-  else
-    git switch --quiet "$DEFAULT_BRANCH" 2>/dev/null && git merge --ff-only --quiet "origin/$DEFAULT_BRANCH" 2>/dev/null || true
+  gsd_run vcs resolve "$DEFAULT_BRANCH" --raw >/dev/null 2>&1 \
+    || { echo "ERROR: default branch '$DEFAULT_BRANCH' does not resolve. Refusing to create '$BRANCH_NAME' off the current check-in (#2916)." >&2; exit 1; }
+  if [ "$(gsd_run vcs is-clean --raw 2>/dev/null)" = false ]; then
+    echo "WARNING: Uncommitted changes will be carried onto '$BRANCH_NAME' (branched off $DEFAULT_BRANCH, not the previous check-in)."
   fi
-  # Pinned base (#2916); --no-track (#2498). #2639: warn if local ahead of origin.
-  AHEAD=$(git rev-list --count "origin/$DEFAULT_BRANCH..$DEFAULT_BRANCH" 2>/dev/null || echo 0)
-  [ "$AHEAD" != "0" ] && [ -n "$AHEAD" ] && echo "WARNING: $DEFAULT_BRANCH is $AHEAD ahead of origin — '$BRANCH_NAME' won't include those commits (#2639)." >&2
-  git checkout -b "$BRANCH_NAME" "origin/$DEFAULT_BRANCH" --no-track \
-    || { echo "ERROR: Could not create '$BRANCH_NAME' from origin/$DEFAULT_BRANCH (#2916)." >&2; exit 1; }
+  # Pinned base (#2916): the branch starts at the default-branch tip, then the checkout moves onto it.
+  # #2639: the base is the LOCAL $DEFAULT_BRANCH (after the sync above), so check-ins not yet synced to the remote are on the new branch, never silently missing from it.
+  fossil branch new "$BRANCH_NAME" "$DEFAULT_BRANCH" --nosync >/dev/null \
+    || { echo "ERROR: Could not create '$BRANCH_NAME' from $DEFAULT_BRANCH (#2916)." >&2; exit 1; }
+  gsd_run vcs update "$BRANCH_NAME" >/dev/null || { echo "ERROR: Could not switch to '$BRANCH_NAME'." >&2; exit 1; }
 fi
 ```
 
@@ -449,76 +446,70 @@ Execute each selected wave in sequence. Within a wave: parallel if `PARALLELIZAT
 
 **Orchestrator cwd-drift guard (FIRST ACTION at execute_waves entry — #48):**
 
-A prior `Agent(isolation="worktree")` dispatch can silently leave the orchestrator's
-cwd inside an agent worktree (or a subdirectory of one). Every subsequent
-orchestrator-side git call would then target the wrong tree — this is how a wrong-base
-merge nearly shipped ~1000 files. Resolve the *worktree root* (so a subdirectory cwd
-cannot skew the check) and refuse if it is an agent worktree. The discriminator is the
-per-agent branch namespace `agent-`/`worktree-agent-`/`worktree-wf_`, NOT the path: the
-orchestrator may itself be legitimately invoked from a feature worktree under
-`.claude/worktrees/`, so a path-substring refusal would break legitimate runs. Do NOT
-pin to `git worktree list`'s first entry — that is the main worktree, the wrong target
-when the orchestrator legitimately runs from a feature worktree.
+A prior dispatch (an executor told to `cd` into its checkout, or a recovery step) can silently
+leave the orchestrator's cwd inside an executor checkout (or a subdirectory of one). Every
+subsequent orchestrator-side fossil call would then target the wrong checkout — this is how a
+wrong-base merge nearly shipped ~1000 files. Resolve the *checkout root* (so a subdirectory cwd
+cannot skew the check) and refuse if it is an executor checkout. The discriminator is GSD's
+executor marker `.gsd-checkout.json` at the checkout root (written by `gsd_run checkout create`),
+NOT the path or the branch name: the orchestrator may itself legitimately run from a second,
+unmarked `fossil open` of the repository on a feature branch, which is its own main checkout.
 
 ```bash
 # gsd:guard=orchestrator-cwd-drift
-[ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = true ] && ORCHESTRATOR_WT=$(gsd_run query project-context --raw 2>/dev/null) && [ -n "$ORCHESTRATOR_WT" ] || {
-  echo "FATAL: execute_waves entry is not inside a git worktree (#48)." >&2; exit 1; }
-ORCH_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null)
-if printf '%s' "$ORCH_BRANCH" | grep -Eq '^((worktree-)?agent-|worktree-wf_)'; then
-  echo "FATAL: orchestrator cwd is inside an agent worktree (branch '$ORCH_BRANCH', root '$ORCHESTRATOR_WT') — refusing to execute waves (#48). A prior isolation=\"worktree\" dispatch drifted the cwd; re-run from the orchestrator's own worktree." >&2
+gsd_run vcs root --raw >/dev/null 2>&1 && ORCHESTRATOR_WT=$(gsd_run query project-context --raw 2>/dev/null) && [ -n "$ORCHESTRATOR_WT" ] || {
+  echo "FATAL: execute_waves entry is not inside a Fossil checkout (#48)." >&2; exit 1; }
+ORCH_BRANCH=$(gsd_run vcs branch --raw 2>/dev/null)
+_ORCH_CKOUT=$(gsd_run vcs root --raw 2>/dev/null)
+if [ -n "$_ORCH_CKOUT" ] && [ -f "$_ORCH_CKOUT/.gsd-checkout.json" ]; then
+  echo "FATAL: orchestrator cwd is inside an executor checkout (branch '$ORCH_BRANCH', root '$_ORCH_CKOUT') — refusing to execute waves (#48). A prior dispatch drifted the cwd; re-run from the main checkout named in $_ORCH_CKOUT/.gsd-checkout.json." >&2
   # #1856 handoff: the refusal above is correct, but on its own it is a dead end —
-  # this worktree may hold committed fixes AND uncommitted work, and "re-run from
-  # the orchestrator's worktree" silently means abandoning them. Report exactly
+  # this checkout may hold committed fixes AND uncommitted work, and "re-run from
+  # the main checkout" silently means abandoning them. Report exactly
   # what is stranded and how to integrate it. Every command here is DIAGNOSTIC:
   # each is `|| true`-guarded so a failure degrades to the plain refusal above
   # rather than crashing before the message prints.
-  _WT_BASE=""
-  for _ref in "$(git rev-parse --abbrev-ref --symbolic-full-name '@{u}' 2>/dev/null || true)" \
-              origin/next origin/main next main; do
-    [ -n "$_ref" ] || continue
-    if git rev-parse --verify --quiet "$_ref" >/dev/null 2>&1; then _WT_BASE="$_ref"; break; fi
-  done
+  _WT_BASE=$(gsd_run vcs default-branch --raw 2>/dev/null || true)
   _WT_AHEAD=""
-  [ -n "$_WT_BASE" ] && _WT_AHEAD=$(git rev-list --count "$_WT_BASE..HEAD" 2>/dev/null || true)
+  [ -n "$_WT_BASE" ] && _WT_AHEAD=$(gsd_run vcs count "$_WT_BASE" current --raw 2>/dev/null || true)
   # Count BEFORE truncating, so a long list reports its true size rather than
   # under-reporting what is stranded — which is the whole point of this report.
-  _WT_DIRTY_ALL=$(git status --porcelain 2>/dev/null || true)
+  _WT_DIRTY_ALL=$(gsd_run vcs status --raw 2>/dev/null || true)
   _WT_DIRTY_N=0
   [ -n "$_WT_DIRTY_ALL" ] && _WT_DIRTY_N=$(printf '%s\n' "$_WT_DIRTY_ALL" | wc -l | tr -d ' ')
   _WT_HAS_COMMITS=0
   [ -n "$_WT_AHEAD" ] && [ "$_WT_AHEAD" -gt 0 ] 2>/dev/null && _WT_HAS_COMMITS=1
 
   echo "" >&2
-  echo "── Handoff: what is in this worktree (#1856) ──" >&2
+  echo "── Handoff: what is in this checkout (#1856) ──" >&2
   if [ "$_WT_HAS_COMMITS" -eq 1 ]; then
-    echo "  $_WT_AHEAD commit(s) on '$ORCH_BRANCH' not on '$_WT_BASE':" >&2
-    git log --oneline --no-decorate "$_WT_BASE..HEAD" 2>/dev/null | head -20 | sed 's/^/    /' >&2 || true
+    echo "  $_WT_AHEAD check-in(s) on '$ORCH_BRANCH' not on '$_WT_BASE':" >&2
+    gsd_run vcs log --branch "$ORCH_BRANCH" --limit 20 --raw 2>/dev/null | sed 's/^/    /' >&2 || true
     [ "$_WT_AHEAD" -gt 20 ] 2>/dev/null && echo "    … and $((_WT_AHEAD - 20)) more" >&2
-    echo "  These live ONLY on this branch. Switching away without integrating loses them." >&2
+    echo "  These live ONLY on this branch until it is merged into '$_WT_BASE'." >&2
   fi
   if [ -n "$_WT_DIRTY_ALL" ]; then
-    echo "  $_WT_DIRTY_N uncommitted change(s) still in this worktree:" >&2
+    echo "  $_WT_DIRTY_N uncommitted change(s) still in this checkout:" >&2
     printf '%s\n' "$_WT_DIRTY_ALL" | head -20 | sed 's/^/    /' >&2
     [ "$_WT_DIRTY_N" -gt 20 ] 2>/dev/null && echo "    … and $((_WT_DIRTY_N - 20)) more" >&2
   fi
   if [ "$_WT_HAS_COMMITS" -eq 1 ] || [ -n "$_WT_DIRTY_ALL" ]; then
     echo "" >&2
     echo "  To integrate before continuing:" >&2
-    [ -n "$_WT_DIRTY_ALL" ] && echo "    1. git add -A && git commit -m 'chore(recover): recover worktree state'   # from THIS worktree" >&2
-    echo "    2. cd <orchestrator worktree>   # a checkout whose branch is NOT agent-*/worktree-agent-*" >&2
-    echo "    3. git merge --no-ff $ORCH_BRANCH        # or: git cherry-pick <sha>...  for selected commits" >&2
+    [ -n "$_WT_DIRTY_ALL" ] && echo "    1. gsd_run vcs commit --files <the paths above> --message 'chore(recover): recover checkout state' --add-new   # from THIS checkout" >&2
+    echo "    2. cd <main checkout>   # the \"main\" path in .gsd-checkout.json" >&2
+    echo "    3. gsd_run checkout merge --branch $ORCH_BRANCH --phase ${PHASE_NUMBER}   # or: fossil merge --cherrypick <id> + gsd_run vcs commit-merge, for selected check-ins" >&2
     echo "    4. re-run the phase from there" >&2
-    echo "  Verify with: git log --oneline ${_WT_BASE:-HEAD}..$ORCH_BRANCH" >&2
+    echo "  Verify with: gsd_run vcs log --branch $ORCH_BRANCH" >&2
   fi
   exit 1
 fi
-# Pin to the worktree root; each later orchestrator-side block re-pins the same way
+# Pin to the checkout root; each later orchestrator-side block re-pins the same way
 # (see the #3174 cleanup guard). Treat $ORCHESTRATOR_WT as the canonical root for the
-# rest of the phase — prefer `git -C "$ORCHESTRATOR_WT"` for cross-step git calls,
+# rest of the phase — prefer `(cd "$ORCHESTRATOR_WT" && …)` for cross-step fossil calls,
 # since a bare `cd` does not persist across separate tool invocations.
 export ORCHESTRATOR_WT
-cd "$ORCHESTRATOR_WT" || { echo "FATAL: cannot cd to orchestrator worktree '$ORCHESTRATOR_WT' (#48)." >&2; exit 1; }
+cd "$ORCHESTRATOR_WT" || { echo "FATAL: cannot cd to the orchestrator checkout '$ORCHESTRATOR_WT' (#48)." >&2; exit 1; }
 ```
 
 **Stream-idle-timeout prevention — checkpoint heartbeats (#2410):**
@@ -571,7 +562,7 @@ increases monotonically across waves. `{status}` is `complete` (success),
      ```
      ⚠ Intra-wave files_modified overlap detected in Wave {N}:
        Plan {A} and Plan {B} both modify {file}
-       Running these plans sequentially to avoid parallel worktree conflicts.
+       Running these plans sequentially to avoid parallel checkout conflicts.
      ```
    - Override `PARALLELIZATION` to `false` for this wave only — run all plans in the wave
      sequentially regardless of the global parallelization setting.
@@ -607,7 +598,7 @@ increases monotonically across waves. `{status}` is `complete` (success),
    - Bad: "Executing terrain generation plan"
    - Good: "Procedural terrain generator using Perlin noise — creates height maps and biome zones. Required before vehicle physics."
 
-2.5. **Per-plan worktree decision (run for each plan in this wave BEFORE any dispatch):**
+2.5. **Per-plan checkout decision (run for each plan in this wave BEFORE any dispatch):**
 
    Read and execute **Part 1** of `gsd-core/workflows/execute-phase/steps/per-plan-worktree-gate.md` for each plan. It extracts `PLAN_FILES` from the plan's JSON, intersects against `SUBMODULE_PATHS` (with normalization, bidirectional matching, and glob-prefix handling), and sets `USE_WORKTREES_FOR_PLAN` to `false` when the plan touches a submodule path. Append `plan_id` to a `WAVE_WORKTREE_PLANS` accumulator when `USE_WORKTREES_FOR_PLAN != false`. **Store each plan's decision** (`plan_id → USE_WORKTREES_FOR_PLAN`): the shared `USE_WORKTREES_FOR_PLAN` value is overwritten by the next plan's decision.
 
@@ -642,33 +633,37 @@ increases monotonically across waves. `{status}` is `complete` (success),
 
    **TDD-applicability resolution (#4266/#4272).** Run `gsd-core/workflows/execute-phase/steps/tdd-applicability-resolution.md`.
 
-   **Worktree mode** (`USE_WORKTREES` and `USE_WORKTREES_FOR_PLAN` not `false`):
+   **Checkout mode** (`USE_WORKTREES` and `USE_WORKTREES_FOR_PLAN` not `false`):
 
-   Before spawning, capture the current HEAD:
+   Before spawning, capture the main checkout's current check-in and branch, and open the wave's checkout manifest:
    ```bash
-   EXPECTED_BASE=$(git rev-parse HEAD)
-   DISPATCH_TS=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
-   EXPECTED_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-    if [ "${USE_WORKTREES:-true}" != "false" ] && [ "${USE_WORKTREES_FOR_PLAN:-true}" != "false" ] && [ -z "${WAVE_WORKTREE_MANIFEST:-}" ]; then
-     M=$(mktemp "${TMPDIR:-/tmp}/gsd-worktree-wave-XXXXXX") && mv "$M" "$M.json" && WAVE_WORKTREE_MANIFEST="$M.json" || exit 1  # XXXXXX must be path-final on BSD/macOS (#1520)
-     # Persist the dispatch-time orchestrator worktree root so wave-cleanup pins back to the
-     # orchestrator's OWN worktree, not `git worktree list`'s first entry (the main checkout) (#630).
+   EXPECTED_BASE=$(gsd_run vcs head --raw)
+   DISPATCH_TS=$(date -u +"%Y-%m-%d %H:%M:%S")
+   EXPECTED_BRANCH=$(gsd_run vcs branch --raw)
+    if [ "${USE_WORKTREES:-true}" != "false" ] && [ "${USE_WORKTREES_FOR_PLAN:-true}" != "false" ] && [ -z "${WAVE_CHECKOUT_MANIFEST:-}" ]; then
+     M=$(mktemp "${TMPDIR:-/tmp}/gsd-checkout-wave-XXXXXX") && mv "$M" "$M.json" && WAVE_CHECKOUT_MANIFEST="$M.json" || exit 1  # XXXXXX must be path-final on BSD/macOS (#1520)
+     # Persist the dispatch-time orchestrator checkout root so wave-cleanup pins back to the
+     # orchestrator's OWN checkout, not a guess from the current directory (#630).
      ORCH_ROOT=$(gsd_run query project-context --raw)
-     ORCH_ROOT="$ORCH_ROOT" MANIFEST="$WAVE_WORKTREE_MANIFEST" node -e 'const fs=require("fs");fs.writeFileSync(process.env.MANIFEST,JSON.stringify({orchestrator_root:process.env.ORCH_ROOT||null,worktrees:[]})+"\n")'
-     export WAVE_WORKTREE_MANIFEST
+     ORCH_ROOT="$ORCH_ROOT" MANIFEST="$WAVE_CHECKOUT_MANIFEST" node -e 'const fs=require("fs");fs.writeFileSync(process.env.MANIFEST,JSON.stringify({orchestrator_root:process.env.ORCH_ROOT||null,checkouts:[]})+"\n")'
+     export WAVE_CHECKOUT_MANIFEST
    fi
    ```
 
-   **Isolation model.** The block below is the **`harness-worktree`** path. For `orchestrator-worktree` use the dispatch below it; for `none` use sequential mode. Both are detailed in `execute-phase/steps/executor-isolation-dispatch.md`.
+   **Isolation model.** The block below is the **`harness-worktree`** path (subagent-tool dispatch). For `orchestrator-worktree` use the dispatch below it; for `none` use sequential mode. Both are detailed in `execute-phase/steps/executor-isolation-dispatch.md`. In both isolated paths GSD creates the executor's Fossil checkout itself — no runtime harness can isolate a Fossil repository, so the `Agent()` call carries **no `isolation=` parameter**.
+
+   **Ticket: plan starts.** After the plan's checkout exists (or, in sequential mode, right before its dispatch), run the "Plan starts" block of `execute-phase/steps/ticket-sync.md`.
+
+   **Create the plan's checkout first.** Run the `harness-worktree` block of `executor-isolation-dispatch.md` for this plan (`gsd_run checkout create --plan {plan_id} --base "$EXPECTED_BASE" --manifest "$WAVE_CHECKOUT_MANIFEST" --agent-id … --files "$PLAN_FILES" --deletions "$PLAN_DELETIONS"`) and substitute its `CHECKOUT_PATH` / `CHECKOUT_BRANCH` into `{checkout_path}` / `{checkout_branch}` below.
 
    **Sequential dispatch for parallel execution (waves with 2+ agents):**
-   Dispatch each `Agent()` call **one at a time with `run_in_background: true`**. Do NOT
-   send all Agent calls in a single message: simultaneous `git worktree add` calls race
-   on `.git/config.lock`. Agents still run in parallel once their worktrees are created.
+   Create each checkout and dispatch each `Agent()` call **one at a time with `run_in_background: true`**. Do NOT
+   send all Agent calls in a single message: each needs its own `checkout create` first, and
+   simultaneous `fossil open`s contend for the repository's SQLite lock. Agents still run in parallel once their checkouts exist.
 
    ```text
-   # CORRECT: one Agent() per message with run_in_background: true
-   # WRONG: multiple Agent() calls in one message -> .git/config.lock contention
+   # CORRECT: checkout create, then one Agent() per message with run_in_background: true
+   # WRONG: multiple Agent() calls in one message -> no per-plan checkout, repository lock contention
    ```
 
    ```text
@@ -679,40 +674,48 @@ increases monotonically across waves. `{status}` is `complete` (success),
      # When executor_model is "inherit", omit this parameter entirely so
      # Claude Code inherits the orchestrator model automatically.
      model="{executor_model}",  # omit this line when executor_model == "inherit"
-     # The host's OWN declared isolation flag (`harnessFlag` from
-     # `inspect-dispatch-isolation --json`; see the isolation-dispatch fragment).
-     # Emit the declared token — do NOT hardcode a runtime's flag.
-     {harnessFlag},
+     # No isolation= parameter: GSD created the executor's Fossil checkout above,
+     # and the <checkout> block pins the executor to it.
      prompt="
        <objective>
        Execute plan {plan_number} of phase {phase_number}-{phase_name}.
        [gsd:dispatch phase="{phase_number}" plan="{plan_id}"]
        Commit each task atomically. Create SUMMARY.md.
-       Do NOT update STATE.md or ROADMAP.md — the orchestrator owns those writes after all worktree agents in the wave complete.
+       Do NOT update STATE.md or ROADMAP.md — the orchestrator owns those writes after all checkout agents in the wave complete.
        </objective>
        <workstream>GSD_WS="{GSD_WS}"</workstream>
 
+       <checkout path="{checkout_path}" branch="{checkout_branch}">
+       Your working copy is the Fossil checkout at {checkout_path} (branch {checkout_branch}), which GSD
+       created for this plan; `.gsd-checkout.json` at its root marks it. Your shell does NOT start there:
+       begin EVERY Bash call with `cd "{checkout_path}" && `, and give every Read/Edit/Write an absolute
+       path under {checkout_path}. Never edit or commit in the main checkout.
+       </checkout>
+
        <worktree_branch_check>
-       ORCHESTRATOR build-time embed (NOT a sub-agent runtime step): before this dispatch, read `gsd-core/references/worktree-branch-check.md`, substitute `{EXPECTED_BASE}` with the base SHA captured above ({EXPECTED_BASE}), and replace this note with that fragment's `<worktree_branch_check>` block so the dispatched prompt carries the runnable guard verbatim — do not pass this instruction through in its place.
-       Per-commit HEAD/cwd-drift/path-guard: `agents/gsd-executor.md` steps 0/0a/0b + `gsd-core/references/worktree-path-safety.md` (in <execution_context>).
+       ORCHESTRATOR build-time embed (NOT a sub-agent runtime step): before this dispatch, read `gsd-core/references/worktree-branch-check.md`, substitute `{EXPECTED_BASE}` with the base check-in captured above ({EXPECTED_BASE}) and `{checkout_path}` / `{checkout_branch}` with this plan's values, and replace this note with that fragment's `<worktree_branch_check>` block so the dispatched prompt carries the runnable guard verbatim — do not pass this instruction through in its place.
+       Per-commit check-in/cwd-drift/path-guard: `agents/gsd-executor.md` steps 0/0a/0b + `gsd-core/references/worktree-path-safety.md` (in <execution_context>).
        </worktree_branch_check>
 
        <parallel_execution>
-       You are running as a PARALLEL executor agent in a git worktree. Worktree path safety (cwd-drift, absolute-path guards) is in `worktree-path-safety.md` (loaded below).
-       Run `git commit` normally — hooks run by default. Do NOT pass `--no-verify`
-       unless the orchestrator surfaces `workflow.worktree_skip_hooks=true` in this
-       prompt; silent bypass violates project CLAUDE.md guidance (#2924).
+       You are running as a PARALLEL executor agent in a GSD-created Fossil checkout. Checkout path safety (cwd-drift, absolute-path guards) is in `worktree-path-safety.md` (loaded below).
+       Commit each task with `gsd_run vcs commit --files <paths> --message <msg> --add-new --user clanker` —
+       an explicit file list (Fossil has no staging index); the repository's before-commit hooks run.
+       Before the first commit run `SKIP_HOOKS=$(gsd_run query config-get workflow.worktree_skip_hooks --raw --default false)`;
+       when it prints `true`, add `--no-verify` to every `gsd_run vcs commit` (the post-wave hook run covers
+       those check-ins). Otherwise never bypass the hooks;
+       silent bypass violates project CLAUDE.md guidance (#2924).
 
        IMPORTANT: Do NOT modify STATE.md or ROADMAP.md. execute-plan.md
-       auto-detects worktree mode (`.git` is a file, not a directory) and skips
+       auto-detects checkout mode (`.gsd-checkout.json` at the checkout root) and skips
        shared file updates automatically. The orchestrator updates them centrally
        after merge.
 
-       REQUIRED: SUMMARY.md MUST be committed before you return. In worktree mode the
-       git_commit_metadata step in execute-plan.md commits SUMMARY.md and REQUIREMENTS.md
+       REQUIRED: SUMMARY.md MUST be committed before you return. In checkout mode the
+       vcs_commit_metadata step in execute-plan.md commits SUMMARY.md and REQUIREMENTS.md
        only (STATE.md and ROADMAP.md are excluded automatically). Do NOT skip or defer
-       this commit — the orchestrator force-removes the worktree after you return, and
-       any uncommitted SUMMARY.md will be permanently lost (#2070).
+       this commit — the orchestrator merges only committed work and removes the checkout
+       after you return, so any uncommitted SUMMARY.md is lost (#2070).
        REQUIRED ORDER: Write SUMMARY.md → commit → only then any narration. No text between Write and commit (truncation risk; #2070 rescue is not primary defense).
 
        </parallel_execution>
@@ -729,8 +732,8 @@ increases monotonically across waves. `{status}` is `complete` (success),
 
        <required_reading>
        Read these files at execution start using the Read tool.
-       First resolve repo root so every path is anchored:
-       \`PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)\`
+       Your root is your checkout, pinned by the orchestrator (never re-derived from cwd):
+       \`PROJECT_ROOT='{checkout_path}'\`
        - ${PROJECT_ROOT}/{phase_dir}/{plan_file} (Plan)
        - ${PROJECT_ROOT}/{project_rel} (Project context — core value, requirements, evolution rules)
        - ${PROJECT_ROOT}/{config_rel} (Config, if exists)
@@ -762,17 +765,17 @@ increases monotonically across waves. `{status}` is `complete` (success),
    )
    ```
 
-   After each `Agent()` returns, parse executor-returned worktree metadata (`<worktree_metadata>`) before harness metadata, then record the `{agent_id, worktree_path, branch, expected_base}` entry with `gsd_run query worktree.record-agent --manifest "$WAVE_WORKTREE_MANIFEST" --agent-id … --path … --branch … --base … --files "$PLAN_FILES" --deletions "$PLAN_DELETIONS"`. The verb validates every field at write time using the `cleanup-wave` reader's own rules (write-strict `--agent-id`), failing loudly with a recovery hint rather than appending an under-populated entry the reader would later drop silently. On a non-zero exit or any missing field: stop and ask for recovery instead of scanning worktrees.
+   The plan's `{agent_id, checkout_path, branch, expected_base}` manifest entry was written by `gsd_run checkout create --manifest` before the dispatch, validated at write time with the `cleanup-wave` reader's own rules, so nothing is recorded after `Agent()` returns. When the runtime reports an agent id that differs from the one passed to `checkout create`, keep the manifest's id: it is only a label. On a `checkout create` failure: stop and ask for recovery instead of dispatching unisolated or scanning for checkouts.
 
-   > **Worktree recovery policy (#48 + #1292):** See `execute-phase/steps/worktree-recovery-policy.md` — FAIL-CLOSED rule for base/HEAD-namespace mismatches AND isolated-run fail-safe recovery.
+   > **Executor checkout recovery policy (#48 + #1292):** See `execute-phase/steps/worktree-recovery-policy.md` — FAIL-CLOSED rule for base/branch mismatches AND isolated-run fail-safe recovery.
 
    > **ORCHESTRATOR RULE — CODEX RUNTIME**: After calling Agent() above to spawn executor agent(s), stop working on this task immediately. Do not read more files, edit code, or run tests related to this task while the subagent is active. Wait for the subagent to return its result. This prevents duplicate work, conflicting edits, and wasted context. Only resume when the subagent result is available. While waiting, run the step-4 completion surveillance; if the child's session ends abnormally — including `turn_aborted` — reconcile artifacts per `execute-phase/steps/completion-reconciliation.md` before classifying the plan (#4217).
 
-   **Orchestrator-managed worktree dispatch** (`ISOLATION=orchestrator-worktree`): read and execute `execute-phase/steps/executor-isolation-dispatch.md`. GSD creates each worktree (`worktree create`) and spawns the executor into it; the orchestrator performs every git operation. Merge-back and cleanup are the existing manifest-scoped gauntlet, unchanged.
+   **Orchestrator-managed checkout dispatch** (`ISOLATION=orchestrator-worktree`): read and execute `execute-phase/steps/executor-isolation-dispatch.md`. GSD creates each checkout (`gsd_run checkout create`) and spawns the executor process into it; the orchestrator performs every merge and cleanup. Merge-back and cleanup are the existing manifest-scoped gauntlet, unchanged.
 
    **Sequential mode** (`USE_WORKTREES_FOR_PLAN` is `false` — either project-level `USE_WORKTREES=false`, or per-plan submodule intersection forced it false in step 2.5):
 
-   Omit `isolation="worktree"` from the Agent call. Before composing the prompt, read and execute
+   Create no checkout and omit the `<checkout>` block: the executor works in the main checkout. Before composing the prompt, read and execute
    `execute-phase/steps/sequential-root-pin.md` (#4254) — it owns the sequential root-pin build-time
    embed and the wave serialization rules.
 
@@ -780,8 +783,8 @@ increases monotonically across waves. `{status}` is `complete` (success),
 
    ```
        <sequential_execution>
-       You are running as a SEQUENTIAL executor agent on the main working tree (set SEQUENTIAL=true in your Step 0 commit guard; a linked phase worktree on the configured branch is allowed, #4799).
-       Use normal git commits (with hooks). Do NOT use --no-verify.
+       You are running as a SEQUENTIAL executor agent on the main checkout (set SEQUENTIAL=true in your Step 0 commit guard; a second checkout of the repository on the configured branch is allowed, #4799).
+       Commit with `gsd_run vcs commit --files <paths> --message <msg> --add-new --user clanker` (hooks run). Never bypass the before-commit hooks.
        Run the `<project_root_pin>` guard before your first Edit/Write and before every commit (#4254).
        REQUIRED ORDER: Write SUMMARY.md → commit → only then any narration. No text between Write and commit (truncation risk; #2070 rescue is not primary defense).
        </sequential_execution>
@@ -791,7 +794,7 @@ increases monotonically across waves. `{status}` is `complete` (success),
        </project_root_pin>
    ```
 
-   The sequential mode Agent prompt uses the same structure as worktree mode but with these differences in success_criteria — since there is only one agent writing at a time, there are no shared-file conflicts:
+   The sequential mode Agent prompt uses the same structure as checkout mode but with these differences in success_criteria — since there is only one agent writing at a time, there are no shared-file conflicts:
 
    ```
        <success_criteria>
@@ -820,9 +823,9 @@ increases monotonically across waves. `{status}` is `complete` (success),
    If a spawned agent does not return a normal terminal completion response — or its session ends abnormally (interrupted, aborted, closed, killed, timed out, `turn_aborted`, including ends the orchestrator itself initiated) — do NOT block indefinitely and do NOT classify the plan as failed yet. Read and execute `gsd-core/workflows/execute-phase/steps/completion-reconciliation.md` — reconcile the plan artifacts FIRST, classify SECOND: SUMMARY present AND matching recent commits → complete (proceed to step 5, do NOT re-dispatch); no completion evidence → the failure handler. Verify, never wait.
 
    **Configurable stall surveillance (#3212):** Every `${EXECUTOR_STALL_INTERVAL_MINUTES}`
-   minutes while waiting, inspect `git log "${EXPECTED_BRANCH}" --since="${DISPATCH_TS}"`
-   for activity. If no completion signal, no SUMMARY.md, and no expected-branch
-   commits (`harness-worktree` plan: plan commits on any branch, #6117) appear for `${EXECUTOR_STALL_THRESHOLD_MINUTES}` minutes, pause and
+   minutes while waiting, inspect `gsd_run vcs log --branch "${EXPECTED_BRANCH}" --raw` (and the plan's own
+   `gsd/<plan>` branch) for check-ins newer than `${DISPATCH_TS}` (UTC). If no completion signal, no SUMMARY.md, and no expected-branch
+   commits (checkout-isolated plan: plan commits on any branch, #6117) appear for `${EXECUTOR_STALL_THRESHOLD_MINUTES}` minutes, pause and
    ask for one recovery path: `continue waiting`, `kill and retry`, or
    `kill and switch to inline execution`.
 
@@ -830,114 +833,77 @@ increases monotonically across waves. `{status}` is `complete` (success),
    PROGRESS, not total runtime. Before treating an executor as stalled — and before sending it
    any message — read and execute `execute-phase/steps/executor-progress-policy.md`.
 
-5. **Post-wave hook validation (parallel mode only):** Hooks run on every executor commit by default (#2924); this post-wave run only fires when `workflow.worktree_skip_hooks=true` opted out of per-commit hooks:
-   ```bash
-   SKIP_HOOKS=$(gsd_run query config-get workflow.worktree_skip_hooks --raw 2>/dev/null || echo "false")
-   if [ "$SKIP_HOOKS" = "true" ]; then
-     # Stash uncommitted changes under a named ref so we always pop (bare `git stash` strands them on hook/script failure). #3542: `refs/stash` is shared across worktrees, so this helper runs ONLY in the orchestrator's main checkout after all wave worktrees have been merged + removed; executors are forbidden from running any `git stash` subcommand (see `<destructive_git_prohibition>` in `agents/gsd-executor.md`).
-     STASHED=false
-     if (! git diff --quiet || ! git diff --cached --quiet) && git stash push -u -m "gsd-post-wave-hook-$$" >/dev/null 2>&1; then STASHED=true; fi
-     git hook run pre-commit 2>&1 || echo "⚠ Pre-commit hooks failed — review before continuing"
-     [ "$STASHED" = "true" ] && (git stash pop >/dev/null 2>&1 || echo "⚠ Could not pop gsd-post-wave-hook stash — recover manually")
-   fi
-   ```
-   If hooks fail: report the failure and ask "Fix hook issues now?" or "Continue to next wave?"
+5. **Post-wave hook validation (parallel mode only):** Hooks run on every executor commit by default (#2924); only when `workflow.worktree_skip_hooks=true` opted out of them, read and execute `execute-phase/steps/post-wave-hook-validation.md`.
 
-5.5. **Worktree cleanup (when `isolation="worktree"` was used):**
+5.5. **Executor checkout merge and cleanup (when any plan ran in an executor checkout):**
 
-   **Standard wave contract:** Each wave's worktrees merge to main via the templated path below before the next wave's worktrees fork. The cleanup loop runs once per wave at the end of the wave lifecycle. Worktrees created in wave N must be fully removed before wave N+1 forks new ones.
+   **Standard wave contract:** Each wave's executor checkouts merge into the orchestrator's branch via the templated path below before the next wave's checkouts fork. The cleanup loop runs once per wave at the end of the wave lifecycle. Checkouts created in wave N must be fully removed before wave N+1 forks new ones.
 
-   **Cross-wave dependency deviation (supported execution mode):** When the orchestrator legitimately deviates from the standard wave model — for example, a phase with cross-wave plan dependencies that requires custom inter-worktree base-update merges (e.g., `merge: bring 09-01 + 09-02 into 09-03 base`) — the cleanup loop below is NOT automatically re-entered for those custom merges. The deviation path produces correct final history but bypasses this loop, leaving `worktree-agent-*` directories in place. Use the **cleanup-tail snippet** below to remove any residual worktrees after such a deviation.
+   **Cross-wave dependency deviation (supported execution mode):** When the orchestrator legitimately deviates from the standard wave model — for example, a phase with cross-wave plan dependencies that requires custom inter-checkout base-update merges (e.g., `merge: bring 09-01 + 09-02 into 09-03 base`) — the cleanup loop below is NOT automatically re-entered for those custom merges. The deviation path produces correct final history but bypasses this loop, leaving executor checkouts in place. Use the **cleanup-tail** (`execute-phase/steps/checkout-cleanup-tail.md`) to remove any residual checkouts after such a deviation.
 
-   When executor agents ran in worktree isolation, their commits land on temporary branches in separate working trees. After the wave completes, merge these changes back and clean up:
+   When executor agents ran in checkout isolation, their commits land on `gsd/<plan>` branches in separate Fossil checkouts of the same repository. After the wave completes, merge these branches back and clean up:
 
-   **Manifest source of truth (#3384):** Cleanup consumes the `WAVE_WORKTREE_MANIFEST` created and populated during executor dispatch in step 3. Do not recreate or truncate it here.
+   **Manifest source of truth (#3384):** Cleanup consumes the `WAVE_CHECKOUT_MANIFEST` created and populated during executor dispatch in step 3. Do not recreate or truncate it here.
 
    Prefer the bounded helper, which validates branch identity, expected base, deletion
-   diffs, merge result, and worktree removal before deleting the temporary branch.
-   If the helper reports a blocked cleanup, resolve the reported manifest entry and
-   rerun the same command. Do not fall back to broad worktree discovery.
+   diffs, merge result, and checkout removal (`fossil update` to the orchestrator's branch,
+   `fossil merge`, commit, `fossil close`, per entry). If the helper reports a blocked
+   cleanup, resolve the reported manifest entry and rerun the same command. Do not fall
+   back to broad checkout discovery.
 
    ```bash
-   [ -n "${WAVE_WORKTREE_MANIFEST:-}" ] && [ -f "$WAVE_WORKTREE_MANIFEST" ] || {
-     echo "BLOCKED: missing WAVE_WORKTREE_MANIFEST; refusing broad worktree cleanup (#3384)." >&2
+   [ -n "${WAVE_CHECKOUT_MANIFEST:-}" ] && [ -f "$WAVE_CHECKOUT_MANIFEST" ] || {
+     echo "BLOCKED: missing WAVE_CHECKOUT_MANIFEST; refusing broad checkout cleanup (#3384)." >&2
      exit 1
    }
 
-   # Guard: pin cleanup back to the orchestrator's OWN worktree and fail on branch drift (#3174, #630).
-   # Resolve from the dispatch-time orchestrator root persisted in the manifest — NOT `git worktree
-   # list`'s first entry, which is always the main checkout and would pin a non-primary (per-phase
-   # lane) orchestrator off its own branch, tripping the #3174 assertion below (#630). Byte-identical
-   # for a primary orchestrator (its root IS the first entry); the fallback covers pre-#630 manifests.
-   PRIMARY_WT=$(MANIFEST="$WAVE_WORKTREE_MANIFEST" node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.env.MANIFEST,"utf8"));if(j&&j.orchestrator_root)process.stdout.write(String(j.orchestrator_root))}catch(e){}')
-   [ -n "$PRIMARY_WT" ] || PRIMARY_WT=$(git worktree list --porcelain | awk '/^worktree /{print substr($0,10); exit}')
+   # Guard: pin cleanup back to the orchestrator's OWN checkout and fail on branch drift (#3174, #630).
+   # Resolve from the dispatch-time orchestrator root persisted in the manifest — the orchestrator
+   # may legitimately run from a second, unmarked checkout (a per-phase lane), so no guess from the
+   # current directory. The fallback (the current checkout root) covers pre-#630 manifests.
+   PRIMARY_WT=$(MANIFEST="$WAVE_CHECKOUT_MANIFEST" node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.env.MANIFEST,"utf8"));if(j&&j.orchestrator_root)process.stdout.write(String(j.orchestrator_root))}catch(e){}')
+   [ -n "$PRIMARY_WT" ] || PRIMARY_WT=$(gsd_run query project-context --raw 2>/dev/null)
    if [ -z "$PRIMARY_WT" ]; then
-     echo "FATAL: could not resolve orchestrator worktree before cleanup" >&2
+     echo "FATAL: could not resolve the orchestrator checkout before cleanup" >&2
      exit 1
    fi
-   if [ -n "$PRIMARY_WT" ] && [ "$(pwd -P 2>/dev/null)" != "$(cd "$PRIMARY_WT" 2>/dev/null && pwd -P)" ]; then echo "⚠ Orchestrator CWD drifted to $(pwd) — pinning to $PRIMARY_WT before worktree cleanup (#3174)"; cd "$PRIMARY_WT" || { echo "FATAL: cannot cd to primary worktree $PRIMARY_WT" >&2; exit 1; }; fi
-   ORCH_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-   [ -z "${EXPECTED_BRANCH:-}" ] || [ "$ORCH_BRANCH" = "$EXPECTED_BRANCH" ] || { echo "FATAL: orchestrator on '$ORCH_BRANCH' but expected '$EXPECTED_BRANCH' before worktree cleanup — refusing to merge (#3174-class drift)" >&2; exit 1; }
+   if [ -n "$PRIMARY_WT" ] && [ "$(pwd -P 2>/dev/null)" != "$(cd "$PRIMARY_WT" 2>/dev/null && pwd -P)" ]; then echo "⚠ Orchestrator CWD drifted to $(pwd) — pinning to $PRIMARY_WT before checkout cleanup (#3174)"; cd "$PRIMARY_WT" || { echo "FATAL: cannot cd to the orchestrator checkout $PRIMARY_WT" >&2; exit 1; }; fi
+   ORCH_BRANCH=$(gsd_run vcs branch --raw)
+   [ -z "${EXPECTED_BRANCH:-}" ] || [ "$ORCH_BRANCH" = "$EXPECTED_BRANCH" ] || { echo "FATAL: orchestrator on '$ORCH_BRANCH' but expected '$EXPECTED_BRANCH' before checkout cleanup — refusing to merge (#3174-class drift)" >&2; exit 1; }
 
-   git rev-parse HEAD > "$(git rev-parse --absolute-git-dir)/gsd-handoff/pre-merge-head" 2>/dev/null
+   _GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
+   gsd_run vcs head --raw > "$_GSD_HANDOFF/pre-merge-head" 2>/dev/null
+
+   # ADR-XXXX Phase 7b: attach each executor branch's wiki page (branch/<name> → PLAN/SUMMARY/VERIFICATION) and gate on the planning mirror; no-ops when planning.store is "files".
+   for _B in $(grep -o '"branch": *"[^"]*"' "$WAVE_CHECKOUT_MANIFEST" 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/'); do gsd_run planning attach --branch "$_B" >/dev/null || true; done
+   gsd_run planning push >/dev/null
+   gsd_run planning push --check >/dev/null || { echo "planning mirror differs from the Fossil wiki: run gsd_run planning status, then pull or push" >&2; exit 1; }
 
    # Fail closed: SDK refusal (safety guard #3174/#3384) must surface — do not swallow exit 1.
-   gsd_run query worktree.cleanup-wave --manifest "$WAVE_WORKTREE_MANIFEST" || exit 1
+   gsd_run checkout cleanup-wave --manifest "$WAVE_CHECKOUT_MANIFEST" --phase "$PHASE_NUMBER" || exit 1
    ```
 
-   **Cleanup-tail snippet (use after any wave whose merges did not flow through the templated path above):**
-
-   If the orchestrator deviated from the standard wave merge path (e.g., custom inter-worktree base-update merges with `merge: bring …` style messages), run this snippet after the custom merges are complete. It reads only `WAVE_WORKTREE_MANIFEST`; do not discover unrelated `worktree-agent-*` worktrees.
-
-   ```bash
-   # Cleanup-tail: pin orchestrator CWD to its OWN worktree before cleanup-tail (#3174, #630).
-   # Same fix as the templated path: resolve the dispatch-time orchestrator root from the manifest,
-   # not `git worktree list`'s first entry (always the main checkout — wrong for a lane orchestrator).
-   PRIMARY_WT=$(MANIFEST="$WAVE_WORKTREE_MANIFEST" node -e 'const fs=require("fs");try{const j=JSON.parse(fs.readFileSync(process.env.MANIFEST,"utf8"));if(j&&j.orchestrator_root)process.stdout.write(String(j.orchestrator_root))}catch(e){}')
-   [ -n "$PRIMARY_WT" ] || PRIMARY_WT=$(git worktree list --porcelain | awk '/^worktree /{print substr($0,10); exit}')
-   if [ -n "$PRIMARY_WT" ] && [ "$(pwd -P 2>/dev/null)" != "$(cd "$PRIMARY_WT" 2>/dev/null && pwd -P)" ]; then echo "⚠ Orchestrator CWD drifted to $(pwd) — pinning to $PRIMARY_WT before cleanup-tail (#3174)"; cd "$PRIMARY_WT" || { echo "FATAL: cannot cd to primary worktree $PRIMARY_WT" >&2; exit 1; }; fi
-   # Cleanup-tail: remove residual agent worktrees after a cross-wave-dependency deviation.
-   # Uses only the current wave manifest to avoid touching unrelated active agents (#3384).
-   WT_PATHS_FILE=$(mktemp "${TMPDIR:-/tmp}/gsd-worktree-paths-XXXXXX")
-   node -e 'const fs=require("fs");const p=process.env.WAVE_WORKTREE_MANIFEST;try{if(!p)throw new Error("WAVE_WORKTREE_MANIFEST is unset");if(!fs.existsSync(p))throw new Error("manifest does not exist");const s=fs.readFileSync(p,"utf8");if(!s.trim())throw new Error("manifest is empty");const j=JSON.parse(s);for(const w of j.worktrees||[])if(w.worktree_path)console.log(w.worktree_path)}catch(e){console.error(`ERROR: cannot read worktree manifest ${p||"(unset)"}: ${e.message}`);process.exit(1)}' > "$WT_PATHS_FILE" || { echo "BLOCKED: cannot read WAVE_WORKTREE_MANIFEST; refusing cleanup (#3384)." >&2; exit 1; }
-   while IFS= read -r WT; do
-     [ -z "$WT" ] && continue
-     WT_BRANCH=$(git -C "$WT" rev-parse --abbrev-ref HEAD 2>/dev/null)
-     [ -z "$WT_BRANCH" ] || [ "$WT_BRANCH" = "HEAD" ] && continue
-     echo "Cleaning up residual worktree: $WT (branch: $WT_BRANCH)"
-     git worktree unlock "$WT" 2>/dev/null || true
-     if ! git worktree remove "$WT" --force; then
-       WT_NAME=$(basename "$WT")
-       if [ -f ".git/worktrees/${WT_NAME}/locked" ]; then
-         echo "⚠ Worktree $WT is locked — unlock failed; manual cleanup required:"
-         echo "    git worktree unlock \"$WT\" && git worktree remove \"$WT\" --force && git branch -D \"$WT_BRANCH\""
-       else
-         echo "⚠ Residual worktree at $WT — remove failed; manual cleanup required"
-       fi
-     else
-       git branch -D "$WT_BRANCH" 2>/dev/null || true
-     fi
-   done < "$WT_PATHS_FILE"
-   git worktree prune
-   ```
+   **Cleanup-tail (cross-wave-dependency deviation only):** read and execute `execute-phase/steps/checkout-cleanup-tail.md` after the custom merges are complete. It reads only `WAVE_CHECKOUT_MANIFEST` and removes only that wave's checkouts.
 
    **When to skip step 5.5:**
 
-   **If no plan in this wave used worktree isolation** (project-level `USE_WORKTREES=false` OR every plan in the wave had `USE_WORKTREES_FOR_PLAN=false` — i.e. `WAVE_WORKTREE_PLANS` from step 2.5 is empty): all agents ran on the main working tree — skip this step entirely.
+   **If no plan in this wave used checkout isolation** (project-level `USE_WORKTREES=false` OR every plan in the wave had `USE_WORKTREES_FOR_PLAN=false` — i.e. `WAVE_WORKTREE_PLANS` from step 2.5 is empty): all agents ran on the main checkout — skip this step entirely.
 
    **If the orchestrator merged via custom messages (cross-wave-dependency deviation):** the templated cleanup loop above was not triggered for those merges. Run the cleanup-tail snippet above instead. After the snippet completes, proceed to step 5.6.
 
-   **If at least one plan used worktrees but others did not:** still run this cleanup — it iterates over actual `git worktree list` output and only merges back the worktrees that were created, leaving sequential plans' commits on the main tree untouched.
+   **If at least one plan used executor checkouts but others did not:** still run this cleanup — it iterates over the wave manifest's `checkouts` entries and only merges back the checkouts that were created, leaving sequential plans' commits on the main checkout untouched.
 
-   **If no worktrees found at runtime:** Skip silently — agents may have been spawned without worktree isolation, or the orchestrator already cleaned them up.
+   **If the manifest has no checkouts at runtime:** Skip silently — agents may have been spawned without checkout isolation, or the orchestrator already cleaned them up.
 
-   If the user declines to merge a worktree or a worktree over-reached scope, apply the worktree recovery policy (`execute-phase/steps/worktree-recovery-policy.md`) — never default to editing `main`.
+   **Tickets:** after `cleanup-wave` succeeds, run the "After the merge" block of `execute-phase/steps/ticket-sync.md` for the wave's completed plans; a plan the cleanup blocked (conflict, scope, exit 42) gets the "Plan is blocked" block instead.
+
+   If the user declines to merge a checkout or a checkout over-reached scope, apply the executor checkout recovery policy (`execute-phase/steps/worktree-recovery-policy.md`) — never default to editing `main`.
 
 5.6. **Post-merge build & test gate:**
 
-   After merging all worktrees in a wave (parallel mode), or after the last plan completes
+   After merging all executor checkouts in a wave (parallel mode), or after the last plan completes
    (serial mode), run a build and then the project's test suite to catch cross-plan
-   integration issues that individual worktree self-checks cannot detect (e.g., conflicting
+   integration issues that individual executor self-checks cannot detect (e.g., conflicting
    type definitions, removed exports, import changes, link errors).
 
    This addresses the Generator self-evaluation blind spot identified in Anthropic's
@@ -946,9 +912,9 @@ increases monotonically across waves. `{status}` is `complete` (success),
 
    Read and execute `gsd-core/workflows/execute-phase/steps/post-merge-gate.md`.
 
-5.7. **Post-wave shared artifact update (when at least one plan used worktrees, skip if tests failed):**
+5.7. **Post-wave shared artifact update (when at least one plan used executor checkouts, skip if tests failed):**
 
-   When **any** executor in this wave ran with `isolation="worktree"`, it skipped STATE.md and ROADMAP.md updates (last-merge-wins). The orchestrator is the single writer: after the merge, update shared artifacts once for every completed plan in the wave (worktree plans **and** sequential plans that deferred tracking writes).
+   When **any** executor in this wave ran in an executor checkout, it skipped STATE.md and ROADMAP.md updates (last-merge-wins). The orchestrator is the single writer: after the merge, update shared artifacts once for every completed plan in the wave (checkout plans **and** sequential plans that deferred tracking writes).
 
    **Only update tracking when tests passed (TEST_EXIT=0).**
    If tests failed or timed out, skip the tracking update — plans should
@@ -964,7 +930,7 @@ increases monotonically across waves. `{status}` is `complete` (success),
      done
 
      # Only commit tracking files if they actually changed
-     if ! git diff --quiet {roadmap_path} {state_path} 2>/dev/null; then
+     if [ -n "$(fossil changes --hash "{roadmap_path}" "{state_path}" 2>/dev/null)" ]; then
        gsd_run query commit "docs(phase-${PHASE_NUMBER}): update tracking after wave ${N}" --files "{roadmap_path}" "{state_path}"
      fi
    elif [ "${TEST_EXIT}" -eq 124 ]; then
@@ -976,11 +942,11 @@ increases monotonically across waves. `{status}` is `complete` (success),
 
    Where `WAVE_PLAN_IDS` is the space-separated list of plan IDs that completed in this wave. Then read and execute `execute-phase/steps/post-wave-requirements.md` (shared requirement IDs, #6102).
 
-   **If no plan in this wave used worktrees** (project-level `USE_WORKTREES=false` OR `WAVE_WORKTREE_PLANS` is empty): sequential agents already updated STATE.md and ROADMAP.md themselves — skip this step.
+   **If no plan in this wave used executor checkouts** (project-level `USE_WORKTREES=false` OR `WAVE_WORKTREE_PLANS` is empty): sequential agents already updated STATE.md and ROADMAP.md themselves — skip this step.
 
 5.75. **Execute:wave:post capability dispatch:**
 
-   After worktree merge, post-merge tests, and tracking updates, dispatch capability hooks registered at `execute:wave:post`. The primary hook is the `ui.safety-gate` gate from the UI capability — it verifies that any frontend files changed in this wave conform to the UI-SPEC contract.
+   After checkout merge, post-merge tests, and tracking updates, dispatch capability hooks registered at `execute:wave:post`. The primary hook is the `ui.safety-gate` gate from the UI capability — it verifies that any frontend files changed in this wave conform to the UI-SPEC contract.
 
    ```bash
    WAVE_POST_HOOKS_JSON=$(gsd_run loop render-hooks execute:wave:post ${GSD_WS:+--ws=${GSD_WS##* }} --raw)
@@ -1002,7 +968,7 @@ increases monotonically across waves. `{status}` is `complete` (success),
 
    ```bash
    # gsd-handoff:begin wave-failure-read
-   _GSD_HANDOFF="$( { git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/gsd-$(pwd | cksum | cut -d' ' -f1)"; } )/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
+   _GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
    WAVE_FAILURE_COUNT=$(wc -l < "$_GSD_HANDOFF/wave-failures" 2>/dev/null | tr -d ' ' || true); WAVE_FAILURE_COUNT=${WAVE_FAILURE_COUNT:-0}
    echo "WAVE_FAILURE_COUNT=${WAVE_FAILURE_COUNT}"
    # gsd-handoff:end wave-failure-read
@@ -1011,7 +977,7 @@ increases monotonically across waves. `{status}` is `complete` (success),
    ```
    ## ⚠ Post-Merge Test Failure (cumulative failures: ${WAVE_FAILURE_COUNT})
 
-   Wave {N} worktrees merged successfully, but {M} tests fail after merge.
+   Wave {N} checkouts merged successfully, but {M} tests fail after merge.
    This typically indicates conflicting changes across parallel plans
    (e.g., type definitions, shared imports, API contracts).
 
@@ -1120,22 +1086,24 @@ When executor returns a checkpoint AND `AUTO_MODE` is `true`:
    [Awaiting section from agent return]
    ```
 5. User responds: "approved"/"done" | issue description | decision selection
-6. **Spawn continuation agent (NOT resume, except `harness-worktree`)** with a prompt built from these placeholders (there is no separate template file; this list is the contract):
+6. **Spawn continuation agent (NOT resume, except a checkout-isolated plan)** with a prompt built from these placeholders (there is no separate template file; this list is the contract):
    - `{completed_tasks_table}`: From checkpoint return, wrapped in a `<completed_tasks>` tag (the executor's continuation handling keys on it)
    - `{resume_task_number}` + `{resume_task_name}`: Current task
    - `{user_response}`: What user provided
    - `{resume_instructions}`: Based on checkpoint type
-   - A `harness-worktree` plan's commits are on its unmerged agent branch, not in a fresh worktree: follow `execute-phase/steps/worktree-recovery-policy.md` § checkpoint continuation (#6118)
+   - A checkout-isolated plan's commits are on its unmerged `gsd/<plan>` branch, not in a fresh checkout: follow `execute-phase/steps/worktree-recovery-policy.md` § checkpoint continuation (#6118)
 7. Continuation agent verifies previous commits, continues from resume point
 8. Repeat until plan completes or user stops
 
-**Why fresh agent, not resume (except `harness-worktree`, #6118):** Resume relies on internal serialization that breaks with parallel tool calls. Fresh agents with explicit state are more reliable.
+**Why fresh agent, not resume (except a checkout-isolated plan, #6118):** Resume relies on internal serialization that breaks with parallel tool calls. Fresh agents with explicit state are more reliable.
 
 **Checkpoints in parallel waves:** Agent pauses and returns while other parallel agents may complete. Present checkpoint, spawn continuation, wait for all before next wave.
 </step>
 
 <step name="aggregate_results">
 After all waves:
+
+When every plan of the phase has a SUMMARY, run the "All plans merged" block of `execute-phase/steps/ticket-sync.md` (advisory).
 
 ```markdown
 ## Phase {X}: {Name} Execution Complete

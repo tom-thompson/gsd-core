@@ -13,7 +13,7 @@
  * rows 39-40 are suite C (tests/config.test.cjs).
  *
  * Probes (`isCommittedBlob`, `isRegularFile`) are injected except in the
- * real-git rows (17, 18, 19, 21), which build a temp repo with git itself.
+ * real-checkout rows (17, 18, 19, 21), which build a temp fossil repository.
  */
 
 const { describe, test } = require('node:test');
@@ -21,10 +21,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const fc = require('fast-check');
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
-const { GIT_FIXTURE_TIMEOUT_MS: GIT_TEST_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, commitAll: fossilCommitAll, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const childProcess = require('node:child_process');
 
 const exemptions = require('../hooks/lib/secret-read-exemptions.js');
@@ -38,35 +38,20 @@ const {
   isRegularFile,
 } = exemptions;
 
-const GIT_ENV = {
-  ...process.env,
-  GIT_AUTHOR_NAME: 't',
-  GIT_AUTHOR_EMAIL: 't@t',
-  GIT_COMMITTER_NAME: 't',
-  GIT_COMMITTER_EMAIL: 't@t',
-};
+const FOSSIL_SKIP = skipUnless('fossil');
+const fossilFixtureOf = new Map();
 
-function git(cwd, args) {
-  const r = spawnSync('git', ['-c', 'commit.gpgsign=false', ...args], {
-    cwd,
-    timeout: GIT_TEST_TIMEOUT_MS,
-    env: GIT_ENV,
-    encoding: 'utf8',
-  });
-  assert.equal(r.status, 0, `git ${args.join(' ')} failed: ${r.stderr}`);
-  return r.stdout;
+/** Add the named files (always explicit: fossil skips dotfiles when adding a directory) and commit them. */
+function commitAll(cwd, message, files) {
+  fossilCommitAll(fossilFixtureOf.get(cwd), message, files);
 }
 
-function commitAll(cwd, message) {
-  git(cwd, ['add', '-f', '-A']);
-  git(cwd, ['commit', '-m', message, '--allow-empty']);
-}
-
-/** A temp git repo with at least one commit; removed by the test's t.after. */
+/** A fossil checkout with one check-in (README.md); removed by the test's t.after. */
 function makeRepo(t) {
-  const dir = fs.realpathSync(createTempGitProject('gsd-4432-'));
-  t.after(() => cleanup(dir));
-  return dir;
+  const fx = createFossilRepo({ prefix: 'gsd-4432-' });
+  t.after(() => cleanupFossilRepo(fx));
+  fossilFixtureOf.set(fx.main, fx);
+  return fx.main;
 }
 
 function makeEmptyDir(t, prefix) {
@@ -417,7 +402,7 @@ describe('createExemptionChecker (#4432 rows 20 22 23 24 25 36 43)', () => {
 
 // ─── probes against real git ────────────────────────────────────────────────
 
-describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () => {
+describe('default probes against a real fossil checkout (#4432 rows 17 18 19 21)', { skip: FOSSIL_SKIP }, () => {
   // Row 54: no timer constant is exported, and no child process is ever spawned.
   test('the module exports no timeout constant', () => {
     for (const key of Object.keys(exemptions)) {
@@ -429,7 +414,7 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
     const repo = makeRepo(t);
     fs.writeFileSync(path.join(repo, '.env.production'), 'KEY=CHANGE_ME\n');
     fs.writeFileSync(path.join(repo, '.env'), 'KEY=real\n');
-    commitAll(repo, 'add template');
+    commitAll(repo, 'add template', ['.env.production', '.env']);
     fs.writeFileSync(path.join(repo, '.secrets'), 'untracked\n');
 
     const names = ['spawnSync', 'execFileSync', 'execSync', 'spawn', 'exec', 'execFile'];
@@ -462,7 +447,7 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
   test('positive control: a committed regular file is exempt through the default probes', (t) => {
     const repo = makeRepo(t);
     fs.writeFileSync(path.join(repo, '.env.production'), 'KEY=CHANGE_ME\n');
-    commitAll(repo, 'add template');
+    commitAll(repo, 'add template', ['.env.production']);
     assert.equal(isCommittedBlob(repo, '.env.production'), true);
     assert.equal(isRegularFile(path.join(repo, '.env.production')), true);
     const check = createExemptionChecker({ root: repo, entries: ['.env.production'], allowRelative: false });
@@ -473,8 +458,8 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
     const repo = makeRepo(t);
     const file = path.join(repo, '.secrets');
     fs.writeFileSync(file, 'x\n');
-    try { fs.chmodSync(file, 0o755); } catch { /* mode bits unavailable here; 100644 is covered above */ }
-    commitAll(repo, 'add');
+    try { fs.chmodSync(file, 0o755); } catch { /* mode bits unavailable here; a plain file is covered above */ }
+    commitAll(repo, 'add', ['.secrets']);
     assert.equal(isCommittedBlob(repo, '.secrets'), true);
   });
 
@@ -482,7 +467,7 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
   test('a staged-but-uncommitted file is not committed', (t) => {
     const repo = makeRepo(t);
     fs.writeFileSync(path.join(repo, '.env.production'), 'KEY=real\n');
-    git(repo, ['add', '-f', '.env.production']);
+    fossilOrThrow(fossilFixtureOf.get(repo), ['add', '.env.production']);
     assert.equal(isCommittedBlob(repo, '.env.production'), false);
     const check = createExemptionChecker({ root: repo, entries: ['.env.production'], allowRelative: false });
     assert.equal(check(path.join(repo, '.env.production')), false);
@@ -499,7 +484,10 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
     const repo = makeRepo(t);
     fs.writeFileSync(path.join(repo, 'real.txt'), 'x\n');
     if (!symlinkOrSkip(t, 'real.txt', path.join(repo, '.env.production'))) return;
-    commitAll(repo, 'symlink');
+    // Fossil stores a symlink as a link only with allow-symlinks on (else as a
+    // regular file holding the target path, which the working-tree check catches).
+    fossilOrThrow(fossilFixtureOf.get(repo), ['settings', 'allow-symlinks', 'on']);
+    commitAll(repo, 'symlink', ['real.txt', '.env.production']);
     assert.equal(isCommittedBlob(repo, '.env.production'), false);
     const check = createExemptionChecker({ root: repo, entries: ['.env.production'], allowRelative: false });
     assert.equal(check(path.join(repo, '.env.production')), false);
@@ -511,8 +499,8 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
     const file = path.join(repo, '.env.production');
     fs.writeFileSync(file, 'KEY=CHANGE_ME\n');
     fs.writeFileSync(path.join(repo, 'elsewhere.txt'), 'secret\n');
-    commitAll(repo, 'add');
-    assert.equal(isCommittedBlob(repo, '.env.production'), true, 'HEAD still holds a regular blob');
+    commitAll(repo, 'add', ['.env.production', 'elsewhere.txt']);
+    assert.equal(isCommittedBlob(repo, '.env.production'), true, 'the checked-out version still holds a regular file');
     fs.unlinkSync(file);
     if (!symlinkOrSkip(t, 'elsewhere.txt', file)) return;
     assert.equal(isRegularFile(file), false);
@@ -524,30 +512,31 @@ describe('default probes against a real git repo (#4432 rows 17 18 19 21)', () =
     const repo = makeRepo(t);
     fs.mkdirSync(path.join(repo, 'apps'));
     fs.writeFileSync(path.join(repo, 'apps', '.env'), 'x\n');
-    commitAll(repo, 'dir');
+    commitAll(repo, 'dir', ['apps/.env']);
     assert.equal(isCommittedBlob(repo, 'apps'), false);
     assert.equal(isRegularFile(path.join(repo, 'apps')), false);
   });
 
-  test('a path git does not know is not a committed blob', (t) => {
+  test('a path fossil does not know is not a committed blob', (t) => {
     const repo = makeRepo(t);
     assert.equal(isCommittedBlob(repo, 'no/such/.env'), false);
   });
 
   // Row 21.
-  test('a directory that is not a git repo has no exemption', (t) => {
-    const dir = makeEmptyDir(t, 'gsd-4432-nogit-');
+  test('a directory that is not a fossil checkout has no exemption', (t) => {
+    const dir = makeEmptyDir(t, 'gsd-4432-nocheckout-');
     fs.writeFileSync(path.join(dir, '.env.production'), 'x\n');
     assert.equal(isCommittedBlob(dir, '.env.production'), false);
     const check = createExemptionChecker({ root: dir, entries: ['.env.production'], allowRelative: false });
     assert.equal(check(path.join(dir, '.env.production')), false);
   });
 
-  test('a repo with no commits has no exemption', (t) => {
-    const dir = makeEmptyDir(t, 'gsd-4432-nohead-');
-    git(dir, ['init', '-q']);
+  test('a repository with only its initial empty check-in has no exemption', (t) => {
+    const fx = createFossilRepo({ prefix: 'gsd-4432-nohead-', commit: false });
+    t.after(() => cleanupFossilRepo(fx));
+    const dir = fx.main;
     fs.writeFileSync(path.join(dir, '.env.production'), 'x\n');
-    git(dir, ['add', '-f', '.env.production']);
+    fossilOrThrow(fx, ['add', '.env.production']);
     assert.equal(isCommittedBlob(dir, '.env.production'), false);
     const check = createExemptionChecker({ root: dir, entries: ['.env.production'], allowRelative: false });
     assert.equal(check(path.join(dir, '.env.production')), false);
@@ -569,7 +558,7 @@ describe('exemption tokens are read through no symlink and no dot-dot (#4432)', 
   function fixture(t) {
     const repo = makeRepo(t);
     fs.writeFileSync(path.join(repo, 'tpl.txt'), 'KEY=CHANGE_ME\n');
-    commitAll(repo, 'add template');
+    commitAll(repo, 'add template', ['tpl.txt']);
     const outer = makeEmptyDir(t, 'gsd-4432-outer-');
     fs.mkdirSync(path.join(outer, 'inner'));
     fs.writeFileSync(path.join(outer, 'tpl.txt'), 'KEY=real-secret\n');
@@ -611,7 +600,7 @@ describe('exemption tokens are read through no symlink and no dot-dot (#4432)', 
     const { repo, outer } = fixture(t);
     fs.mkdirSync(path.join(repo, 'cfg'));
     fs.writeFileSync(path.join(repo, 'cfg', 'tpl.txt'), 'KEY=CHANGE_ME\n');
-    commitAll(repo, 'add cfg template');
+    commitAll(repo, 'add cfg template', ['cfg/tpl.txt']);
     const check = () => createExemptionChecker({ root: repo, entries: ['cfg/tpl.txt'], allowRelative: false });
     assert.equal(check()(path.join(repo, 'cfg', 'tpl.txt')), true, 'before the swap');
     fs.mkdirSync(path.join(outer, 'cfgdir'));

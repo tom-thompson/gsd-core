@@ -77,7 +77,6 @@ const DOCS_GUARD_EXEMPT_BASELINE = [
   'onboard-command.test.cjs',
   'opencode-command-dir-plural.test.cjs',
   'phase.test.cjs',
-  'pr-branch-planning-filter.test.cjs',
   'precommit-alias-drift-hook.test.cjs',
   'removed-but-needed-lint.test.cjs',
   'repo-invariants.test.cjs',
@@ -90,7 +89,6 @@ const DOCS_GUARD_EXEMPT_BASELINE = [
   'shipped-reference-cites.test.cjs',
   'state.test.cjs',
   'verification-status.test.cjs',
-  'worktree-safety.test.cjs',
 ];
 
 /**
@@ -224,7 +222,6 @@ const DOCS_GUARD_EXEMPT_DOCS_PATHS = {
   'onboard-command.test.cjs': ['docs/adr/0001-runtime.md'],
   'opencode-command-dir-plural.test.cjs': ['docs/commands'],
   'phase.test.cjs': ['docs/adr/3524-...md', 'docs/adr/3524-cjs-sdk-hard-seam.md'],
-  'pr-branch-planning-filter.test.cjs': ['docs/readme.md'],
   'precommit-alias-drift-hook.test.cjs': ['docs/adr/0174-...md', 'docs/adr/0174-retire-gsd-sdk-package-boundary.md'],
   'removed-but-needed-lint.test.cjs': [
     'docs/README.md', 'docs/getting-started.md', 'docs/gsd-new-workspace.md', 'docs/setup.md', 'docs/some-doc.md',
@@ -253,7 +250,6 @@ const DOCS_GUARD_EXEMPT_DOCS_PATHS = {
     'docs/VERIFICATION.md', 'docs/planning', 'docs/planning/phases',
     'docs/planning/phases/01-foo/01-01-PLAN.md', 'docs/planning/phases/01-foo/01-01-SUMMARY.md',
   ],
-  'worktree-safety.test.cjs': ['docs/SUMMARY.md'],
 };
 
 module.exports = { DOCS_GUARD_EXEMPT_BASELINE, DOCS_GUARD_EXEMPT_DOCS_PATHS };

@@ -203,7 +203,7 @@ It works on any project with frontend code — GSD project initialization is not
 
 **Output:** `{padded_phase}-UI-REVIEW.md` with scores and top three priority fixes. When a browser MCP server such as `gsd-browser` is configured, the audit also captures screenshots with visual evidence.
 
-**Screenshot storage:** Screenshots are saved to `.planning/ui-reviews/`. A `.gitignore` is created automatically to prevent binary files from reaching git. Screenshots are cleaned up during `/gsd-complete-milestone`.
+**Screenshot storage:** Screenshots are saved to `.planning/ui-reviews/`. Before any capture, the auditor adds the image extensions under `.planning/ui-reviews/` to Fossil's `ignore-glob` (the versioned `.fossil-settings/ignore-glob` when present, otherwise the per-repository setting) so binary files never reach a check-in. Screenshots are cleaned up during `/gsd-complete-milestone`.
 
 ---
 

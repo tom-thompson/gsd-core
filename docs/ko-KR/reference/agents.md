@@ -201,12 +201,12 @@ GSD는 멀티 에이전트 아키텍처를 사용합니다. 가벼운 오케스�
 | **도구** | Read, Write, Edit, Bash, Grep, Glob |
 | **모델 (balanced)** | Sonnet |
 | **색상** | Yellow |
-| **생성물** | 코드 변경사항, git 커밋, `{phase}-{N}-SUMMARY.md` |
+| **생성물** | 코드 변경사항, Fossil 커밋, `{phase}-{N}-SUMMARY.md` |
 
 **핵심 동작.**
 - 계획당 새로운 200K 컨텍스트 윈도우를 사용합니다
 - XML 작업 지시를 정확히 따릅니다
-- 완료된 작업마다 원자적 git 커밋을 수행합니다
+- 완료된 작업마다 원자적 Fossil 커밋(명시적 파일 목록, `--user-override clanker`)을 수행합니다. 병렬 실행 시 자체 Fossil 체크아웃에서 작업합니다
 - 체크포인트 유형을 처리합니다. auto, human-verify, decision, human-action
 - SUMMARY.md에 계획 이탈을 보고합니다
 - 검증 실패 시 노드 복구를 실행합니다

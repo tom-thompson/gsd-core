@@ -17,8 +17,41 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const fc = require('./helpers/fast-check-setup.cjs');
-const { runGsdTools, createTempGitProject, cleanup } = require('./helpers.cjs');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { spawnSync } = require('child_process');
+const { runGsdTools, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow, FOSSIL_FIXTURE_TIMEOUT_MS } = require('./helpers/fossil-repo.cjs');
+
+const SKIP = skipUnless('fossil');
+const FIXTURES = new Map();
+
+// A GSD project in a real Fossil checkout. process.env carries the fixture's
+// FOSSIL_HOME/FOSSIL_USER for the test's duration (the in-process CLI spawns
+// fossil with the inherited env); t.after restores it and removes the fixture.
+function createFossilUatProject(t) {
+  const fixture = createFossilProject({ prefix: 'gsd-uat-' });
+  const saved = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fixture.home;
+  process.env.FOSSIL_USER = fixture.user;
+  FIXTURES.set(fixture.main, fixture);
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    FIXTURES.delete(fixture.main);
+    cleanupFossilProject(fixture);
+  });
+  return fixture.main;
+}
+
+/** Add every unmanaged file (dotfiles included: `.planning/`) and commit the checkout. */
+function commitAllIn(dir, message) {
+  const fixture = FIXTURES.get(dir);
+  fossilOrThrow(fixture, ['addremove', '--dotfiles'], dir);
+  fossilOrThrow(fixture, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], dir);
+}
 
 // Lazy — this module does not export completeUatSession yet (fail-first).
 // Requiring it up front (rather than inside each test) would crash the whole
@@ -30,9 +63,20 @@ function loadCompleteUatSession() {
   return lib.completeUatSession;
 }
 
-function gitHeadCount(cwd) {
-  const { execFileSync } = require('child_process');
-  return execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS }).trim();
+function checkinCount(dir) {
+  return fossilOrThrow(FIXTURES.get(dir), ['sql', "SELECT count(*) FROM event WHERE type='ci'"], dir);
+}
+
+/** Untrimmed bytes of `rel` at the checkout's current check-in. */
+function fileAtCurrent(dir, rel) {
+  const r = spawnSync('fossil', ['cat', rel, '-r', 'current'], { cwd: dir, encoding: 'utf-8', timeout: FOSSIL_FIXTURE_TIMEOUT_MS });
+  if (r.status !== 0) throw new Error(`fossil cat ${rel} failed: ${r.stderr}`);
+  return r.stdout;
+}
+
+/** Modified, added, deleted and unmanaged files under `dir` (git status --porcelain .). */
+function pendingChanges(dir) {
+  return fossilOrThrow(FIXTURES.get(dir), ['changes', '--differ', '.'], dir);
 }
 
 // A UAT that is already fully complete: status complete, Current Test
@@ -93,40 +137,34 @@ function testingCompleteUatContent() {
 }
 
 describe('T1: uat.complete-session on an already-complete UAT — no writes, no commit (#4981 UAT)', () => {
-  test('CLI: changed:false; bytes identical; HEAD unchanged', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI: changed:false; bytes identical; HEAD unchanged', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     const before = completeUatContent();
     fs.writeFileSync(uatPath, before);
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed UAT');
+    const headBefore = checkinCount(projectDir);
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
     assert.ok(result.success, `expected success: ${result.error}`);
     const parsed = JSON.parse(result.output);
     assert.strictEqual(parsed.changed, false);
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), before, 'bytes must be untouched');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'no new commit on a no-op session');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'no new commit on a no-op session');
   });
 });
 
 describe('T2: uat.complete-session with every row passed but status testing and a pending Current Test', () => {
-  test('CLI: changed:true; status complete; Current Test cleared; one commit', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI: changed:true; status complete; Current Test cleared; one commit', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     fs.writeFileSync(uatPath, testingCompleteUatContent());
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed UAT');
+    const headBefore = checkinCount(projectDir);
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
     assert.ok(result.success, `expected success: ${result.error}`);
@@ -135,7 +173,7 @@ describe('T2: uat.complete-session with every row passed but status testing and 
     const after = fs.readFileSync(uatPath, 'utf-8');
     assert.match(after, /status: complete/);
     assert.match(after, /\[testing complete\]/);
-    const headAfter = gitHeadCount(projectDir);
+    const headAfter = checkinCount(projectDir);
     assert.strictEqual(Number(headAfter) - Number(headBefore), 1, 'exactly one new commit');
   });
 });
@@ -186,17 +224,14 @@ describe('#5105 M1/m1: restore is restricted to a live-vs-candidate diff beyond 
     assert.match(result.content, /^updated:2026-01-01T00:00:00Z$/m, 'no space must be introduced after the colon');
   });
 
-  test('CLI (i): restored case — file bytes equal `git show HEAD:<path>`, tree clean, HEAD unchanged, output restored:true', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI (i): restored case — file bytes equal `fossil cat <path> -r current`, tree clean, HEAD unchanged, output restored:true', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
-    const { execFileSync } = require('child_process');
     fs.writeFileSync(uatPath, completeUatContent());
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed complete UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed complete UAT');
+    const headBefore = checkinCount(projectDir);
 
     // Re-open the session on disk without committing: status flips back to
     // testing with a pending Current Test, but every row is still resolved —
@@ -209,25 +244,22 @@ describe('#5105 M1/m1: restore is restricted to a live-vs-candidate diff beyond 
     assert.strictEqual(parsed.changed, false);
     assert.strictEqual(parsed.restored, true);
 
-    const headBlob = execFileSync('git', ['show', `HEAD:.planning/phases/01-foo/01-UAT.md`], { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS });
+    const headBlob = fileAtCurrent(projectDir, '.planning/phases/01-foo/01-UAT.md');
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), headBlob, 'restored file bytes must equal the HEAD blob exactly');
-    const statusOut = execFileSync('git', ['status', '--porcelain', '.'], { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS });
+    const statusOut = pendingChanges(projectDir);
     assert.strictEqual(statusOut.trim(), '', 'a byte-exact restore must leave the tree clean');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'a restore is not a commit');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'a restore is not a commit');
   });
 
-  test('CLI (ii): updated-only diff against baseline — file bytes unchanged, no commit', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI (ii): updated-only diff against baseline — file bytes unchanged, no commit', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     const before = completeUatContent({ updated: '2020-01-01T00:00:00Z' });
     fs.writeFileSync(uatPath, before);
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT with an updated timestamp'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed UAT with an updated timestamp');
+    const headBefore = checkinCount(projectDir);
 
     // Live differs from the committed baseline ONLY in `updated:`.
     fs.writeFileSync(uatPath, completeUatContent({ updated: '2021-02-02T00:00:00Z' }));
@@ -239,7 +271,7 @@ describe('#5105 M1/m1: restore is restricted to a live-vs-candidate diff beyond 
     assert.strictEqual(parsed.changed, false);
     assert.strictEqual(parsed.restored, undefined, 'must never restore/write on an updated-only diff');
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), liveBytesBefore, 'file bytes must be unchanged');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'no commit on an updated-only diff');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'no commit on an updated-only diff');
   });
 });
 
@@ -276,18 +308,15 @@ describe('#5105: the restore splices the baseline `updated:` line literally and 
     assert.strictEqual(result.content, baseline, 'the restore target is the baseline bytes, wherever its `updated:` line sits');
   });
 
-  test('CLI: baseline `updated:` mid-block, live lacks it → restored to HEAD, nothing committed, tree clean', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI: baseline `updated:` mid-block, live lacks it → restored to HEAD, nothing committed, tree clean', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
-    const { execFileSync } = require('child_process');
     const seeded = completeUatContent().replace(/^updated: .*\n/m, '').replace('status: complete\nphase: 01-foo\n', 'status: complete\nupdated: 2026-01-01T00:00:00Z\nphase: 01-foo\n');
     fs.writeFileSync(uatPath, seeded);
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT with updated mid-block'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed UAT with updated mid-block');
+    const headBefore = checkinCount(projectDir);
     fs.writeFileSync(uatPath, testingCompleteUatContent().replace(/^updated: .*\n/m, ''));
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
@@ -296,8 +325,8 @@ describe('#5105: the restore splices the baseline `updated:` line literally and 
     assert.strictEqual(parsed.changed, false);
     assert.strictEqual(parsed.restored, true);
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), seeded, 'restored bytes equal the HEAD bytes');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'nothing committed');
-    const statusOut = execFileSync('git', ['status', '--porcelain', '.'], { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS });
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'nothing committed');
+    const statusOut = pendingChanges(projectDir);
     assert.strictEqual(statusOut.trim(), '', 'the restore leaves the tree clean');
   });
 });
@@ -398,24 +427,21 @@ describe('#5105 M4: CRLF documents behave exactly as LF', () => {
     assert.ok(!/(^|[^\r])\n/.test(result.content), 'no bare-LF line ending');
   });
 
-  test('CLI: CRLF live byte-identical to HEAD → changed:false, bytes untouched, no commit', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI: CRLF live byte-identical to HEAD → changed:false, bytes untouched, no commit', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     const before = crlf(completeUatContent());
     fs.writeFileSync(uatPath, before);
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['-c', 'core.autocrlf=false', 'add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['-c', 'core.autocrlf=false', 'commit', '-q', '-m', 'seed CRLF UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed CRLF UAT');
+    const headBefore = checkinCount(projectDir);
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
     assert.ok(result.success, `expected success: ${result.error}`);
     assert.strictEqual(JSON.parse(result.output).changed, false);
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), before);
-    assert.strictEqual(gitHeadCount(projectDir), headBefore);
+    assert.strictEqual(checkinCount(projectDir), headBefore);
   });
 });
 
@@ -434,24 +460,21 @@ describe('#5105: an unparseable frontmatter block fails closed', () => {
     );
   });
 
-  test('CLI: exits with the refusal; file bytes and HEAD unchanged', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('CLI: exits with the refusal; file bytes and HEAD unchanged', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     const before = nospace(completeUatContent());
     fs.writeFileSync(uatPath, before);
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed UAT');
+    const headBefore = checkinCount(projectDir);
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
     assert.strictEqual(result.success, false, `must fail closed; stdout: ${result.output}`);
     assert.match(String(result.error), /not parseable YAML/);
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), before, 'nothing written');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'nothing committed');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'nothing committed');
   });
 });
 
@@ -662,16 +685,13 @@ describe('S8: frontmatter-scoped status/updated writes (#5105 review)', () => {
 });
 
 describe('#5105 review findings 1/2/3: HEAD baseline wiring end-to-end', () => {
-  test('(a) committed complete UAT + a changed row in the live file: committed:true, clean tree, HEAD carries the change', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('(a) committed complete UAT + a changed row in the live file: committed:true, clean tree, HEAD carries the change', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
-    const { execFileSync } = require('child_process');
     fs.writeFileSync(uatPath, completeUatContent());
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
+    commitAllIn(projectDir, 'seed UAT');
 
     // Live already reads status: complete / [testing complete] (unchanged
     // from HEAD in that respect), but one row's result was edited afterward
@@ -688,21 +708,20 @@ describe('#5105 review findings 1/2/3: HEAD baseline wiring end-to-end', () => {
     assert.strictEqual(parsed.changed, true, 'a changed row vs the committed HEAD baseline is material');
     assert.strictEqual(parsed.committed, true);
 
-    const statusOut = execFileSync('git', ['status', '--porcelain', '.'], { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS });
+    const statusOut = pendingChanges(projectDir);
     assert.strictEqual(statusOut.trim(), '', 'the commit must leave the tree clean');
 
-    const headBlob = execFileSync('git', ['show', 'HEAD:.planning/phases/01-foo/01-UAT.md'], { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS });
+    const headBlob = fileAtCurrent(projectDir, '.planning/phases/01-foo/01-UAT.md');
     assert.match(headBlob, /result: issue/, 'the committed HEAD blob must carry the changed row');
   });
 
-  test('(b) an untracked (never-committed) UAT file: committed:true on first completion', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('(b) an untracked (never-committed) UAT file: committed:true on first completion', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     fs.writeFileSync(uatPath, testingCompleteUatContent());
-    // No `git add`/`git commit` — the UAT file is untracked; HEAD has no blob
+    // No add/commit — the UAT file is unmanaged; the current check-in has no copy
     // for it, so readBaselineAtHead must return null (not throw), and the
     // pure core must treat that as "no baseline" (material change).
 
@@ -713,48 +732,42 @@ describe('#5105 review findings 1/2/3: HEAD baseline wiring end-to-end', () => {
     assert.strictEqual(parsed.committed, true, 'an untracked UAT must still commit cleanly on first completion');
   });
 
-  test('(c) project root is a subdirectory of the git toplevel: baseline still resolves; a second unchanged run is a no-op', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
-    // Nest an independent "project root" a level below the git toplevel
-    // (`createTempGitProject`'s own root) — #5105 review finding 1's
-    // reproduction: `git show HEAD:<path>` resolves from the TOPLEVEL, not
+  test('(c) project root is a subdirectory of the checkout root: baseline still resolves; a second unchanged run is a no-op', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
+    // Nest an independent "project root" a level below the checkout root
+    // (`createFossilUatProject`'s own root) — #5105 review finding 1's
+    // reproduction: a repository path resolves from the checkout ROOT, not
     // from this nested cwd, so a `relPath` computed relative to the nested
-    // cwd must be re-anchored to the toplevel before use.
+    // cwd must be re-anchored to the checkout root before use.
     const subRoot = path.join(projectDir, 'nested-project');
     const phaseDir = path.join(subRoot, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     const before = completeUatContent();
     fs.writeFileSync(uatPath, before);
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed nested UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed nested UAT');
+    const headBefore = checkinCount(projectDir);
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], subRoot);
     assert.ok(result.success, `expected success: ${result.error}`);
     const parsed = JSON.parse(result.output);
     assert.strictEqual(parsed.changed, false, 'an already-complete doc against its own correctly-resolved HEAD baseline is a no-op');
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), before, 'bytes must be untouched');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'no spurious commit from a mis-resolved (toplevel-relative) baseline path');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'no spurious commit from a mis-resolved (toplevel-relative) baseline path');
 
-    const statusOut = execFileSync('git', ['status', '--porcelain', '.'], { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS });
+    const statusOut = pendingChanges(projectDir);
     assert.strictEqual(statusOut.trim(), '', 'the nested-project tree must stay clean');
   });
 });
 
 describe('S9: committed/reason reporting (#5105 review — no fs.writeSync monkeypatch)', () => {
-  test('a normal material change reports committed:true', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('a normal material change reports committed:true', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     fs.writeFileSync(uatPath, testingCompleteUatContent());
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
+    commitAllIn(projectDir, 'seed UAT');
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
     assert.ok(result.success, `expected success: ${result.error}`);
@@ -764,9 +777,8 @@ describe('S9: committed/reason reporting (#5105 review — no fs.writeSync monke
     assert.strictEqual(parsed.reason, undefined, 'no reason is reported on a successful commit');
   });
 
-  test('commit_docs:false reports committed:false with the skip reason', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('commit_docs:false reports committed:false with the skip reason', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
@@ -775,10 +787,8 @@ describe('S9: committed/reason reporting (#5105 review — no fs.writeSync monke
     const config = fs.existsSync(configPath) ? JSON.parse(fs.readFileSync(configPath, 'utf-8')) : {};
     config.commit_docs = false;
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-    const { execFileSync } = require('child_process');
-    execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT + commit_docs:false'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-    const headBefore = gitHeadCount(projectDir);
+    commitAllIn(projectDir, 'seed UAT + commit_docs:false');
+    const headBefore = checkinCount(projectDir);
 
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], projectDir);
     assert.ok(result.success, `expected success: ${result.error}`);
@@ -787,7 +797,7 @@ describe('S9: committed/reason reporting (#5105 review — no fs.writeSync monke
     assert.match(fs.readFileSync(uatPath, 'utf-8'), /status: complete/, 'the file is still written even when the commit is skipped');
     assert.strictEqual(parsed.committed, false);
     assert.strictEqual(parsed.reason, 'skipped_commit_docs_false');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'no commit was made');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'no commit was made');
   });
 });
 
@@ -795,27 +805,24 @@ describe('S9: committed/reason reporting (#5105 review — no fs.writeSync monke
 // changed:false got changed:true because the HEAD baseline pathspec was derived in JS from two
 // spellings of the same directory (the LONG forward-slash `rev-parse --show-toplevel` form vs the
 // caller's 8.3 SHORT `C:\Users\RUNNER~1\...` form), which never shared a prefix, so the baseline
-// was null. The baseline is now read git-natively (`git show HEAD:./<basename>` from the file's
-// own directory), so git resolves the path and no JS-side spelling can produce a null baseline.
+// was null. The baseline is now read by the VCS (`fossil cat <basename>` from the file's
+// own directory), so Fossil resolves the path and no JS-side spelling can produce a null baseline.
 // The alternate-spelling scenario is driven on POSIX through a symlinked parent directory.
 describe('#5105: the HEAD baseline resolves however the project path is spelled', () => {
-  const { execFileSync } = require('child_process');
 
   function seedCompleteUat(repoRoot, subRoot) {
     const phaseDir = path.join(subRoot, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     const uatPath = path.join(phaseDir, '01-UAT.md');
     fs.writeFileSync(uatPath, completeUatContent());
-    execFileSync('git', ['add', '-A'], { cwd: repoRoot, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['commit', '-q', '-m', 'seed UAT'], { cwd: repoRoot, timeout: GIT_TIMEOUT_MS });
+    commitAllIn(repoRoot, 'seed UAT');
     return uatPath;
   }
 
-  test('project reached through a symlinked parent directory: unchanged session is a no-op', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('project reached through a symlinked parent directory: unchanged session is a no-op', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const uatPath = seedCompleteUat(projectDir, projectDir);
-    const headBefore = gitHeadCount(projectDir);
+    const headBefore = checkinCount(projectDir);
 
     const linkParent = fs.mkdtempSync(path.join(require('os').tmpdir(), 'gsd-uat-link-'));
     t.after(() => cleanup(linkParent));
@@ -834,15 +841,14 @@ describe('#5105: the HEAD baseline resolves however the project path is spelled'
     const parsed = JSON.parse(result.output);
     assert.strictEqual(parsed.changed, false, 'the baseline must resolve through the alternate spelling');
     assert.strictEqual(fs.readFileSync(uatPath, 'utf-8'), completeUatContent(), 'bytes must be untouched');
-    assert.strictEqual(gitHeadCount(projectDir), headBefore, 'no spurious commit from a null baseline');
+    assert.strictEqual(checkinCount(projectDir), headBefore, 'no spurious commit from a null baseline');
   });
 
-  test('project root in a subdirectory reached through a symlinked parent: unchanged session is a no-op', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('project root in a subdirectory reached through a symlinked parent: unchanged session is a no-op', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const subRoot = path.join(projectDir, 'nested-project');
     seedCompleteUat(projectDir, subRoot);
-    const headBefore = gitHeadCount(projectDir);
+    const headBefore = checkinCount(projectDir);
 
     const linkParent = fs.mkdtempSync(path.join(require('os').tmpdir(), 'gsd-uat-link-'));
     t.after(() => cleanup(linkParent));
@@ -857,12 +863,11 @@ describe('#5105: the HEAD baseline resolves however the project path is spelled'
     const result = runGsdTools(['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'], path.join(linked, 'nested-project'));
     assert.ok(result.success, `expected success: ${result.error}`);
     assert.strictEqual(JSON.parse(result.output).changed, false);
-    assert.strictEqual(gitHeadCount(projectDir), headBefore);
+    assert.strictEqual(checkinCount(projectDir), headBefore);
   });
 
-  test('an untracked UAT file has no baseline: changed:true', (t) => {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+  test('an untracked UAT file has no baseline: changed:true', { skip: SKIP }, (t) => {
+    const projectDir = createFossilUatProject(t);
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
     fs.writeFileSync(path.join(phaseDir, '01-UAT.md'), completeUatContent());
@@ -873,7 +878,7 @@ describe('#5105: the HEAD baseline resolves however the project path is spelled'
   });
 
   test('a directory that is not a repository degrades to a null baseline: changed:true, no throw', (t) => {
-    const plainDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'gsd-uat-nogit-'));
+    const plainDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'gsd-uat-nocheckout-'));
     t.after(() => cleanup(plainDir));
     const phaseDir = path.join(plainDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });

@@ -11,7 +11,7 @@ group: Core Features
 **Requirements:**
 - REQ-UIREVIEW-01: System MUST score each of the 6 pillars on a 1-4 scale
 - REQ-UIREVIEW-02: System MUST capture screenshots via Playwright CLI to `.planning/ui-reviews/`
-- REQ-UIREVIEW-03: System MUST create `.gitignore` for screenshot directory
+- REQ-UIREVIEW-03: System MUST add the screenshot directory's image patterns to the Fossil `ignore-glob` (the versioned `.fossil-settings/ignore-glob` when present, else the local setting) before any capture
 - REQ-UIREVIEW-04: System MUST identify top 3 priority fixes
 - REQ-UIREVIEW-05: System MUST work standalone (without UI-SPEC.md) using abstract quality standards
 

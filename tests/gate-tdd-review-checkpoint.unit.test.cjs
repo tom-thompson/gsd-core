@@ -23,9 +23,10 @@ const { test, describe, before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempProject, createTempGitProject, cleanup } = require('./helpers.cjs');
+const { createTempProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { tempRootAliases, canonicalizeTempPaths } = require('./helpers/path-compare.cjs');
 
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
@@ -39,15 +40,19 @@ function w(dir, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-function git(dir, ...a) {
-  return execFileSync(
-    'git',
-    ['-c', 'user.name=gate-test', '-c', 'user.email=gate-test@example.invalid', '-c', 'commit.gpgsign=false', ...a],
-    { cwd: dir, encoding: 'utf-8', stdio: 'pipe', timeout: GIT_TIMEOUT_MS, windowsHide: true },
-  );
+const FOSSIL_SKIP = skipUnless('fossil');
+
+/** Fossil fixtures by project dir, so a case's setup can commit into the fixture run() created. */
+const fixtures = new Map();
+
+/** Add every new file and make one check-in with `message` (the old `git add -A && git commit -m`). */
+function commit(dir, message) {
+  const fx = fixtures.get(dir);
+  fossilOrThrow(fx, ['addremove']);
+  fossilOrThrow(fx, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash']);
 }
 
-const h = { w, git };
+const h = { w, commit };
 
 const CASES = [
   {
@@ -132,14 +137,11 @@ const CASES = [
     setup(dir, h) {
       h.w(dir, '.planning/phases/01-x/01-01-PLAN.md', ['---', 'phase: 1', 'plan: 1', 'type: tdd', '---', '# Plan', ''].join('\n'));
       h.w(dir, 'red.txt', 'r');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'test(01-01): red');
+      h.commit(dir, 'test(01-01): red');
       h.w(dir, 'green.txt', 'g');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'feat(01-01): green');
+      h.commit(dir, 'feat(01-01): green');
       h.w(dir, 'tidy.txt', 't');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'refactor(01-01): tidy');
+      h.commit(dir, 'refactor(01-01): tidy');
     },
     args() { return ['1']; },
     outcome: 'pass',
@@ -173,11 +175,9 @@ const CASES = [
     setup(dir, h) {
       h.w(dir, '.planning/phases/01-x/01-01-PLAN.md', ['---', 'phase: 1', 'plan: 1', 'type: tdd', '---', '# Plan', ''].join('\n'));
       h.w(dir, 'red.txt', 'r');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'test(01-01): red');
+      h.commit(dir, 'test(01-01): red');
       h.w(dir, 'green.txt', 'g');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'fix(01-01): green');
+      h.commit(dir, 'fix(01-01): green');
     },
     args() { return ['1']; },
     outcome: 'pass',
@@ -202,8 +202,7 @@ const CASES = [
     setup(dir, h) {
       h.w(dir, '.planning/phases/01-x/01-01-PLAN.md', ['---', 'phase: 1', 'plan: 1', 'type: tdd', '---', '# Plan', ''].join('\n'));
       h.w(dir, 'green.txt', 'g');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'fix(01-01): green');
+      h.commit(dir, 'fix(01-01): green');
     },
     args() { return ['1']; },
     outcome: 'advisory',
@@ -227,8 +226,7 @@ const CASES = [
     setup(dir, h) {
       h.w(dir, '.planning/phases/01-x/01-01-PLAN.md', ['---', 'phase: 1', 'plan: 1', 'type: tdd', '---', '# Plan', ''].join('\n'));
       h.w(dir, 'red.txt', 'r');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'test(01-01): red');
+      h.commit(dir, 'test(01-01): red');
     },
     args() { return ['1']; },
     outcome: 'advisory',
@@ -335,7 +333,9 @@ const CASES = [
 ];
 
 function run(c) {
-  const dir = c.git ? createTempGitProject('gate-u5-') : createTempProject('gate-u5-');
+  const fx = c.git ? createFossilProject({ prefix: 'gate-u5-' }) : null;
+  const dir = fx ? fx.dir : createTempProject('gate-u5-');
+  if (fx) fixtures.set(dir, fx);
   const real = fs.realpathSync(dir);
   const aliases = tempRootAliases(dir);
   const writes = [];
@@ -353,19 +353,25 @@ function run(c) {
       writes.push({ stream: 'stderr', chunk: String(chunk) });
       return true;
     };
-    result = gate.evaluateTddReviewCheckpoint({ ctx: resolveProjectContext(dir), args: c.args(dir) });
+    const evaluate = () => gate.evaluateTddReviewCheckpoint({ ctx: resolveProjectContext(dir), args: c.args(dir) });
+    result = fx ? withFossilEnv(fx, evaluate) : evaluate();
   } finally {
     process.stdout.write = outWrite;
     process.stderr.write = errWrite;
     if (typeof restore === 'function') restore();
-    cleanup(dir);
+    if (fx) {
+      fixtures.delete(dir);
+      cleanupFossilProject(fx);
+    } else {
+      cleanup(dir);
+    }
   }
   return { result, writes, dir, real, aliases };
 }
 
 describe('U5 evaluateTddReviewCheckpoint', () => {
   for (const c of CASES) {
-    test(`${c.id}: ${c.title}`, () => {
+    test(`${c.id}: ${c.title}`, { skip: c.git ? FOSSIL_SKIP : false }, () => {
       const { result, writes, dir, real, aliases } = run(c);
       const unexpected = writes.filter(
         (w) => !(c.stderrPrefix && w.stream === 'stderr' && w.chunk.startsWith(c.stderrPrefix)),
@@ -387,14 +393,15 @@ describe('U5 evaluateTddReviewCheckpoint', () => {
   }
 });
 
-describe('U5 GREEN commit types: gate agrees with the tdd.md lookup (#5274)', () => {
+describe('U5 GREEN commit types: gate agrees with the tdd.md lookup (#5274)', { skip: FOSSIL_SKIP }, () => {
   let re;
   before(() => {
     // The gate and the tdd.md executor lookup must agree on which commit types are GREEN
     const md = fs.readFileSync(path.join(__dirname, '..', 'gsd-core', 'references', 'tdd.md'), 'utf8');
-    const line = splitLines(md).find((l) => /--grep="\^\(/.test(l));
+    // The lookup greps `gsd_run vcs log --raw` lines, where the comment follows `] `; anchor there.
+    const line = splitLines(md).find((l) => /grep -E "\\\] \(/.test(l));
     assert.ok(line, 'GREEN grep line present in tdd.md');
-    re = new RegExp(/--grep="([^"]{1,300})"/.exec(line)[1].replace('${PHASE_N}', '1').replace('${PLAN_N}', '1'));
+    re = new RegExp('^' + /grep -E "\\\] ([^"]{1,300})"/.exec(line)[1].replace('${PHASE_N}', '1').replace('${PLAN_N}', '1'));
   });
   for (const type of ['feat', 'fix', 'refactor', 'chore', 'docs', 'perf', 'build', 'ci', 'style', 'revert']) {
     test(`test + ${type}`, () => {
@@ -404,8 +411,7 @@ describe('U5 GREEN commit types: gate agrees with the tdd.md lookup (#5274)', ()
           hh.w(dir, '.planning/phases/01-x/01-01-PLAN.md', ['---', 'phase: 1', 'plan: 1', 'type: tdd', '---', '# Plan', ''].join('\n'));
           for (const t of ['test', type]) {
             hh.w(dir, `${t}.txt`, t);
-            hh.git(dir, 'add', '-A');
-            hh.git(dir, 'commit', '-m', `${t}(01-01): x`);
+            hh.commit(dir, `${t}(01-01): x`);
           }
         },
         args() { return ['1']; },

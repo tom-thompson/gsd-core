@@ -33,7 +33,7 @@ Cada marco repete o mesmo ciclo de cinco etapas, uma fase por vez:
 2. **Plan** — pesquisar, decompor e verificar se o plano cabe em uma janela de contexto limpa
 3. **Execute** — executar planos em ondas paralelas; cada executor começa com um contexto limpo de 200k tokens
 4. **Verify** — percorrer o que foi construído; diagnosticar e corrigir antes de declarar conclusão
-5. **Ship** — criar o PR, arquivar a fase e repetir para a próxima
+5. **Ship** — mesclar o branch de trabalho em `trunk`, executar `fossil sync`, arquivar a fase e repetir para a próxima
 
 ---
 
@@ -46,6 +46,17 @@ npx @opengsd/gsd-core@latest
 O instalador solicita seu ambiente de execução (Claude Code, OpenCode, Antigravity CLI, Kimi CLI, Kilo, Codex, Copilot, Cursor, Windsurf e mais) e se deseja instalar globalmente ou localmente. O instalador é necessário para compatibilidade entre runtimes — não copie arquivos diretamente de `agents/` ou `commands/`.
 
 Em outro runtime ou sem Node.js? Consulte [Instalar no seu runtime](docs/pt-BR/how-to/install-on-your-runtime.md).
+
+### Projetos Fossil
+
+O GSD gerencia projetos [Fossil](https://fossil-scm.org/). É necessário ter o `fossil` >= 2.29 no PATH (o instalador verifica).
+
+- **Executores paralelos** rodam em checkouts Fossil separados (um `fossil open` extra do mesmo arquivo de repositório, em um branch `gsd/<phase>-<plan>`), mesclados de volta para `trunk` um de cada vez.
+- **Documentos de planejamento** ficam no wiki do Fossil (`planning.store: "wiki"`): `.planning/` é um espelho local, ignorado e nunca commitado.
+- **Tickets Fossil** seguem um esquema GSD versionado; o responsável `clanker` é a fila de trabalho do agente. Configure com `/gsd-tickets`.
+- `gsd-pr-branch` foi aposentado (o Fossil não tem PRs). `/gsd-ship` mescla em `trunk` e executa `fossil sync`.
+
+Tem um projeto git? Importe o histórico com `fossil import --git` e depois envie os documentos de planejamento ao wiki com `gsd-tools planning import`. Consulte [Migrar de git para Fossil](docs/migration/git-to-fossil.md).
 
 Após a instalação, inicie um projeto novo ou integre um repositório existente:
 

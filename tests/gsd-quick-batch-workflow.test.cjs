@@ -185,10 +185,12 @@ describe('quick-batch workflow: isolation model coverage (rows 20-22)', () => {
     assert.match(content, /run_in_background: true/);
   });
 
-  test('row 38: auto-degrades to sequential on stale worktree fork base', () => {
+  test('row 38: every item checkout is created from the pinned EXPECTED_BASE (no stale fork base to degrade on)', () => {
     const content = readStep('worktree-dispatch.md');
-    assert.match(content, /worktree\.base-check/);
-    assert.match(content, /shouldDegrade/);
+    assert.match(content, /EXPECTED_BASE=\$\(gsd_run vcs head --raw\)/);
+    assert.match(content, /gsd_run checkout create --plan "qb-\$\{quick_id\}" --branch "\$CHECKOUT_BRANCH" --base "\$EXPECTED_BASE"/);
+    assert.match(content, /--pick checkout_path\)/, "reads checkout_path with --pick, not a node -e JSON parse");
+    assert.doesNotMatch(content, /isolation="worktree"|\{harnessFlag\}/, 'no harness git isolation for a Fossil project');
   });
 });
 
@@ -206,10 +208,12 @@ describe('quick-batch workflow: single-writer invariant on the executor (row 18)
 // ─── Merge validation reuses the bounded primitive (row 25) ─────────────────
 
 describe('quick-batch workflow: merge validated via the existing bounded primitive (row 25)', () => {
-  test('merge-wave.md calls worktree.cleanup-wave, never hand-rolled git merge', () => {
+  test('merge-wave.md calls checkout cleanup-wave, never a hand-rolled fossil merge', () => {
     const content = readStep('merge-wave.md');
-    assert.match(content, /worktree\.cleanup-wave/);
-    assert.match(content, /never hand-roll `git merge`/);
+    assert.match(content, /gsd_run checkout cleanup-wave --manifest/);
+    assert.match(content, /never hand-roll `fossil merge`/);
+    assert.match(content, /--checkout-path "\$WT_PATH"/);
+    assert.match(content, /"checkouts" array/);
   });
 
   test('merge-wave.md routes non-merged outcomes via quick-batch merge-routing and preserves the worktree', () => {
@@ -264,10 +268,12 @@ describe('quick-batch workflow: a plan/check failure blocks that item\'s executi
 // ─── Submodule guard (rows 36,44) ────────────────────────────────────────────
 
 describe('quick-batch workflow: submodule fail-loud commit-time guard (rows 36,44)', () => {
-  test('main workflow parses SUBMODULE_PATHS from .gitmodules', () => {
+  test('main workflow detects SUBMODULE_PATHS from nested Fossil checkouts (detectSubRepos), not an invented file', () => {
     const content = fs.readFileSync(WORKFLOW_PATH, 'utf-8');
     assert.match(content, /SUBMODULE_PATHS/);
-    assert.match(content, /\.gitmodules/);
+    assert.match(content, /SUBMODULE_PATHS=\$\(gsd_run init new-project --pick sub_repos_detected/);
+    assert.match(content, /\.fslckout/);
+    assert.doesNotMatch(content, /\.planning\/nested-repos/);
   });
 
   test('worktree-dispatch.md embeds the submodule_commit_guard per executor prompt', () => {
@@ -282,7 +288,7 @@ describe('quick-batch workflow: worktree-dispatch.md never re-dispatches an item
   test('Step 6 drops any quick_id whose SUMMARY.md already exists before computing spawn-plan, mirroring planner-wave.md\'s PLAN.md-existence check', () => {
     const content = readStep('worktree-dispatch.md');
     assert.match(content, /Crash-window guard/i, 'worktree-dispatch.md must document the crash-window duplicate-dispatch guard');
-    assert.match(content, /NEVER re-dispatch it into a second worktree/, 'the guard must explicitly forbid re-dispatch');
+    assert.match(content, /NEVER re-dispatch it into a second checkout/, 'the guard must explicitly forbid re-dispatch');
     assert.match(content, /\$\{item_dir\}\/\$\{quick_id\}-SUMMARY\.md/, 'the guard must check the same on-disk SUMMARY.md path merge-wave.md already uses');
   });
 
@@ -314,7 +320,7 @@ describe('quick-batch workflow: worktree-dispatch.md never re-dispatches an item
 describe('quick-batch workflow: durable worktree-recovery persistence (#3677)', () => {
   test('worktree-dispatch.md persists dispatchedWorktree/dispatchedBranch/dispatchedBase via quick-batch update right after recording the ephemeral manifest entry', () => {
     const content = readStep('worktree-dispatch.md');
-    assert.match(content, /Durable worktree-recovery persistence/i);
+    assert.match(content, /Durable checkout-recovery persistence/i);
     assert.match(content, /dispatchedWorktree/);
     assert.match(content, /dispatchedBranch/);
     assert.match(content, /dispatchedBase/);
@@ -331,14 +337,14 @@ describe('quick-batch workflow: durable worktree-recovery persistence (#3677)', 
 
   test('merge-wave.md clears the durable triple back to null after a successful merge_removed (the worktree no longer exists on disk)', () => {
     const content = readStep('merge-wave.md');
-    assert.match(content, /Clear the\s*\n?\s*durable worktree-recovery fields now/i);
+    assert.match(content, /Clear the\s*\n?\s*durable checkout-recovery fields now/i);
     assert.match(content, /"dispatchedWorktree":null,"dispatchedBranch":null,"dispatchedBase":null/);
   });
 
   test('merge-wave.md fails closed (never guesses) when an item has no worktree record anywhere', () => {
     const content = readStep('merge-wave.md');
     assert.match(content, /still `null`/);
-    assert.match(content, /missing durable worktree/);
+    assert.match(content, /missing durable checkout/);
   });
 });
 
@@ -377,7 +383,7 @@ describe('quick-batch planner mode: agents/gsd-planner.md extension (rows 13-15)
 // ─── #6203: every step that moves HEAD records it, so --resume does not read the
 // batch's own commits as base divergence ─────────────────────────────────────
 describe('quick-batch workflow: the batch records the HEAD it leaves behind (#6203)', () => {
-  const RECORD = /quick-batch update --batch "\$BATCH_ID" --head-revision "\$\(git rev-parse HEAD\)"/;
+  const RECORD = /quick-batch update --batch "\$BATCH_ID" --head-revision "\$\(gsd_run vcs head --raw\)"/;
 
   for (const [file, moves] of [
     ['worktree-dispatch.md', 'an inline executor (isolation none) commits on the primary checkout'],

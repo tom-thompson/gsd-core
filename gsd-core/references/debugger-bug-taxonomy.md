@@ -40,7 +40,7 @@ and revise it as evidence accumulates.
 
 | bug_class | Route to | Revoke if already run |
 |---|---|---|
-| **Bohrbug** | deterministic reproduction → **SBFL (Phase 1.25)** → git bisect → binary search | — |
+| **Bohrbug** | deterministic reproduction → **SBFL (Phase 1.25)** → fossil bisect → binary search | — |
 | **Heisenbug / Mandelbug** | record-replay (`rr`) → stability-stress → statistical sampling; for Mandelbug, look for resource-exhaustion / uptime-dependent patterns | **SBFL** — if Phase 1.25 already ran, **mark its Evidence entry revoked** (flaky spectrum poisons `failed(s)`) |
 | **Concurrency** | the atomicity / order / deadlock checklist (below) FIRST, then general techniques | — |
 | **General (any class — situation-cued)** | Binary search (large codebase), Working backwards (known desired output), Differential debugging (worked-before/works-elsewhere), Delta debugging (large change set), Comment out everything (many possible causes), Follow the indirection (constructed paths/URLs/keys), Rubber duck (confused), Observability first (always, before changes) | — |

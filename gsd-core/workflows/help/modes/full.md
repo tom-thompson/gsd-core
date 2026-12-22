@@ -1,7 +1,7 @@
 Apply response_language to all user-facing prose — narration between tool calls, status updates, progress notes, and findings included; preserve code, paths, and identifiers.
 
 <purpose>
-Display the complete GSD Core command reference. Output ONLY the reference content. Do NOT add project-specific analysis, git status, next-step suggestions, or any commentary beyond the reference.
+Display the complete GSD Core command reference. Output ONLY the reference content. Do NOT add project-specific analysis, VCS status, next-step suggestions, or any commentary beyond the reference.
 </purpose>
 
 <reference>
@@ -22,7 +22,7 @@ Not sure where to start? `/gsd:next` reads your project state and routes you to 
 **`/gsd:next`**
 The state-aware front door. Detects your current situation and presents a short menu of the right next actions.
 
-- Reads `{planning_root}/STATE.md` (`{planning_root}`: the active scope's root, from `planning.inspect`), git state, and verification signals via `gsd-tools smart-entry`
+- Reads `{planning_root}/STATE.md` (`{planning_root}`: the active scope's root, from `planning.inspect`), Fossil checkout state, and verification signals via `gsd-tools smart-entry`
 - Classifies your situation (no-project, paused, blocked, planning, executing, needs-verify, idle, complete, …)
 - Shows a situation-appropriate menu with one recommended action, then dispatches
 - Launcher/router only — it never does the work itself; falls back to `/gsd:progress` if detection is unavailable
@@ -282,7 +282,7 @@ Archive completed milestone and prepare for next version.
 
 - Creates MILESTONES.md entry with stats
 - Archives full details to milestones/ directory
-- Creates git tag for the release
+- Creates a Fossil tag for the release
 - Prepares workspace for next version
 
 Usage: `/gsd:complete-milestone 1.0.0`
@@ -473,16 +473,17 @@ Usage: `/gsd:verify-work 3`
 ### Ship Work
 
 **`/gsd:ship [phase]`**
-Create a PR from completed phase work with an auto-generated body.
+Ship verified phase work into the Fossil repository.
 
-- Pushes branch to remote
-- Creates PR with summary from SUMMARY.md, VERIFICATION.md, REQUIREMENTS.md
-- Optionally requests code review
+- Commits remaining work with an explicit file list
+- Merges the phase branch into `trunk` (the merge check-in carries a ship note built from SUMMARY.md, VERIFICATION.md, REQUIREMENTS.md)
+- Runs `fossil sync` when a remote is configured, and records the ship on the phase ticket
+- Optionally runs a review before the merge
 - Updates STATE.md with shipping status
 
-Prerequisites: Phase verified, `gh` CLI installed and authenticated.
+Prerequisites: Phase verified and complete.
 
-Usage: `/gsd:ship 4` or `/gsd:ship 4 --draft`
+Usage: `/gsd:ship 4`
 
 ---
 
@@ -491,22 +492,11 @@ Cross-AI peer review — invoke external AI CLIs to independently review phase p
 
 - Detects available CLIs (claude, codex, coderabbit, agy)
 - Each CLI reviews plans independently with the same structured prompt
-- CodeRabbit reviews the current git diff (not a prompt) — may take up to 5 minutes
+- CodeRabbit reviews the current diff (not a prompt) — may take up to 5 minutes
 - Produces REVIEWS.md with per-reviewer feedback and consensus summary; `--plans <id,...>`, `--gaps` or `--unexecuted` review only the named, gap-closure or not-yet-executed plans and keep earlier findings for the rest
 - Feed reviews back into planning: `/gsd:plan-phase N --reviews`
 
 Usage: `/gsd:review --phase 3 --all`
-
----
-
-**`/gsd:pr-branch [target]`**
-Create a clean branch for pull requests by filtering out .planning/ commits.
-
-- Classifies commits: code-only (include), planning-only (exclude), mixed (include sans .planning/)
-- Cherry-picks code commits onto a clean branch
-- Reviewers see only code changes, no GSD artifacts
-
-Usage: `/gsd:pr-branch` or `/gsd:pr-branch main`
 
 ---
 
@@ -667,7 +657,7 @@ The commands above cover the most common day-to-day flows. Every command listed 
 
 - **`/gsd:health [--repair] [--context]`** — Diagnose planning directory health and optionally repair issues.
 - **`/gsd:forensics [problem description]`** — Post-mortem investigation for failed GSD workflows; diagnoses what went wrong.
-- **`/gsd:undo --last N | --phase NN | --plan NN-MM`** — Safe git revert. Roll back phase or plan commits using the phase manifest with dependency checks.
+- **`/gsd:undo --last N | --phase NN | --plan NN-MM`** — Safe Fossil revert. Roll back phase or plan check-ins within the phase's own window, with dependency checks.
 - **`/gsd:docs-update [--force] [--verify-only]`** — Generate or update project documentation verified against the codebase.
 - **`/gsd:extract-learnings <phase>`** — Extract decisions, lessons, patterns, and surprises from completed phase artifacts.
 
@@ -678,7 +668,7 @@ The commands above cover the most common day-to-day flows. Every command listed 
 - **`/gsd:mempalace-capture [artifact-type]`** — File a phase artifact into MemPalace and mirror decision facts into its temporal KG.
 - **`/gsd:thread [list [--open|--resolved] | close <slug> | status <slug> | name | description]`** — Manage persistent context threads for cross-session work.
 - **`/gsd:profile-user [--questionnaire] [--refresh]`** — Generate developer behavioral profile and create Claude-discoverable artifacts.
-- **`/gsd:stats`** — Display project statistics: phases, plans, requirements, git metrics, and timeline.
+- **`/gsd:stats`** — Display project statistics: phases, plans, requirements, Fossil metrics, and timeline.
 
 ### Workflow & Orchestration
 
@@ -690,7 +680,8 @@ The commands above cover the most common day-to-day flows. Every command listed 
 
 ### Repository Integration
 
-- **`/gsd:inbox [--issues] [--prs] [--label] [--close-incomplete] [--repo owner/repo]`** — Triage and review open GitHub issues and PRs against project templates and contribution guidelines.
+- **`/gsd:inbox [--external] [--gsd] [--apply] [--close-incomplete] [--limit N]`** — Triage the Fossil ticket inbox (unassigned, external and untriaged tickets) and propose kind, scope and assignee for each.
+- **`/gsd:tickets [check | apply | migrate]`** — Check the Fossil ticket setup against the standard GSD ticket schema and, once you confirm, apply or migrate it.
 
 ### Namespace Routers (model-facing meta-skills)
 
@@ -770,13 +761,13 @@ Change anytime by editing `{planning_root}/config.json`
 Configure how planning artifacts are managed in `{planning_root}/config.json`:
 
 **`planning.commit_docs`** (default: `true`)
-- `true`: Planning artifacts committed to git (standard workflow)
+- `true`: Planning artifacts committed to Fossil (standard workflow)
 - `false`: Planning artifacts kept local-only, not committed
 
 When `commit_docs: false`:
 - Add `.planning/` to your `.gitignore`
 - Useful for OSS contributions, client projects, or keeping planning private
-- All planning files still work normally, just not tracked in git
+- All planning files still work normally, just not tracked in Fossil
 
 **`planning.search_gitignored`** (default: `false`)
 - `true`: Add `--no-ignore` to broad ripgrep searches

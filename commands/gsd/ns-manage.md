@@ -5,7 +5,7 @@ argument-hint: ""
 allowed-tools:
   - Read
   - Skill
-requires: [config, workspace, workstreams, thread, pause-work, autopause, resume-work, update, ship, inbox, pr-branch, undo, cleanup, health, manager, settings, stats, surface, help]
+requires: [config, workspace, workstreams, thread, pause-work, autopause, resume-work, update, ship, inbox, tickets, undo, cleanup, health, manager, settings, stats, surface, help]
 ---
 
 <arguments>$ARGUMENTS</arguments>
@@ -25,9 +25,9 @@ Route to the appropriate management skill based on the user's intent.
 | Pause current work | gsd-pause-work |
 | Resume paused work | gsd-resume-work |
 | Update the GSD installation | gsd-update |
-| Ship completed work | gsd-ship |
-| Process inbox items | gsd-inbox |
-| Create a clean PR branch | gsd-pr-branch |
+| Ship completed work (commit, merge to trunk, fossil sync) | gsd-ship |
+| Triage the Fossil ticket inbox | gsd-inbox |
+| Check or apply the GSD ticket schema | gsd-tickets |
 | Undo the last GSD action | gsd-undo |
 | Archive accumulated phase directories | gsd-cleanup |
 | Diagnose planning directory health | gsd-health |

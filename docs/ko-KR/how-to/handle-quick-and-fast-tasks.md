@@ -11,7 +11,7 @@
 | 상황 | 명령 |
 |-----------|---------|
 | 버그 수정, 소규모 기능 추가, 또는 단일 사소한 수정으로 요약할 수 없는 작업 | `/gsd-quick` |
-| 오타 수정, 설정 값 업데이트, `.gitignore` 항목 추가, 또는 ≤ 3개 파일을 터치하고 1분 이내에 완료되는 변경 | `/gsd-fast` |
+| 오타 수정, 설정 값 업데이트, `ignore-glob` 항목 추가, 또는 ≤ 3개 파일을 터치하고 1분 이내에 완료되는 변경 | `/gsd-fast` |
 | 작업에 미지수가 있거나 리서치가 필요하거나 여러 파일을 터치할 경우 | `--research`와 함께 `/gsd-quick` |
 
 **경험 법칙:** 작업이 사소한지에 대해 잠시라도 망설인다면 `/gsd-quick`을 사용하세요. `/gsd-fast`는 범위가 사소하지 않아 보이면 자동으로 `/gsd-quick`으로 리디렉션합니다.
@@ -78,7 +78,7 @@ GSD가 태스크 설명을 묻고 계획 및 실행합니다. 산출물은 `.pla
 
 ```bash
 /gsd-fast "fix typo in README"
-/gsd-fast "add .env to .gitignore"
+/gsd-fast "add .env to .fossil-settings/ignore-glob"
 ```
 
 설명을 생략하면 GSD가 묻습니다.
@@ -104,7 +104,7 @@ This looks like it needs planning. Use /gsd-quick instead:
 | 플랜 체킹 | 없음 | 선택 사항 (`--validate`) |
 | 실행 후 검증 | 없음 | 선택 사항 (`--validate`) |
 | 논의 단계 | 없음 | 선택 사항 (`--discuss`) |
-| 워크트리 격리 | 없음 | 있음 (기본값) |
+| 실행자 Fossil 체크아웃 격리 | 없음 | 있음 (기본값) |
 | 태스크당 원자적 커밋 | 단일 커밋 | 계획 태스크당 하나 |
 | STATE.md 추적 | 테이블이 있으면 행 추가 | 항상 업데이트됨 |
 | `.planning/quick/` 산출물 | 없음 | 있음 |

@@ -329,7 +329,7 @@ A quantitative criterion (a count or a match) carries its measured baseline besi
 |---|---|---|
 | `HEAD=<value>` | integer (optionally signed, at most 15 digits) · `absent` · `present` · `error:<1-255>` | What the command prints at HEAD, whichever counting flag produced it. `error:N` is the command's exit code: `grep -c` over a missing path is `error:2`, not `0`. |
 | `EXPECT<op><value>` | op `==` `!=` `>=` `>` `<=` `<` | What the command must print after the change. `>` `>=` `<` `<=` need an integer `EXPECT`; a non-integer `HEAD` never satisfies them. |
-| `@<sha>` | 7–40 lowercase hex characters | The commit the baseline was measured at. |
+| `@<sha>` | 7–64 lowercase hex characters | The check-in the baseline was measured at. |
 | `GUARD MUTATION: <ref>` | free text, not empty | Declares a regression guard: a criterion meant to hold before and after the change. `<ref>` names the mutation that turns it red. |
 | `UNPINNED` | flag | No revision was recorded. Do not combine it with `@<sha>`. |
 
@@ -349,7 +349,7 @@ A notation the checker cannot parse or evaluate is a **status**, not a finding. 
 | `malformed` | Not `HEAD=<value> EXPECT<op><value>` (unknown or missing operator, missing `EXPECT`) |
 | `bad_value` | A value outside the value grammar (`HEAD=abc`, `error:0`, `error:256`, more than 15 digits) |
 | `ordering_needs_integer` | `>`, `>=`, `<` or `<=` with a non-integer `EXPECT` |
-| `bad_rev` | `@` is not a 7–40 hex sha (the criterion is still judged) |
+| `bad_rev` | `@` is not a 7–64 hex hash (the criterion is still judged) |
 | `pin_conflict` | Both `@<sha>` and `UNPINNED` (the criterion is still judged) |
 | `unrecognized_trailing` | Text after the recognized parts, such as a misspelled `GUARD` (the criterion is still judged, unguarded) |
 | `unterminated` | `[HEAD=` with no `]` on the same line within 500 characters |
@@ -375,7 +375,7 @@ The output becomes a value as follows:
 | exit 1, anything else | `absent` |
 | exit 2–255 | `error:<code>` |
 
-A different value is a `mismatch`: it adds a warning and never changes validity. `rev_drift: true` marks a mismatch on a notation pinned (`@<sha>`) to a commit other than the current `HEAD`. Only `grep` and the read-only `git` subcommands `grep`, `ls-files`, `rev-parse` and `rev-list` run, as direct argv with no shell. A pipeline, a glob or any other program is a `disallowed` status and does not run. See [`gsd-tools verify plan-structure --replay`](../COMMANDS.md#gsd-tools-verify-plan-structure-planmd---replay).
+A different value is a `mismatch`: it adds a warning and never changes validity. `rev_drift: true` marks a mismatch on a notation pinned (`@<sha>`) to a check-in other than the current one. Only `grep` and the read-only `fossil` subcommands `grep` and `ls` run, as direct argv with no shell. A pipeline, a glob or any other program is a `disallowed` status and does not run. See [`gsd-tools verify plan-structure --replay`](../COMMANDS.md#gsd-tools-verify-plan-structure-planmd---replay).
 
 **Known limits:** `EXPECT` is not cross-checked against the shell command's own comparison. Without `--replay`, nothing checks that `HEAD` was actually measured. Replay measures the working tree, not a clean checkout of `HEAD`.
 

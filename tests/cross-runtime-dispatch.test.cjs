@@ -432,7 +432,7 @@ describe('#6303 the foreign worker gets a lifecycle record naming its runtime', 
     const wt = path.join(project, `wt-record-${extra.length}`);
     fs.mkdirSync(wt, { recursive: true });
     const result = runGsdTools(
-      ['query', 'worktree.worker-record', '--path', wt, '--pid', String(process.pid), '--plan', PLAN, '--summary-path', path.join(wt, 'S.md'), ...extra],
+      ['checkout', 'worker-record', '--path', wt, '--pid', String(process.pid), '--plan', PLAN, '--summary-path', path.join(wt, 'S.md'), ...extra],
       project,
     );
     assert.equal(result.success, true, result.error);
@@ -443,7 +443,7 @@ describe('#6303 the foreign worker gets a lifecycle record naming its runtime', 
     const { wt, stored } = record(['--executor-runtime', 'codex']);
     assert.equal(stored.executorRuntime, 'codex');
     assert.equal(stored.state, 'running');
-    const done = runGsdTools(['query', 'worktree.worker-complete', '--path', wt, '--exit-code', '0'], project);
+    const done = runGsdTools(['checkout', 'worker-complete', '--path', wt, '--exit-code', '0'], project);
     assert.equal(done.success, true, done.error);
     const after = JSON.parse(fs.readFileSync(`${wt}.worker.json`, 'utf8'));
     assert.equal(after.state, 'complete');

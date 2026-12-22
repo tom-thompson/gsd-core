@@ -16,15 +16,15 @@ module.exports = {
       .slice('<tracked_source_paths>', '</tracked_source_paths>')
       .has(/files_modified/, 'the block must govern files_modified paths')
       .has(/must_haves/, 'the block must govern must_haves paths')
-      .has('git ls-files', 'the block must instruct git ls-files verification')
-      .has('.gsd/capabilities', 'the block must name the gitignored install-mirror shape it rejects')
+      .has('gsd_run vcs tracked', 'the block must instruct gsd_run vcs tracked verification')
+      .has('.gsd/capabilities', 'the block must name the ignored install-mirror shape it rejects')
       .has(/plugins\//, 'the block must point at tracked plugin-source fallback locations')
       .has(/PATTERNS_PATH/, 'the block must cover paths inherited from {PATTERNS_PATH}')
       .has(/inherit/, 'the block must cover paths inherited from prior phases');
 
     ctx.doc('agents/gsd-pattern-mapper.md')
-      .has('git ls-files', 'gsd-pattern-mapper.md must verify analog paths via git ls-files')
-      .has('gitignored install/runtime mirror', 'the mapper must name the gitignored-mirror rejection explicitly')
+      .has('gsd_run vcs tracked', 'gsd-pattern-mapper.md must verify analog paths via gsd_run vcs tracked')
+      .has('ignored install/runtime mirror', 'the mapper must name the ignored-mirror rejection explicitly')
       .has('never emit mirror paths', 'PATTERNS.md output must be required to never carry mirror paths')
       .has(/plugins\//, 'the mapper must name the plugins/ tracked-origin fallback location')
       .has(/capabilities\//, 'the mapper must name the capabilities/ tracked-origin fallback location');

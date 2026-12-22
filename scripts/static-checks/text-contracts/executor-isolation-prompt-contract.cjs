@@ -153,7 +153,7 @@ module.exports = {
       .satisfies(has(/execute-plan\.md/, 'no execute-plan.md'), 'execute-plan.md must be embedded (the executor workflow)')
       .satisfies(has(/worktree-path-safety\.md/, 'no worktree-path-safety.md'), 'worktree path safety must be embedded')
       .satisfies(has(/skipped_gitignored/, 'no skipped_gitignored'), 'skipped_gitignored must be named as an intentional success path')
-      .satisfies(has(/git add -f/, 'no git add -f'), 'force-staging must be explicitly forbidden')
+      .satisfies(has(/fossil add --force/, 'no fossil add --force'), 'force-adding ignored planning artifacts must be explicitly forbidden')
       .satisfies(onBody((body) => !bareCreatedAndCommitted(body) || 'the bare criterion is present'), 'the unconditional "created AND committed" criterion that drove git add -f must not appear bare')
       .satisfies(has(/agents\/gsd-executor\.md/, 'no agents/gsd-executor.md'), 'the role definition file must be named as an embedded source')
       .satisfies(has(/steps\s{0,20}0\/0a\/0b/, 'no steps 0/0a/0b'), 'the per-commit HEAD/cwd-drift/path-guard discipline must be pointed at')
@@ -203,7 +203,7 @@ module.exports = {
       }, "the fragment's substitution list must name at least the 7 known placeholders");
 
     ctx.doc('gsd-core/workflows/execute-phase.md')
-      .has('mktemp "${TMPDIR:-/tmp}/gsd-worktree-wave-XXXXXX"', 'the manifest must be named gsd-worktree-wave-XXXXXX');
+      .has('mktemp "${TMPDIR:-/tmp}/gsd-checkout-wave-XXXXXX"', 'the manifest must be named gsd-checkout-wave-XXXXXX');
 
     const bullet = ctx.doc(QUICK_STEP).slice('**`isolation == "orchestrator-worktree"`:**', '**`isolation == "none"`:**');
     bullet

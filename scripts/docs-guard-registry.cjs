@@ -263,10 +263,6 @@ const DOCS_GUARD_TESTS = {
     'docs/zh-CN/INVENTORY.md',
     'docs/pt-BR/INVENTORY.md',
   ],
-  // uncoveredFiles(...) scans 'docs' as a generic coverage-scan root
-  // (commit-files-pathspec.test.cjs:1618) — cannot be resolved to specific
-  // files without re-deriving the scan's own file-discovery logic.
-  'tests/commit-files-pathspec.test.cjs': ['*'],
   'tests/compact-content-4139.test.cjs': ['docs/CONFIGURATION.md'],
   'tests/complete-milestone-release-map-routing.test.cjs': ['docs/README.md', 'docs/how-to/tag-a-multi-repo-milestone.md'],
   'tests/config-field-docs.test.cjs': ['docs/CONFIGURATION.md'],

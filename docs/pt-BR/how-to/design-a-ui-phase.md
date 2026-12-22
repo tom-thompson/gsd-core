@@ -122,7 +122,7 @@ Funciona em qualquer projeto com código frontend — a inicialização de proje
 
 **Saída:** `{padded_phase}-UI-REVIEW.md` com pontuações e as três principais correções prioritárias. Quando um servidor MCP de navegador como `gsd-browser` estiver configurado, a auditoria também captura capturas de tela com evidências visuais.
 
-**Armazenamento de capturas de tela:** As capturas de tela são salvas em `.planning/ui-reviews/`. Um `.gitignore` é criado automaticamente para evitar que arquivos binários cheguem ao git. As capturas de tela são limpas durante `/gsd-complete-milestone`.
+**Armazenamento de capturas de tela:** As capturas de tela são salvas em `.planning/ui-reviews/`. O diretório é adicionado automaticamente ao `ignore-glob` do Fossil (`.fossil-settings/ignore-glob` se existir, senão a configuração local) para evitar que arquivos binários entrem no repositório. As capturas de tela são limpas durante `/gsd-complete-milestone`.
 
 ---
 

@@ -25,11 +25,14 @@
 //     prefixed forms (`sudo rm -rf /`, `/bin/rm -rf /`, `env FOO=1 rm -rf /`),
 //     targeting the filesystem root, the user's home directory, or a Windows
 //     drive root/profile root
-//   - `git push` with a force flag (`-f`/`--force`/`--force-with-lease`) or a
-//     `+`-prefixed refspec, explicitly targeting a protected branch
-//     (main / master / next) as the push destination — not merely mentioning
-//     that name elsewhere in a longer branch name or a trailing comment
-// Everything else — including force-pushes to feature branches and `rm -rf`
+//   - `fossil purge obliterate` (permanently deletes everything previously
+//     purged — the one irreversible step in fossil's purge/undo cycle), and
+//     `fossil purge checkins` naming a protected branch (trunk / main /
+//     master / next) as a whole token — not merely mentioning that name inside
+//     a longer branch name or a trailing comment. Fossil never rewrites
+//     pushed history (there is no force-push), so history destruction is local
+//     and goes through `purge`.
+// Everything else — including purging feature-branch check-ins and `rm -rf`
 // against ordinary project subdirectories — is intentionally left alone.
 // Fails OPEN on any error, timeout, or unrecognized shape — a hook bug must
 // never wedge Cascade.
@@ -72,7 +75,11 @@ const CMD_PREFIXES = new Set(['sudo', 'env', 'command', 'nice', 'nohup', 'time',
 // `/tmp/foo` or `/home/user/project` never match this set.
 const ROOT_SENTINELS = new Set(['/', '/*', '~', '~/', '$HOME', '${HOME}']);
 
-const PROTECTED_BRANCHES = new Set(['main', 'master', 'next']);
+const PROTECTED_BRANCHES = new Set(['trunk', 'main', 'master', 'next']);
+
+// Fossil global options that take a value (`fossil help -o`); walked past to
+// find the command word (`fossil --user x purge ...`).
+const FOSSIL_VALUE_OPTIONS = new Set(['--args', '--case-sensitive', '--chdir', '--errorlog', '--ssl-identity', '-U', '--user', '--vfs', '--proxy']);
 
 // ---------------------------------------------------------------------------
 // Tokenizing helpers
@@ -201,41 +208,28 @@ function isDestructiveWindowsRmRf(segment) {
   return null;
 }
 
-function isForceToken(tok) {
-  if (tok === '--force' || tok === '-f') return true;
-  if (/^--force-with-lease(=.*)?$/i.test(tok)) return true;
-  if (tok.startsWith('+')) return true;
-  return false;
-}
-
-// Resolve the branch a push-argument token targets, honoring `+<dst>` and
-// `<src>:<dst>` refspec forms and an optional `refs/heads/` prefix. Returns
-// the lower-cased protected branch name, or null. Whole-token comparison
-// only — `feature/main-fix` never matches `main`.
-function protectedTargetFromToken(tok) {
-  let t = tok;
-  if (t.startsWith('+')) t = t.slice(1);
-  const colonIdx = t.lastIndexOf(':');
-  const candidate = colonIdx !== -1 ? t.slice(colonIdx + 1) : t;
-  const stripped = candidate.replace(/^refs\/heads\//i, '');
-  const lower = stripped.toLowerCase();
-  return PROTECTED_BRANCHES.has(lower) ? lower : null;
-}
-
-// `git push` with a force flag/refspec AND an explicit protected-branch push
-// target (main / master / next — see scripts/setup-branch-protection.sh).
-function isProtectedBranchForcePush(segment) {
+// `fossil purge` with an irreversible or protected-branch target. The command
+// word may be any unique prefix of `purge` (`pur`, `purg`), as fossil accepts.
+function isDestructiveFossilPurge(segment) {
   const tokens = tokenize(segment);
-  for (let i = 0; i < tokens.length - 1; i++) {
-    if (tokens[i].toLowerCase() === 'git' && tokens[i + 1].toLowerCase() === 'push') {
-      const rest = tokens.slice(i + 2);
-      if (!rest.some(isForceToken)) return null;
-      for (const tok of rest) {
-        const target = protectedTargetFromToken(tok);
-        if (target) return `git push --force targeting protected branch '${target}'`;
-      }
-      return null;
+  for (let i = 0; i < tokens.length; i++) {
+    if (!/^fossil(\.exe)?$/i.test(basename(tokens[i]))) continue;
+    let k = i + 1;
+    while (k < tokens.length && tokens[k].startsWith('-')) {
+      const eq = tokens[k].indexOf('=');
+      const name = eq === -1 ? tokens[k] : tokens[k].slice(0, eq);
+      k += FOSSIL_VALUE_OPTIONS.has(name) && eq === -1 ? 2 : 1;
     }
+    const sub = (tokens[k] || '').toLowerCase();
+    if (sub.length < 3 || !'purge'.startsWith(sub)) return null;
+    const rest = tokens.slice(k + 1);
+    const action = (rest.find((t) => !t.startsWith('-')) || '').toLowerCase();
+    if (action === 'obliterate') return 'fossil purge obliterate (permanently deletes purged artifacts)';
+    if (action === 'checkins') {
+      const target = rest.find((t) => PROTECTED_BRANCHES.has(t.toLowerCase()));
+      if (target) return `fossil purge checkins targeting protected branch '${target.toLowerCase()}'`;
+    }
+    return null;
   }
   return null;
 }
@@ -247,7 +241,7 @@ function destructiveReason(cmd) {
     if (!segment) continue;
     const reason = isDestructiveRmRf(segment)
       || isDestructiveWindowsRmRf(segment)
-      || isProtectedBranchForcePush(segment);
+      || isDestructiveFossilPurge(segment);
     if (reason) return reason;
   }
   return null;

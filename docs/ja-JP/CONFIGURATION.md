@@ -1,6 +1,6 @@
 # GSD 設定リファレンス
 
-> 設定スキーマの全容、ワークフロートグル、モデルプロファイル、Git ブランチオプション。機能の詳細については[機能リファレンス](FEATURES.md)を参照してください。
+> 設定スキーマの全容、ワークフロートグル、モデルプロファイル、Fossil ブランチオプション。機能の詳細については[機能リファレンス](FEATURES.md)を参照してください。
 
 ---
 
@@ -18,7 +18,8 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
   "model_overrides": {},
   "planning": {
     "commit_docs": true,
-    "search_gitignored": false
+    "search_gitignored": false,
+    "store": "wiki"
   },
   "workflow": {
     "research": true,
@@ -48,7 +49,7 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
     "max_concurrent_agents": 3,
     "min_plans_for_parallel": 2
   },
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "create_tag": true,
     "repo_tagging": "single",
@@ -94,7 +95,7 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
 | `workflow.node_repair` | boolean | `true` | 検証失敗時にタスクを自律的に修復 |
 | `workflow.node_repair_budget` | number | `2` | 失敗タスクあたりの最大修復試行回数 |
 | `workflow.research_before_questions` | boolean | `false` | ディスカッション質問の後ではなく前にリサーチを実行 |
-| `workflow.use_worktrees` | boolean | `true` | `false` の場合、git worktree 分離を無効化 (v1.31) |
+| `workflow.use_worktrees` | boolean | `true` | `false` の場合、並列エグゼキューター用の Fossil チェックアウト分離を無効化し、プランを順次実行します（キー名は歴史的な理由で `use_worktrees` のまま）(v1.31) |
 | `workflow.discuss_mode` | string | `'discuss'` | `/gsd-discuss-phase` のコンテキスト収集方法を制御。`'discuss'`（デフォルト）は質問を1つずつ行います。`'assumptions'` はまずコードベースを読み取り、信頼度レベル付きの構造化された仮説を生成し、誤っている点のみ修正を求めます。v1.28 で追加 |
 | `workflow.skip_discuss` | boolean | `false` | `true` の場合、`/gsd-autonomous` は discuss-phase を完全にスキップし、ROADMAP のフェーズ目標から最小限の CONTEXT.md を作成します。開発者の要望が PROJECT.md/REQUIREMENTS.md に十分に記載されているプロジェクトに適しています。v1.28 で追加 |
 | `workflow.text_mode` | boolean | `false` | AskUserQuestion の TUI メニューをプレーンテキストの番号付きリストに置き換えます。TUI メニューが表示されない Claude Code リモートセッション（`/rc` モード）で必要です。discuss-phase で `--text` フラグを使用してセッションごとに設定することもできます。v1.28 で追加 |
@@ -114,13 +115,13 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
 
 | 設定 | 型 | デフォルト | 説明 |
 |------|-----|-----------|------|
-| `planning.commit_docs` | boolean | `true` | `.planning/` ファイルを git にコミットするかどうか |
-| `planning.pr_strict` | boolean | `false` | `/gsd-pr-branch` のフィルタモード。`false` は STATE.md、ROADMAP.md、MILESTONES.md、PROJECT.md、REQUIREMENTS.md、milestones/ などの構造的なプランニング状態を PR ブランチに残す。`true` はすべての `.planning/` パスを削除する |
+| `planning.commit_docs` | boolean | `true` | `.planning/` ファイルを Fossil にコミットするかどうか（`planning.store: "files"` の場合のみ意味を持つ） |
+| `planning.store` | enum | 未設定 | `"wiki"` または `"files"`。`"wiki"` では Fossil wiki が計画ドキュメントの正本となり（`.planning/<path>.md` → ページ `GSD/<path>`）、`.planning/` は ignore-glob で除外されたローカルミラーになります。未設定の場合、`planning pull` / `planning import` がミラーインデックス（`.planning/.wiki-index.json`）を作成済みなら wiki、そうでなければ files。新しい Fossil プロジェクトは `"wiki"` を設定し、既存プロジェクトは `gsd-tools planning import` まで `"files"` のままです |
 | `planning.search_gitignored` | boolean | `false` | `.planning/` を含めるために広範な検索に `--no-ignore` を追加 |
 
 ### 自動検出
 
-`.planning/` が `.gitignore` に含まれている場合、config.json の設定に関係なく `commit_docs` は自動的に `false` になります。これにより git エラーが防止されます。
+`.planning/` がチェックアウトの Fossil `ignore-glob` に一致する場合、config.json の設定に関係なく `commit_docs` は自動的に `false` になります（スキップ理由は歴史的な名前 `skipped_gitignored` のまま）。これによりコミットエラーが防止されます。`.gitignore` は Fossil では効果がありません。
 
 ---
 
@@ -135,11 +136,11 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
 
 ### プライベートプランニングのセットアップ
 
-プランニング成果物を git から除外するには：
+wiki ストア（`planning.store: "wiki"`）では、計画ドキュメントはそもそもチェックアウトに置かれず、コミットもされません。`files` ストアのままプランニング成果物を Fossil から除外するには：
 
 1. `planning.commit_docs: false` と `planning.search_gitignored: true` を設定
-2. `.planning/` を `.gitignore` に追加
-3. 既にトラッキング済みの場合: `git rm -r --cached .planning/ && git commit -m "chore: stop tracking planning docs"`
+2. `.planning/` を Fossil の ignore-glob に追加（`gsd-tools vcs ignore-local '.planning/*'`、またはバージョン管理された `.fossil-settings/ignore-glob`）
+3. 既にトラッキング済みの場合: `fossil forget .planning` でトラッキングを解除し（ファイルはディスクに残ります）、`fossil commit -m "chore: stop tracking planning docs"` でコミット
 
 ---
 
@@ -158,20 +159,26 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
 
 ---
 
-## Git ブランチ
+## Fossil ブランチ（`vcs.*`）
+
+> **自動移行:** 以前の `git.*` セクションは `vcs.*` になりました。設定が最初に読み込まれたときに各 `git.<key>` は `vcs.<key>` に移動します。同じキーがすでに `vcs` に設定されている場合はそちらが優先されます。
 
 | 設定 | 型 | デフォルト | 説明 |
 |------|-----|-----------|------|
-| `git.branching_strategy` | enum | `none` | `none`、`phase`、または `milestone` |
-| `git.create_tag` | boolean | `true` | マイルストーン完了時に git タグ（`v[X.Y]`）を作成します。独自のリリースフローを持つプロジェクトでは `false` に設定します |
-| `git.repo_tagging` | enum | `single` | マイルストーンのタグ付けモード（#5706）：`single` または `per_repo`。`single` は既存の動作です。`per_repo` は、マルチリポジトリのプロジェクトで設定済みのリポジトリごとに 1 つのリリースを記録するようにします（下記「リポジトリごとのリリースマッピング」を参照）。`git.create_tag` とは独立しており、`per_repo` で `git.create_tag: false` の場合はマップを記録しますがタグは作成しません。手動編集した `config.json` の無効な値は `single` として読み込まれます |
-| `git.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | phase 戦略のブランチ名テンプレート |
-| `git.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | milestone 戦略のブランチ名テンプレート |
-| `git.quick_branch_template` | string or null | `null` | `/gsd-quick` タスク用のオプションのブランチ名テンプレート |
+| `vcs.branching_strategy` | enum | `none` | `none`、`phase`、または `milestone` |
+| `vcs.base_branch` | string\|null | `null`（自動検出） | マージ先のブランチ。`null` の場合はリポジトリの `main-branch` 設定を自動検出し、既定は `trunk` |
+| `vcs.protected_branches` | array | （なし） | 解決済みのベースブランチに加えて、execute-phase と ship で保護ブランチ警告を出すブランチ名 |
+| `vcs.allow_default_branch_commits` | boolean | `false` | `true` の場合、デフォルト／保護ブランチ上での順次エグゼキューターのコミットを許可 |
+| `vcs.commit_timeout_ms` | number | `30000` | 各 `fossil commit` のタイムアウト（ミリ秒、1〜3600000）。遅いコミット前フックがある場合に引き上げる |
+| `vcs.create_tag` | boolean | `true` | マイルストーン完了時に Fossil タグ（`v[X.Y]`、`fossil tag add`）を作成します。独自のリリースフローを持つプロジェクトでは `false` に設定します |
+| `vcs.repo_tagging` | enum | `single` | マイルストーンのタグ付けモード（#5706）：`single` または `per_repo`。`single` は既存の動作です。`per_repo` は、マルチリポジトリのプロジェクトで設定済みのリポジトリごとに 1 つのリリースを記録するようにします（下記「リポジトリごとのリリースマッピング」を参照）。`vcs.create_tag` とは独立しており、`per_repo` で `vcs.create_tag: false` の場合はマップを記録しますがタグは作成しません。手動編集した `config.json` の無効な値は `single` として読み込まれます |
+| `vcs.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | phase 戦略のブランチ名テンプレート |
+| `vcs.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | milestone 戦略のブランチ名テンプレート |
+| `vcs.quick_branch_template` | string or null | `null` | `/gsd-quick` タスク用のオプションのブランチ名テンプレート |
 
 ### リポジトリごとのリリースマッピング
 
-マルチリポジトリのプロジェクトでは、マイルストーンごとに各リポジトリが実際にどのリリースを公開したかを記録できます。この記録がリリースマップ（release map）で、`milestone complete <version> --release-map <file>` に渡す JSON 配列であり、記録された値のままアーカイブされます。`git.repo_tagging` がタグ付けモードを選択します。`init complete-milestone` はこれを `repo_tagging` として、`sub_repos`（設定済みのリポジトリ。空の場合もあります）と並べて公開します。
+マルチリポジトリのプロジェクトでは、マイルストーンごとに各リポジトリが実際にどのリリースを公開したかを記録できます。この記録がリリースマップ（release map）で、`milestone complete <version> --release-map <file>` に渡す JSON 配列であり、記録された値のままアーカイブされます。`vcs.repo_tagging` がタグ付けモードを選択します。`init complete-milestone` はこれを `repo_tagging` として、`sub_repos`（設定済みのリポジトリ。空の場合もあります）と並べて公開します。
 
 リリースマップの各エントリには次のフィールドがあります：
 
@@ -186,7 +193,7 @@ GSD はプロジェクト設定を `.planning/config.json` に保存します。
 
 文字列フィールドはそれぞれ 200 文字まで、マップは 256 エントリまでに制限されます。未知のフィールドは拒否されます。エントリは記録されたとおりにアーカイブされ、`planning.sub_repos` でフィルタされることはないため、スキップされた、未リリースの、またはすでに設定から外れたリポジトリもマップに残ります。アーカイブは生の値を `.planning/milestones/<version>-RELEASE-MAP.json`（`{ "version", "entries" }`）に保存し、MILESTONES.md のエントリには、値を markdown 用にエスケープした **Release mapping:** テーブルが追加されます。マップなしでアーカイブされたマイルストーンには影響しません。
 
-GSD のマイルストーンバージョンは `.planning/` 内の計画された作業を指す名前であり、どのリポジトリのリリースバージョンとも異なってかまいません。また、各リポジトリが同じバージョン体系を共有する必要もありません。`git.repo_tagging: per_repo` かつ `sub_repos` が空でない場合、`/gsd-complete-milestone` はマップを収集し、要求されたすべてのタグを作成前に検査し、タグを作成（`milestone release-tags`）し、マップをアーカイブして、タグをプッシュする前にリポジトリごとに別々の質問（リポジトリとそのリモートを明示）を行います。デフォルトでは何もプッシュされません。[マルチリポジトリのマイルストーンにタグを付ける方法](../how-to/tag-a-multi-repo-milestone.md)を参照してください。
+GSD のマイルストーンバージョンは `.planning/` 内の計画された作業を指す名前であり、どのリポジトリのリリースバージョンとも異なってかまいません。また、各リポジトリが同じバージョン体系を共有する必要もありません。`vcs.repo_tagging: per_repo` かつ `sub_repos` が空でない場合、`/gsd-complete-milestone` はマップを収集し、要求されたすべてのタグを作成前に検査し、タグを作成（`milestone release-tags`）し、マップをアーカイブして、タグをプッシュする前にリポジトリごとに別々の質問（リポジトリとそのリモートを明示）を行います。デフォルトでは何もプッシュされません。[マルチリポジトリのマイルストーンにタグを付ける方法](../how-to/tag-a-multi-repo-milestone.md)を参照してください。
 
 ### 戦略の比較
 
@@ -194,7 +201,7 @@ GSD のマイルストーンバージョンは `.planning/` 内の計画され�
 |------|------------|---------|--------------|-------------|
 | `none` | なし | N/A | N/A | 個人開発、シンプルなプロジェクト |
 | `phase` | `execute-phase` 開始時 | 1フェーズ | フェーズ後にユーザーがマージ | フェーズごとのコードレビュー、きめ細かいロールバック |
-| `milestone` | 最初の `execute-phase` 時 | マイルストーン内の全フェーズ | `complete-milestone` 時 | リリースブランチ、バージョンごとの PR |
+| `milestone` | 最初の `execute-phase` 時 | マイルストーン内の全フェーズ | `complete-milestone` 時 | リリースブランチ、バージョンごとのマージ |
 
 ### テンプレート変数
 
@@ -208,19 +215,35 @@ GSD のマイルストーンバージョンは `.planning/` 内の計画され�
 quick タスクのブランチ設定例：
 
 ```json
-"git": {
+"vcs": {
   "quick_branch_template": "gsd/quick-{num}-{slug}"
 }
 ```
 
 ### マイルストーン完了時のマージオプション
 
-| オプション | Git コマンド | 結果 |
+| オプション | Fossil コマンド | 結果 |
 |-----------|-------------|------|
-| スカッシュマージ（推奨） | `git merge --squash` | ブランチごとに1つのクリーンなコミット |
-| 履歴付きマージ | `git merge --no-ff` | 個別のコミットをすべて保持 |
-| マージせずに削除 | `git branch -D` | ブランチの作業を破棄 |
+| マージしてクローズ（推奨） | `fossil merge --integrate` | マージチェックインを記録し、同じチェックインでブランチをクローズ |
+| マージしてオープンのまま | `fossil merge` | マージチェックインを記録し、ブランチは開いたまま |
+| マージせずにクローズ | `fossil branch close` | ブランチをクローズ（Fossil はブランチを削除せず、チェックインはリポジトリに残る） |
 | ブランチを保持 | （なし） | 後で手動対応 |
+
+Fossil にはスカッシュマージがなく、マージは常にマージチェックインとして記録されます。
+
+---
+
+## チケット設定（`tickets.*`）
+
+Fossil チケットはバージョン管理された GSD スキーマに従います（`/gsd-tickets [check|apply|migrate]`）。チケットがステータスと担当を、wiki ページが内容を管理します。
+
+| 設定 | 型 | デフォルト | 説明 |
+|------|-----|-----------|------|
+| `tickets.agent_assignee` | string | `clanker` | エージェントの担当者／作業キューとなる Fossil ユーザー（`tickets apply` が作成）。`/gsd-next` と `/gsd-progress` がこのキューを読みます |
+| `tickets.extra_assignees` | array | `[]` | 担当者として追加で認める Fossil ユーザー |
+| `tickets.external_categories` | array | `bug`、`chore`、`ops`、`support`、`research` | 外部（GSD 以外）のチケットとして扱うカテゴリ |
+| `tickets.auto_create` | array | `phase`、`plan`、`uat-gap`、`todo`、`backlog` | GSD が自動的にチケットを作成する種類 |
+| `tickets.schema_version` | number | （なし） | `tickets apply` / `tickets migrate` が書き込むスキーマバージョン。手動で編集しないでください |
 
 ---
 

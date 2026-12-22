@@ -44,12 +44,12 @@ dropped silently. If no safe path remains, `auto-remap` does not spawn the
 mapper. See [`verify codebase-drift`](../CLI-TOOLS.md#verify-codebase-drift-structural-drift-of-the-codebase-map-2003-5134).
 
 **Non-blocking guarantee:** any internal failure (missing STRUCTURE.md,
-git errors, mapper spawn failure) logs a single line and the phase
+Fossil errors, mapper spawn failure) logs a single line and the phase
 continues. Drift detection cannot fail verification.
 
 **Requirements:**
-- REQ-DRIFT-01: System MUST detect the six drift categories from `git diff
-  --name-status last_mapped_commit..HEAD`
+- REQ-DRIFT-01: System MUST detect the six drift categories from the Fossil diff
+  between the `last_mapped_commit` check-in and the current check-in
 - REQ-DRIFT-02: Action fires only when element count ≥ `workflow.drift_threshold`
 - REQ-DRIFT-03: `warn` action MUST NOT spawn any agent
 - REQ-DRIFT-04: `auto-remap` action MUST pass sanitized `--paths` to the mapper

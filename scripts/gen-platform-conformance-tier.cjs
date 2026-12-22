@@ -433,11 +433,6 @@ const ALWAYS_REAL_OS = new Map([
     'Asserts home isolation itself: a sandbox home holding .gsd/defaults.json must be the one the ' +
       'product reads, through HOME and USERPROFILE.',
   ],
-  [
-    'tests/worktree-baseref-layer.test.cjs',
-    'The product resolves the runtime-user settings layer from <sandbox home>/.claude/settings.json ' +
-      'and .claude files under the sandbox, through HOME/USERPROFILE and the Claude config dir.',
-  ],
   // #6639: files whose subject is the home resolution itself. They build their HOME/USERPROFILE pair
   // with homePair() (tests/helpers/isolated-env.cjs), which leaves no `windows-env-var` token in the
   // file, so the lane would drop them; a Windows run is what proves os.homedir() follows USERPROFILE.

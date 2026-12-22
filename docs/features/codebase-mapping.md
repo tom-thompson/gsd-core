@@ -32,7 +32,7 @@ to the listed repo-relative prefixes instead of scanning the whole tree.
 This is the pathway used by the post-execute codebase-drift gate to refresh
 only the subtrees the phase actually changed. Each produced document carries
 `last_mapped_commit` in its YAML frontmatter so drift can be measured
-against the mapping point, not HEAD.
+against the mapping point, not the current check-in.
 
 **Staleness is measured against all seven documents (#5134):** the drift gate
 treats a directory as mapped when its path appears in any of the seven

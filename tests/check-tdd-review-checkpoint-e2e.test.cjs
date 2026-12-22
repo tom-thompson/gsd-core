@@ -6,7 +6,7 @@
  * Hook point: execute:post
  * Focus:
  *   - loop render-hooks execute:post typed envelope (step + gate ordering, both-on / tdd-off / both-off)
- *   - check tdd.review-checkpoint via CLI subprocess with real git fixtures:
+ *   - check tdd.review-checkpoint via CLI subprocess with real Fossil fixtures:
  *     RED+GREEN → block:false,violations:0,Pass
  *     no commits → block:true,missing:[RED,GREEN]
  *     RED only → block:true,missing:[GREEN]
@@ -19,8 +19,8 @@
  * - CONTENT/E2E only: every test drives a real CLI subprocess or real resolver
  * - No readFileSync source-grep (scripts/lint-no-source-grep.cjs would reject it)
  * - Genuine assertions: negative/BVA cases assert the SPECIFIC differing value
- * - Fully isolated: each test has its own createTempProject / createTempGitProject
- * - Git fixtures use real file commits (not --allow-empty) so git log --grep -- . matches
+ * - Fully isolated: each test has its own temp project / Fossil fixture
+ * - Fossil fixtures use real file commits so the project-scoped history lookup sees them
  */
 
 const { describe, test, afterEach } = require('node:test');
@@ -30,60 +30,46 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
-const { cleanup, TEST_ENV_BASE } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { cleanup: cleanupDir, TEST_ENV_BASE } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles } = require('./helpers/fossil-project.cjs');
+
+const FOSSIL_SKIP = skipUnless('fossil');
 const { LOOP_HOOK_POINT_CLI_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 const TOOLS_PATH = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
 
-// ─── Git fixture helper (inlined — do NOT modify helpers.cjs) ──────────────────
+// ─── Fossil fixture helper (inlined — do NOT modify helpers.cjs) ───────────────
+
+/** Fossil fixtures by project dir: cleanup() and runTools() look a dir up here. */
+const fossilFixtures = new Map();
+
+/** Remove a Fossil fixture by its project dir, or a plain temp dir. */
+function cleanup(dir) {
+  const fx = fossilFixtures.get(dir);
+  if (!fx) return cleanupDir(dir);
+  fossilFixtures.delete(dir);
+  return cleanupFossilProject(fx);
+}
 
 /**
- * Create a temp dir with a git repo and initial commit containing a .planning/
- * phases directory structure. Commits real files (not --allow-empty) so that
- * git log --grep -- . works correctly (the -- path filter skips empty-tree commits).
+ * Create a Fossil-backed project with the given plan files under .planning/phases/ and an
+ * initial check-in holding a real file (`.planning/config.json`).
  *
- * Returns { tmpDir } — cleanup() in afterEach.
+ * Returns { tmpDir, fx } — cleanup(tmpDir) in afterEach / finally.
  */
-function createTddGitFixture({ planFiles = [] } = {}) {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-tdd-e2e-'));
-
-  function git(...args) {
-    return gitOrThrow(args, {
-      cwd: tmpDir,
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: 'Test',
-        GIT_AUTHOR_EMAIL: 'test@test.com',
-        GIT_COMMITTER_NAME: 'Test',
-        GIT_COMMITTER_EMAIL: 'test@test.com',
-      },
-    }).trim();
-  }
-
-  git('init', '--initial-branch=main');
-  git('config', 'user.email', 'test@test.com');
-  git('config', 'user.name', 'Test');
-
-  // Create planning directory
-  const planningDir = path.join(tmpDir, '.planning');
-  const phasesDir = path.join(planningDir, 'phases');
-  fs.mkdirSync(planningDir, { recursive: true });
-
-  // Write plan files
+function createTddFossilFixture({ planFiles = [] } = {}) {
+  const fx = createFossilProject({ prefix: 'gsd-tdd-e2e-' });
+  const tmpDir = fx.dir;
+  fossilFixtures.set(tmpDir, fx);
+  const phasesDir = path.join(tmpDir, '.planning', 'phases');
   for (const { dir, filename, content } of planFiles) {
     const phaseDir = path.join(phasesDir, dir);
     fs.mkdirSync(phaseDir, { recursive: true });
     fs.writeFileSync(path.join(phaseDir, filename), content, 'utf8');
   }
-
-  // Write a config.json with git tracking so initial commit has a real file
-  fs.writeFileSync(path.join(planningDir, 'config.json'), '{}', 'utf8');
-
-  git('add', '.');
-  git('commit', '-m', 'init: project scaffold');
-
-  return { tmpDir, git };
+  commitFiles(fx, 'init: project scaffold', { '.planning/config.json': '{}' });
+  return { tmpDir, fx };
 }
 
 /**
@@ -123,19 +109,21 @@ function executePlan(phaseNum, planId) {
 }
 
 /**
- * Commit a real file in the git fixture with the given commit message.
- * Needed because git log --grep with -- path filter only matches commits
- * that changed at least one tracked file.
+ * Commit a real file in the Fossil fixture with the given commit message: the gate reads the
+ * check-ins that changed at least one file under the project.
  */
-function commitFile(git, tmpDir, filename, commitMessage) {
-  const filepath = path.join(tmpDir, filename);
+function commitFile(fx, filename, commitMessage) {
   // Append timestamp to make each file unique
-  fs.writeFileSync(filepath, `${commitMessage}\n${Date.now()}\n`, 'utf8');
-  git('add', filepath);
-  git('commit', '-m', commitMessage);
+  commitFiles(fx, commitMessage, { [filename]: `${commitMessage}\n${Date.now()}\n` });
 }
 
 // ─── Helpers for subprocess invocation ────────────────────────────────────────
+
+/** FOSSIL_HOME/FOSSIL_USER for a Fossil fixture's dir, so the child's fossil sees the fixture. */
+function fossilEnvFor(cwd) {
+  const fx = fossilFixtures.get(cwd);
+  return fx ? { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } : {};
+}
 
 function runTools(args, cwd) {
   const argv = Array.isArray(args)
@@ -147,7 +135,7 @@ function runTools(args, cwd) {
     const stdout = execFileSync(process.execPath, [TOOLS_PATH, ...argv], {
       cwd,
       encoding: 'utf-8',
-      env: { ...process.env, ...TEST_ENV_BASE },
+      env: { ...process.env, ...TEST_ENV_BASE, ...fossilEnvFor(cwd) },
       timeout: LOOP_HOOK_POINT_CLI_TIMEOUT_MS,
     });
     return { success: true, output: stdout.trim(), exitCode: 0, error: '' };
@@ -283,21 +271,21 @@ describe('execute:post render-hooks — typed envelope resolution', () => {
   });
 });
 
-// ─── check tdd.review-checkpoint via CLI — git fixture tests ───────────────────
+// ─── check tdd.review-checkpoint via CLI — Fossil fixture tests ────────────────
 
-describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures', () => {
+describe('check tdd.review-checkpoint — CLI subprocess E2E with Fossil fixtures', { skip: FOSSIL_SKIP }, () => {
   test('[happy] RED+GREEN commits present: block:false, violations:0, status Pass', () => {
-    const { tmpDir, git } = createTddGitFixture({
+    const { tmpDir, fx } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: tddPlan(1, '01-01') },
       ],
     });
 
     try {
-      // RED: failing test commit (must touch a real file for git log --grep -- . to work)
-      commitFile(git, tmpDir, 'test-login.js', 'test(01-01): failing test for login');
+      // RED: failing test commit (must touch a real file for the project-scoped history to see it)
+      commitFile(fx, 'test-login.js', 'test(01-01): failing test for login');
       // GREEN: implementation commit
-      commitFile(git, tmpDir, 'login.js', 'feat(01-01): implement login');
+      commitFile(fx, 'login.js', 'feat(01-01): implement login');
 
       const result = runTools('check tdd.review-checkpoint 1 --raw', tmpDir);
       assert.ok(result.success, `check should succeed with exit 0. stderr: ${result.error}`);
@@ -320,7 +308,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
   });
 
   test('[negative] type:tdd plan with no commits: block:true, violations:1, missing includes RED and GREEN', () => {
-    const { tmpDir } = createTddGitFixture({
+    const { tmpDir } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: tddPlan(1, '01-01') },
       ],
@@ -349,7 +337,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
   });
 
   test('[negative] RED present but GREEN missing: block:true, violations:1, missing deepEqual [GREEN]', () => {
-    const { tmpDir, git } = createTddGitFixture({
+    const { tmpDir, fx } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: tddPlan(1, '01-01') },
       ],
@@ -357,7 +345,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
 
     try {
       // Only RED commit — no feat() commit
-      commitFile(git, tmpDir, 'test-auth.js', 'test(01-01): failing auth test');
+      commitFile(fx, 'test-auth.js', 'test(01-01): failing auth test');
 
       const result = runTools('check tdd.review-checkpoint 1 --raw', tmpDir);
       assert.ok(result.success, `check should exit 0. stderr: ${result.error}`);
@@ -377,7 +365,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
   });
 
   test('[empty-resolution] no type:tdd plans (type:execute only): block:false, tddPlans:0, empty rows', () => {
-    const { tmpDir } = createTddGitFixture({
+    const { tmpDir } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: executePlan(1, '01-01') },
       ],
@@ -406,7 +394,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
     // as "no type:tdd plans" — output indistinguishable from a phase that
     // genuinely contains no TDD plans. The advisory gate then short-circuited
     // to a confident pass with no violations table.
-    const { tmpDir } = createTddGitFixture({
+    const { tmpDir } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: tddPlanCrlf(1, '01-01') },
       ],
@@ -439,7 +427,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
     ['a `--- x` line before `type:`', '---\nnote: x\n--- x\ntype: tdd\nphase: 1\nslug: 01-01\n---\n# Task: 01-01\n'],
   ]) {
     test(`[fence] type:tdd plan with ${label} is detected`, (t) => {
-      const { tmpDir } = createTddGitFixture({ planFiles: [{ dir: '01-phase1', filename: '01-01-PLAN.md', content }] });
+      const { tmpDir } = createTddFossilFixture({ planFiles: [{ dir: '01-phase1', filename: '01-01-PLAN.md', content }] });
       t.after(() => cleanup(tmpDir));
       const result = runTools('check tdd.review-checkpoint 1 --raw', tmpDir);
       assert.ok(result.success, `check should succeed. stderr: ${result.error}`);
@@ -454,7 +442,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
     // CRLF + LF fragments). The classifier only reads frontmatter, so the LF
     // body must not change detection — but verify, since the original bug was
     // a parser differential and mixed endings are the most adversarial case.
-    const { tmpDir } = createTddGitFixture({
+    const { tmpDir } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: tddPlanMixedCrlfLf(1, '01-01') },
       ],
@@ -475,7 +463,7 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
   test('[bva] violations=1 boundary: exactly 1 violation sets block:true and advisory message present', () => {
     // Two tdd plans: 01-01 passes (both commits), 01-02 fails (no commits)
     // violations = 1 exactly — boundary test (violations > 0 → block:true)
-    const { tmpDir, git } = createTddGitFixture({
+    const { tmpDir, fx } = createTddFossilFixture({
       planFiles: [
         { dir: '01-phase1', filename: '01-01-PLAN.md', content: tddPlan(1, '01-01') },
         { dir: '01-phase1', filename: '01-02-PLAN.md', content: tddPlan(1, '01-02') },
@@ -484,8 +472,8 @@ describe('check tdd.review-checkpoint — CLI subprocess E2E with git fixtures',
 
     try {
       // 01-01: both RED and GREEN commits (passes)
-      commitFile(git, tmpDir, 'test1.js', 'test(01-01): failing test');
-      commitFile(git, tmpDir, 'impl1.js', 'feat(01-01): implementation');
+      commitFile(fx, 'test1.js', 'test(01-01): failing test');
+      commitFile(fx, 'impl1.js', 'feat(01-01): implementation');
       // 01-02: no commits (fails)
 
       const result = runTools('check tdd.review-checkpoint 1 --raw', tmpDir);

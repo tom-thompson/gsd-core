@@ -3,8 +3,8 @@
 /**
  * ADR-612 PR-3 bracket migrator acceptance tests.
  *
- * These tests copy committed real-layout fixture trees into temporary Git
- * repositories and drive the compiled gsd-tools command. The router and the
+ * These tests copy committed real-layout fixture trees into temporary Fossil
+ * checkouts and drive the compiled gsd-tools command. The router and the
  * migrator are intentionally not stubbed: dry-run, dirty-tree refusal,
  * rollback, and idempotence are command-boundary contracts.
  *
@@ -19,7 +19,7 @@
  * the milestone-prefixed convention's own config-write rollback test).
  */
 
-const { describe, test, afterEach, mock } = require('node:test');
+const { describe, test, afterEach, before, after, mock } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -28,7 +28,8 @@ const path = require('node:path');
 const helpers = require('./helpers.cjs');
 const { cleanup, TOOLS_PATH } = helpers;
 const { runNode, OUTCOME } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { runFossil } = require('./helpers/process-seam.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 const fc = require('./helpers/fast-check-setup.cjs');
 const {
@@ -68,43 +69,67 @@ afterEach(() => {
   while (tempRoots.length > 0) cleanup(tempRoots.pop());
 });
 
+// One isolated FOSSIL_HOME for the file, pinned on process.env so both the
+// in-process applyMigration calls and the spawned CLI (isolatedEnv keeps it)
+// use it. Fixture repository files live there too, outside the checkouts.
+let fossilHome = null;
+let fixtureCount = 0;
+const savedFossilEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+before(() => {
+  fossilHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-bracket-fossil-home-'));
+  process.env.FOSSIL_HOME = fossilHome;
+  process.env.FOSSIL_USER = 'gsd-test';
+});
+after(() => {
+  for (const [k, v] of Object.entries(savedFossilEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  if (fossilHome) cleanup(fossilHome);
+});
+
+function fossil(args, cwd) {
+  const r = runFossil(args, { cwd, env: { ...process.env }, timeoutMs: COMMAND_TIMEOUT_MS });
+  throwIfFailed(r, `fossil ${args.join(' ')}`);
+  return r.stdout;
+}
+
+/** Make `cwd` a clean checkout: README.md committed, `.planning/` ignored (versioned ignore-glob). */
+function initFixtureCheckout(cwd) {
+  fixtureCount += 1;
+  const repository = path.join(fossilHome, `fixture-${fixtureCount}.fossil`);
+  fossil(['init', '--admin-user', 'gsd-test', repository], fossilHome);
+  fossil(['open', repository, '--nosync', '--force'], cwd);
+  fs.mkdirSync(path.join(cwd, '.fossil-settings'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, '.fossil-settings', 'ignore-glob'), '.planning/*\n', 'utf8');
+  fs.writeFileSync(path.join(cwd, 'README.md'), '# Fixture repository\n', 'utf8');
+  fossil(['add', '--dotfiles', 'README.md', '.fossil-settings/ignore-glob'], cwd);
+  fossil(['commit', '-m', 'fixture baseline', '--no-warnings', '--nosync', '--hash'], cwd);
+}
+
 function materializeFixture(name) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), `gsd-bracket-${name}-`));
   tempRoots.push(cwd);
   fs.cpSync(path.join(FIXTURE_ROOT, name, 'planning'), path.join(cwd, '.planning'), {
     recursive: true,
   });
-  fs.writeFileSync(path.join(cwd, '.gitignore'), '.planning/\n', 'utf8');
-  fs.writeFileSync(path.join(cwd, 'README.md'), '# Fixture repository\n', 'utf8');
-
-  gitOrThrow(['init', '--quiet'], { cwd });
-  gitOrThrow(['config', 'user.email', 'fixture@example.invalid'], { cwd });
-  gitOrThrow(['config', 'user.name', 'Fixture Author'], { cwd });
-  gitOrThrow(['add', '.gitignore', 'README.md'], { cwd });
-  gitOrThrow(['commit', '--quiet', '-m', 'fixture baseline'], { cwd });
+  initFixtureCheckout(cwd);
   return cwd;
 }
 
 /**
- * #4144 round 5 Blocker 1: a git-initialized fixture repo with an EMPTY
+ * #4144 round 5 Blocker 1: a Fossil fixture checkout with an EMPTY
  * `.planning/` tree (no static `fixtures/roadmap-upgrade-bracket/<name>/`
  * directory to copy from) — for a ROADMAP.md built at test time from
  * `gsd-core/templates/roadmap.md` itself, so the regression test tracks the
  * real shipped template rather than a frozen duplicate of it. Mirrors
- * materializeFixture's own git scaffolding exactly, minus the `fs.cpSync`.
+ * materializeFixture's own checkout scaffolding exactly, minus the `fs.cpSync`.
  */
 function materializeEmptyFixture(label) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), `gsd-bracket-${label}-`));
   tempRoots.push(cwd);
   fs.mkdirSync(path.join(cwd, '.planning', 'phases'), { recursive: true });
-  fs.writeFileSync(path.join(cwd, '.gitignore'), '.planning/\n', 'utf8');
-  fs.writeFileSync(path.join(cwd, 'README.md'), '# Fixture repository\n', 'utf8');
-
-  gitOrThrow(['init', '--quiet'], { cwd });
-  gitOrThrow(['config', 'user.email', 'fixture@example.invalid'], { cwd });
-  gitOrThrow(['config', 'user.name', 'Fixture Author'], { cwd });
-  gitOrThrow(['add', '.gitignore', 'README.md'], { cwd });
-  gitOrThrow(['commit', '--quiet', '-m', 'fixture baseline'], { cwd });
+  initFixtureCheckout(cwd);
   return cwd;
 }
 
@@ -167,7 +192,8 @@ function snapshotTree(root, options = {}) {
 
   function walk(current, relative) {
     const entries = fs.readdirSync(current, { withFileTypes: true })
-      .filter((entry) => !(skipGit && relative === '' && entry.name === '.git'))
+      // skipGit: the checkout database is fossil's own state, rewritten by any fossil read.
+      .filter((entry) => !(skipGit && relative === '' && (entry.name === '.fslckout' || entry.name === '_FOSSIL_')))
       .sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       const fullPath = path.join(current, entry.name);
@@ -401,7 +427,7 @@ describe('roadmap upgrade --convention bracket', () => {
     const result = runBracketUpgrade(cwd, ['--apply']);
 
     assertExited(result, 1, 'dirty-tree refusal');
-    assert.match(result.stderr, /Working tree is dirty/);
+    assert.match(result.stderr, /Checkout has uncommitted changes/);
     assert.deepEqual(snapshotTree(cwd, { skipGit: true }), before, 'dirty refusal must precede mutation');
   });
 
@@ -4018,7 +4044,7 @@ describe('roadmap upgrade --convention bracket', () => {
 // 'bracket' })`) against a generated `.planning/` tree, and the REAL roadmap
 // writer (`rewriteRoadmapLines` — the same function `applyMigration` writes
 // through), never a hand-rolled line-replacer. `applyMigration` itself is not
-// driven here: its real run demands a clean git tree, and a `git init` +
+// driven here: its real run demands a clean checkout, and a `fossil init` +
 // commit per generated case would put this suite in minutes rather than
 // seconds. The command-boundary contracts it owns (dry-run, dirty-tree
 // refusal, rollback) are covered by the fixture tests above.
@@ -4466,7 +4492,7 @@ describe('roadmap upgrade --convention bracket: STATE.md and PROJECT.md labels (
     const result = runBracketUpgrade(cwd, ['--apply']);
 
     assertExited(result, 1, 'dirty-tree refusal over cross-reference edits');
-    assert.match(result.stderr, /Working tree is dirty/);
+    assert.match(result.stderr, /Checkout has uncommitted changes/);
     assert.deepEqual(snapshotTree(cwd, { skipGit: true }), before, 'the refusal must precede every write');
   });
 

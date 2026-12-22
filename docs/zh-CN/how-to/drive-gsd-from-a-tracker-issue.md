@@ -1,6 +1,6 @@
 # 如何从追踪器议题驱动 GSD Core
 
-**目标：** 将一个范围明确的 GitHub、Linear 或 Jira 议题，通过完整的 GSD 流水线从隔离工作区推进至合并 PR——仅使用 GSD Core 中已有的命令，无需任何自定义脚本或追踪器集成。
+**目标：** 将一个范围明确的追踪器议题（Fossil 工单，或 GitHub、Linear、Jira 议题），通过完整的 GSD 流水线从隔离工作区推进至合并到 trunk——仅使用 GSD Core 中已有的命令，无需任何自定义脚本或追踪器集成。
 
 **前提条件：** GSD Core 已安装。议题范围有边界、验收标准可观测，且无上游阻塞依赖。
 
@@ -31,7 +31,7 @@
 
 ## 第二步：创建隔离工作区
 
-每个议题都有专属工作区——一个带有独立 `.planning/` 目录的 git worktree。未完成的工作、中止的计划和探索性提交均保留在 `main` 之外。
+每个议题都有专属工作区——一个带有独立 `.planning/` 目录的额外 Fossil checkout（在独立分支上）。未完成的工作、中止的计划和探索性提交均保留在 `trunk` 之外。
 
 ```bash
 /gsd-workspace --new --name my-issue-slug --repos . --strategy worktree
@@ -124,20 +124,20 @@ GSD 会逐条引导您核对阶段目标中的验收标准（与追踪器议题�
 
 ## 第七步：评审与发布
 
-在开启 PR 前先进行代码评审：
+在合并前先进行代码评审：
 
 ```bash
 /gsd-code-review N
 /gsd-code-review N --fix
 ```
 
-然后创建 PR：
+然后发布（合并到 trunk 并 `fossil sync`）：
 
 ```bash
 /gsd-ship N
 ```
 
-GSD 会从您的规划产物中组装 PR 正文：阶段目标、变更摘要、已满足的需求、验证状态和关键决策。在 PR 正文中加入 `Closes #NNN` 或 `Fixes #NNN`（或通过 `/gsd-config` 设置），以便在 PR 合并时自动关闭追踪器议题。
+GSD 会从您的规划产物中组装合并签入的发布说明：阶段目标、变更摘要、已满足的需求、验证状态和关键决策，并把结果记录到阶段的 Fossil 工单上。Fossil 没有 PR，也不会自动关闭外部追踪器（GitHub、Linear、Jira）的议题——合并后请手动关闭它，或在发布说明中引用其 URL 以保留可追溯性。
 
 ---
 

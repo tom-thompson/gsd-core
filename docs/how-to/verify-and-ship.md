@@ -50,14 +50,9 @@ Once all UAT tests pass (or if this is your first run and no issues are found), 
 /gsd-ship 1
 ```
 
-GSD runs preflight checks (verification status, clean working tree, branch, remote, `gh` CLI authentication), pushes the branch, and creates a PR:
+GSD runs preflight checks (verification status, phase complete, clean checkout, branch, capability gates), commits any remaining files you confirm, merges the phase branch into `trunk`, and runs `fossil sync` when the repository has a remote. With `branching_strategy: none` the work is already on `trunk`, so shipping is commit + sync. Fossil has no pull requests: if you want a review, choose it when `/gsd-ship` asks, before the merge.
 
-```bash
-/gsd-ship 1          # Ready-for-review PR
-/gsd-ship 1 --draft  # Draft PR — useful when more phases will follow
-```
-
-The PR body is assembled from planning artefacts automatically:
+The merge check-in's comment (the ship note) is assembled from planning artefacts automatically:
 
 - Phase goal from `ROADMAP.md`
 - Per-plan summaries from `SUMMARY.md` files and their key files
@@ -65,7 +60,7 @@ The PR body is assembled from planning artefacts automatically:
 - Verification status from `VERIFICATION.md`
 - Key decisions from `STATE.md`
 
-No manual body writing required.
+No manual note writing required.
 
 ---
 
@@ -90,19 +85,6 @@ See [Set up cross-AI review](set-up-cross-ai-review.md) to configure Antigravity
 
 ---
 
-## Optional: create a clean PR branch
-
-If your branch contains `.planning/` commits that you do not want reviewers to see:
-
-```bash
-/gsd-pr-branch          # Filter against main
-/gsd-pr-branch develop  # Filter against develop
-```
-
-`/gsd-pr-branch` creates a new branch with only code changes — planning artefact commits are excluded. Run this before `/gsd-ship` if your team's review policy excludes planning noise.
-
----
-
 ## Why a passing verification can turn stale
 
 A `*-VERIFICATION.md` reporting `status: passed` is re-checked, not cached, every time a completion gate reads it. Two ways it can flip to `status: stale`:
@@ -122,7 +104,7 @@ If this was the last phase in the milestone, run the milestone audit and archive
 
 ```bash
 /gsd-audit-milestone      # Verify all requirements shipped
-/gsd-complete-milestone   # Archive, create git tag
+/gsd-complete-milestone   # Archive, create Fossil tag
 ```
 
 `/gsd-complete-milestone` is the natural next step after the PR merges. See the [The phase loop](../explanation/the-phase-loop.md) for how verification and shipping fit into the full project lifecycle.

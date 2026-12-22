@@ -23,14 +23,27 @@ const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
-const { gitOrThrow, GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/git-fixture.cjs');
-const { resolveEvaluationScope, planSubjectPattern } = require('../gsd-core/bin/lib/gate-evaluation-scope.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow, withFossilEnv } = require('./helpers/fossil-repo.cjs');
+const { resolveEvaluationScope, planSubjectPattern, pathspecMatcher } = require('../gsd-core/bin/lib/gate-evaluation-scope.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 const { isTestFilePath } = require('../gsd-core/bin/lib/tdd-test-files.cjs');
 const { SHARED_TEST_PATHS, SHARED_NON_TEST_PATHS } = require('./helpers/tdd-test-paths.cjs');
 
 const WORKFLOW = path.join(__dirname, '..', 'gsd-core', 'workflows', 'execute-phase.md');
+const skip = skipUnless('fossil');
+
+/** Write `rel` (default: a fresh file) in the fixture checkout and commit it; `allowEmpty` commits nothing. */
+function commitIn(repo, message, rel) {
+  if (rel === undefined) {
+    fossilOrThrow(repo, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash', '--allow-empty']);
+    return;
+  }
+  fs.mkdirSync(path.dirname(path.join(repo.main, rel)), { recursive: true });
+  fs.writeFileSync(path.join(repo.main, rel), 'x\n');
+  fossilOrThrow(repo, ['add', '--', rel]);
+  fossilOrThrow(repo, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash', '--', rel]);
+}
 
 describe('#4003 / #5164 — safe_resume_gate plan-commit lookups ask the resolver', () => {
   test('safe_resume_gate asks for the plan\'s commits, milestone-bounded, and derives no scope regex of its own', () => {
@@ -78,23 +91,21 @@ describe('#4003 / #5164 — safe_resume_gate plan-commit lookups ask the resolve
     assert.ok(!frag.includes('--all'), 'the spot-check must not look at commits on other branches');
   });
 
-  test('the resolver separates same-scope commits across a milestone tag (behavioral)', (t) => {
+  test('the resolver separates same-scope commits across a milestone tag (behavioral)', { skip }, (t) => {
     // Reproduces the report on a crafted history: an OLD milestone commit with the
     // same scope, a tag, then THIS plan's unpadded commits.
-    const repo = createTempGitProject('gsd-4003-gate-');
-    t.after(() => cleanup(repo));
-    const g = (args) => gitOrThrow(args, { cwd: repo });
+    const repo = createFossilRepo({ prefix: 'gsd-4003-gate-' });
+    t.after(() => cleanupFossilRepo(repo));
 
-    g(['commit', '--allow-empty', '-m', 'feat(02-02): old milestone same-scope commit']);
-    // Annotated: a plain `git tag` can demand a message under some git configs.
-    g(['tag', '-a', 'v9.0.0', '-m', 'milestone close']);
-    g(['commit', '--allow-empty', '-m', 'test(2-02): RED for this plan']);
-    g(['commit', '--allow-empty', '-m', 'feat(2-02): GREEN for this plan']);
-    g(['commit', '--allow-empty', '-m', 'feat(2-20): adjacent plan must not match']);
-    g(['commit', '--allow-empty', '-m', 'feat: mentions 02-02 in prose but not in scope']);
+    commitIn(repo, 'feat(02-02): old milestone same-scope commit');
+    fossilOrThrow(repo, ['tag', 'add', 'v9.0.0', 'current']);
+    commitIn(repo, 'test(2-02): RED for this plan');
+    commitIn(repo, 'feat(2-02): GREEN for this plan');
+    commitIn(repo, 'feat(2-20): adjacent plan must not match');
+    commitIn(repo, 'feat: mentions 02-02 in prose but not in scope');
 
-    const subjects = (options) => resolveEvaluationScope(resolveProjectContext(repo), { kind: 'plan', planId: '02-02' }, { commitsOnly: true, ...options })
-      .commits.map((c) => c.subject);
+    const subjects = (options) => withFossilEnv(repo, () => resolveEvaluationScope(resolveProjectContext(repo.main), { kind: 'plan', planId: '02-02' }, { commitsOnly: true, ...options })
+      .commits.map((c) => c.subject));
 
     const bounded = subjects({ milestoneBound: true });
     assert.ok(bounded.includes('test(2-02): RED for this plan'), 'this plan RED commit is found');
@@ -105,7 +116,7 @@ describe('#4003 / #5164 — safe_resume_gate plan-commit lookups ask the resolve
 
     // No-tag fallback: strip the tag, keep the anchor — the old milestone commit
     // becomes reachable again, but prose/adjacent scopes still never match.
-    g(['tag', '-d', 'v9.0.0']);
+    fossilOrThrow(repo, ['tag', 'cancel', 'v9.0.0', 'v9.0.0']);
     const unbounded = subjects({ milestoneBound: true });
     assert.ok(unbounded.some((l) => /old milestone same-scope/.test(l)),
       'without a tag base the anchor alone cannot exclude prior milestones (degrade is honest)');
@@ -129,9 +140,9 @@ describe('#4003 / #5164 — safe_resume_gate plan-commit lookups ask the resolve
 // a Go project halted with `TDD GATE TRIPPED: missing RED commit` — while
 // references/tdd.md:175-177 advertises `go test ./...` as supported.
 //
-// These rows drive the REAL pathspec, extracted from the shipped workflow, against
-// a real git repo. Re-typing the pattern into the test would only assert that two
-// copies of a string agree; running it answers the question the gate actually asks.
+// These rows drive the REAL pathspec, extracted from the shipped workflow, through the
+// resolver's own matcher (pathspecMatcher). Re-typing the pattern into the test would only
+// assert that two copies of a string agree; running it answers the question the gate asks.
 // Pull the pathspec out of the workflow rather than restating it: the thing
 // under test is what SHIPS, not a copy maintained alongside it.
 function shippedRedPathspec() {
@@ -144,33 +155,26 @@ function shippedRedPathspec() {
 }
 
 describe('#4379 — the TDD RED pathspec is language-agnostic', () => {
-  // One seeded repo, one commit, reused by every row below.
-  function seedRepo(t) {
-    const dir = createTempGitProject('gsd-4379-');
-    t.after(() => cleanup(dir));
-    const files = [
-      'foo_test.go', 'pkg/bar_test.go',        // Go — incl. ROOT level
-      'root.test.js', 'src/a.test.ts',          // JS/TS — incl. ROOT level
-      'tests/c.py', '__tests__/d.js',           // directory conventions
-      'test_mod.py', 'mod_test.py',             // Python, outside tests/
-      'lib_spec.rb', 'x_test.exs',              // Ruby, Elixir
-      ...SHARED_TEST_PATHS,                     // every router-positive path
-      'src/impl.go', 'src/lib.rs',              // NOT tests — must never match
-      ...SHARED_NON_TEST_PATHS,                 // NOT tests, nested + root
-    ];
-    for (const rel of files) {
-      const abs = path.join(dir, rel);
-      fs.mkdirSync(path.dirname(abs), { recursive: true });
-      fs.writeFileSync(abs, 'x\n');
-    }
-    gitOrThrow(['add', '-A'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'test(1-01): seed every convention'], { cwd: dir });
-    return dir;
-  }
+  // One seeded file list, reused by every row below.
+  const SEEDED = [
+    'foo_test.go', 'pkg/bar_test.go',        // Go — incl. ROOT level
+    'root.test.js', 'src/a.test.ts',          // JS/TS — incl. ROOT level
+    'tests/c.py', '__tests__/d.js',           // directory conventions
+    'test_mod.py', 'mod_test.py',             // Python, outside tests/
+    'lib_spec.rb', 'x_test.exs',              // Ruby, Elixir
+    ...SHARED_TEST_PATHS,                     // every router-positive path
+    'src/impl.go', 'src/lib.rs',              // NOT tests — must never match
+    ...SHARED_NON_TEST_PATHS,                 // NOT tests, nested + root
+  ];
+  const seedRepo = () => SEEDED;
 
-  function matched(dir, specs) {
-    const out = gitOrThrow(['log', '--format=', '--name-only', '--', ...specs], { cwd: dir });
-    return new Set(out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
+  function matched(files, specs) {
+    const matchers = specs.map((spec) => {
+      const m = pathspecMatcher(spec);
+      assert.ok(m, `the resolver supports the shipped pathspec ${spec}`);
+      return m;
+    });
+    return new Set(files.filter((file) => matchers.some((m) => m(file))));
   }
 
   test('every convention tdd.md advertises is visible to the RED detector', (t) => {
@@ -209,12 +213,12 @@ describe('#4379 — the TDD RED pathspec is language-agnostic', () => {
   });
 
   test('router and shipped pathspec agree on every shared path, nested included (#5181)', (t) => {
-    // Git and the router must also agree on case (`Tests/`) and on nesting (`crates/core/tests/`).
+    // The resolver and the router must also agree on case (`Tests/`) and on nesting (`crates/core/tests/`).
     const dir = seedRepo(t);
     const hits = matched(dir, shippedRedPathspec());
     for (const rel of [...SHARED_TEST_PATHS, ...SHARED_NON_TEST_PATHS]) {
       const expected = SHARED_TEST_PATHS.includes(rel);
-      assert.equal(hits.has(rel), expected, `${rel} must agree: git`);
+      assert.equal(hits.has(rel), expected, `${rel} must agree: resolver`);
       assert.equal(isTestFilePath(rel), expected, `${rel} must agree: router`);
     }
   });
@@ -243,39 +247,30 @@ describe('#4379 — the TDD RED pathspec is language-agnostic', () => {
     }
   });
 
-  test('through the resolver: a Go RED commit satisfies the lookup, an implementation-only commit does not', (t) => {
-    const dir = createTempGitProject('gsd-4379-resolver-');
-    t.after(() => cleanup(dir));
+  test('through the resolver: a Go RED commit satisfies the lookup, an implementation-only commit does not', { skip }, (t) => {
+    const repo = createFossilRepo({ prefix: 'gsd-4379-resolver-' });
+    t.after(() => cleanupFossilRepo(repo));
     const specs = shippedRedPathspec();
-    const redCommits = () => resolveEvaluationScope(resolveProjectContext(dir), { kind: 'plan', planId: '1-01' }, { pathspecs: specs, commitsOnly: true, maxCommits: 1 }).commits;
+    const redCommits = () => withFossilEnv(repo, () => resolveEvaluationScope(resolveProjectContext(repo.main), { kind: 'plan', planId: '1-01' }, { pathspecs: specs, commitsOnly: true, maxCommits: 1 }).commits);
 
-    fs.writeFileSync(path.join(dir, 'impl.go'), 'package x\n');
-    gitOrThrow(['add', '-A'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'feat(1-01): implementation only'], { cwd: dir });
+    commitIn(repo, 'feat(1-01): implementation only', 'impl.go');
     assert.equal(redCommits().length, 0, 'an implementation-only commit is not a RED commit');
 
-    fs.writeFileSync(path.join(dir, 'foo_test.go'), 'package x\n');
-    gitOrThrow(['add', '-A'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'test(1-01): add the failing Go test'], { cwd: dir });
+    commitIn(repo, 'test(1-01): add the failing Go test', 'foo_test.go');
     assert.deepEqual(redCommits().map((c) => c.subject), ['test(1-01): add the failing Go test']);
   });
 });
 
-describe('#5181 — nested RED commits through the resolver', () => {
-  let dir;
-  before(() => { dir = createTempGitProject('gsd-5181-resolver-'); });
-  after(() => cleanup(dir));
+describe('#5181 — nested RED commits through the resolver', { skip }, () => {
+  let repo;
+  before(() => { repo = createFossilRepo({ prefix: 'gsd-5181-resolver-' }); });
+  after(() => cleanupFossilRepo(repo));
 
   test('through the resolver: a nested RED commit is found, a nested implementation-only commit is not (#5181; the implementation-only assertion is a control)', () => {
     const specs = shippedRedPathspec();
-    const redSubjects = () => resolveEvaluationScope(resolveProjectContext(dir), { kind: 'plan', planId: '1-01' }, { pathspecs: specs, commitsOnly: true, maxCommits: 1 })
-      .commits.map((c) => c.subject);
-    const commitFile = (rel, subject) => {
-      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-      fs.writeFileSync(path.join(dir, rel), 'x\n');
-      gitOrThrow(['add', '-A'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-      gitOrThrow(['commit', '-m', subject], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-    };
+    const redSubjects = () => withFossilEnv(repo, () => resolveEvaluationScope(resolveProjectContext(repo.main), { kind: 'plan', planId: '1-01' }, { pathspecs: specs, commitsOnly: true, maxCommits: 1 })
+      .commits.map((c) => c.subject));
+    const commitFile = (rel, subject) => commitIn(repo, subject, rel);
 
     commitFile('crates/core/src/scan.rs', 'feat(1-01): implementation only');
     assert.deepEqual(redSubjects(), [], '(control) a nested implementation-only commit is not a RED commit');

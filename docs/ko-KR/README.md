@@ -19,7 +19,7 @@
 - [단계 논의하기](how-to/discuss-a-phase.md) — 기획 시작 전 구현 결정 사항 정리
 - [단계 기획하기](how-to/plan-a-phase.md) — 리서치 실행, 작업 분해, 플랜 품질 검증
 - [단계 실행하기](how-to/execute-a-phase.md) — 새 컨텍스트 서브에이전트로 병렬 웨이브 실행
-- [검증 및 출시](how-to/verify-and-ship.md) — 완료된 작업 검토, 오류 진단, PR 생성
+- [검증 및 출시](how-to/verify-and-ship.md) — 완료된 작업 검토, 오류 진단, trunk 병합 및 출시
 - [단계 자율 실행하기](how-to/run-phases-autonomously.md) — 무인 단계 실행을 위한 자율 모드 사용
 - [빠른 임시 작업 처리](how-to/handle-quick-and-fast-tasks.md) — 단계 루프 외 임시 작업에 `/gsd-quick`과 `/gsd-fast` 활용
 - [모델 프로필 설정](how-to/configure-model-profiles.md) — 고품질, 균형, 예산 모델 티어 전환
@@ -29,8 +29,9 @@
 - [실패한 실행 디버깅](how-to/debug-a-failed-execution.md) — 깨지거나 불완전한 단계 실행 진단 및 복구
 - [스파이크와 스케치](how-to/spike-and-sketch.md) — 플랜 확정 전 탐색 작업에 `/gsd-spike`와 `/gsd-sketch` 활용
 - [UI 단계 설계](how-to/design-a-ui-phase.md) — 프론트엔드 및 시각적 작업에 UI 단계 루프 활용
-- [트래커 이슈로 GSD 구동](how-to/drive-gsd-from-a-tracker-issue.md) — GitHub, Linear, Jira 이슈에서 단계 시작
+- [트래커 이슈로 GSD 구동](how-to/drive-gsd-from-a-tracker-issue.md) — Fossil 티켓, GitHub, Linear, Jira 이슈에서 단계 시작
 - [GSD 2에서 마이그레이션](how-to/migrate-from-gsd-2.md) — 기존 GSD 2 프로젝트를 GSD Core로 업그레이드
+- [git에서 Fossil로 마이그레이션](../migration/git-to-fossil.md) — 기존 git 프로젝트를 Fossil로 옮기기(`fossil import --git` + `gsd-tools planning import`, 영문)
 - [GSD 업데이트](how-to/update-gsd.md) — 설치 프로그램을 재실행해 최신 릴리스 적용
 - [복구 및 문제 해결](how-to/recover-and-troubleshoot.md) — 일반적인 문제 해결, 컨텍스트 재구축, 제거
 
@@ -39,7 +40,7 @@
 ## 레퍼런스
 
 - [명령어](COMMANDS.md) — 플래그와 예제가 포함된 모든 명령어
-- [설정](CONFIGURATION.md) — 전체 설정 스키마, 모델 프로필, git 브랜칭 전략
+- [설정](CONFIGURATION.md) — 전체 설정 스키마, 모델 프로필, Fossil 브랜칭 전략(`vcs.*`), 플래닝 저장소, 티켓
 - [CLI 도구](CLI-TOOLS.md) — 워크플로우와 에이전트를 위한 `gsd-tools.cjs` 프로그래밍 API
 - [기능](FEATURES.md) — 전체 기능 색인
 - [인벤토리](INVENTORY.md) — 설치된 스킬과 서피스 맵

@@ -213,7 +213,7 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
     'gsd-core/workflows/code-review/steps/structural-pre-pass.md',
     'gsd-core/workflows/complete-milestone.md',
     'gsd-core/workflows/complete-milestone/detail/elaboration.md',
-    'gsd-core/workflows/complete-milestone/steps/git-tag.md',
+    'gsd-core/workflows/complete-milestone/steps/vcs-tag.md',
     'gsd-core/workflows/complete-milestone/steps/project-md-evolution-review.md',
     'gsd-core/workflows/complete-milestone/steps/release-map.md',
     'gsd-core/workflows/debug.md',
@@ -319,7 +319,6 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
     'gsd-core/workflows/plan-phase/steps/windows-troubleshooting.md',
     'gsd-core/workflows/plan-review-convergence.md',
     'gsd-core/workflows/plant-seed.md',
-    'gsd-core/workflows/pr-branch.md',
     'gsd-core/workflows/profile-user.md',
     'gsd-core/workflows/progress.md',
     'gsd-core/workflows/progress/steps/forensic-audit.md',
@@ -401,20 +400,20 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
     'hooks/gsd-workflow-guard.js',
     'hooks/gsd-worktree-path-guard.js',
     'hooks/gsd-write-guard.js',
+    'hooks/lib/checkout-containment.js',
     'hooks/lib/cli-exit.js',
     'hooks/lib/config-read.js',
     'hooks/lib/cursor-workspace.js',
     'hooks/lib/dispatch-identity.js',
     'hooks/lib/exit-code-registry.js',
     'hooks/lib/filename-classification.js',
-    'hooks/lib/git-cmd.js',
-    'hooks/lib/git-head-tree.js',
-    'hooks/lib/git-probe.js',
     'hooks/lib/hook-exit.js',
     'hooks/lib/injection-patterns.js',
     'hooks/lib/isolation-deny-reason.js',
     'hooks/lib/isolation-sentinel.js',
     'hooks/lib/secret-read-exemptions.js',
+    'hooks/lib/vcs-cmd.js',
+    'hooks/lib/vcs-probe.js',
   ];
 
   // Files the contracts read that are too large to copy into every case; a case that needs one passes HEAVY.
@@ -594,7 +593,7 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
         ['the class rows gone from the routing table', 'gsd-core/references/debugger-bug-taxonomy.md', (text) => text.split('\n').filter((line) => !line.startsWith('| **')).join('\n'), 'debugger-bug-taxonomy', /the routing table must have at least 3 class rows/],
         ['reproduction gone from the Bohrbug row', 'gsd-core/references/debugger-bug-taxonomy.md', swap('deterministic reproduction', 'deterministic repro'), 'debugger-bug-taxonomy', /the Bohrbug row must include reproduction/],
         ['SBFL gone from the Bohrbug row', 'gsd-core/references/debugger-bug-taxonomy.md', swap('**SBFL (Phase 1.25)**', '**spectrum (Phase 1.25)**'), 'debugger-bug-taxonomy', /the Bohrbug row must include SBFL/],
-        ['bisect gone from the Bohrbug row', 'gsd-core/references/debugger-bug-taxonomy.md', swap('git bisect', 'git search'), 'debugger-bug-taxonomy', /the Bohrbug row must include git bisect/],
+        ['bisect gone from the Bohrbug row', 'gsd-core/references/debugger-bug-taxonomy.md', swap('fossil bisect', 'fossil search'), 'debugger-bug-taxonomy', /the Bohrbug row must include fossil bisect/],
         ['record-replay and stability-stress gone from the Heisenbug row', 'gsd-core/references/debugger-bug-taxonomy.md', swap('record-replay (`rr`) \u2192 stability-stress \u2192 ', ''), 'debugger-bug-taxonomy', /the Heisenbug row must include record-replay \(rr\) and\/or stability-stress/],
         ['SBFL gone from the Heisenbug row', 'gsd-core/references/debugger-bug-taxonomy.md', (text) => text.split('\n').map((line) => (line.startsWith('| **Heisenbug') ? line.split('**SBFL**').join('**spectrum**') : line)).join('\n'), 'debugger-bug-taxonomy', /the Heisenbug row must reference SBFL/],
         ['the revoke wording gone from the Heisenbug row', 'gsd-core/references/debugger-bug-taxonomy.md', (text) => text.split('\n').map((line) => (line.startsWith('| **Heisenbug') ? line.replace(/revok|revocat/gi, 'drop') : line)).join('\n'), 'debugger-bug-taxonomy', /the Heisenbug row must state SBFL is REVOKED/],
@@ -742,20 +741,20 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
         ['the Plan-Level TDD Gate Enforcement heading gone from the executor', 'agents/gsd-executor.md', swap('## Plan-Level TDD Gate Enforcement', '## Plan-Level TDD Gate'), 'tdd-reference-correctness', /the "## Plan-Level TDD Gate Enforcement" heading must still exist as an anchor/],
         ['the plan-level gate section grown past a short pointer', 'agents/gsd-executor.md', within('## Plan-Level TDD Gate Enforcement', '</tdd_execution>', (section) => `${section}\nline a\nline b\nline c\nline d\nline e\nline f\nline g\nline h\n`), 'tdd-reference-correctness', /the plan-level gate section must be a short pointer \(at most 6 non-blank lines\)/],
         ['the fail-fast rule gone from tdd.md', 'gsd-core/references/tdd.md', erase(/Unexpected GREEN in RED phase/g), 'tdd-reference-correctness', /tdd\.md must carry the fail-fast rule/],
-        ['the git-log gate validation script gone from tdd.md', 'gsd-core/references/tdd.md', erase(/git log --oneline -E --grep/g), 'tdd-reference-correctness', /tdd\.md must carry the git-log gate validation script/],
+        ['the vcs-log gate validation script gone from tdd.md', 'gsd-core/references/tdd.md', erase(/gsd_run vcs log --limit \d+ --raw \| grep -E/g), 'tdd-reference-correctness', /tdd\.md must carry the vcs-log gate validation script/],
         ['the TDD Gate Compliance contract gone from tdd.md', 'gsd-core/references/tdd.md', erase(/## TDD Gate Compliance/g), 'tdd-reference-correctness', /tdd\.md must carry the TDD Gate Compliance SUMMARY\.md contract/],
-        ['the git-log gate validation script restated in the executor', 'agents/gsd-executor.md', append('git log --oneline -E --grep="x"'), 'tdd-reference-correctness', /gsd-executor\.md must not restate the git-log gate validation script/],
+        ['the vcs-log gate validation script restated in the executor', 'agents/gsd-executor.md', append('gsd_run vcs log --limit 1000 --raw | grep -E "x"'), 'tdd-reference-correctness', /gsd-executor\.md must not restate the vcs-log gate validation script/],
         ['the fail-fast prose restated in the executor', 'agents/gsd-executor.md', append('If a test passes unexpectedly during RED, STOP'), 'tdd-reference-correctness', /gsd-executor\.md must not restate the fail-fast rule prose/],
         // summary-commit-verification
         ['the HEAD ledger gone from the executor', 'agents/gsd-executor.md', eraseAll('gsd-plan-head-before'), 'summary-commit-verification', /the ledger must persist on disk/],
-        ['the rev-list count gone from the executor', 'agents/gsd-executor.md', eraseAll('git rev-list --count'), 'summary-commit-verification', /the SUMMARY commit count must come from git rev-list --count/],
+        ['the vcs count gone from the executor', 'agents/gsd-executor.md', eraseAll('gsd_run vcs count'), 'summary-commit-verification', /the SUMMARY commit count must come from gsd_run vcs count/],
         ['plan_head_before gone from the executor frontmatter', 'agents/gsd-executor.md', eraseAll('plan_head_before: ${PLAN_HEAD_BEFORE}'), 'summary-commit-verification', /the base is recorded in the frontmatter/],
         ['the SUMMARY halt gone from the executor', 'agents/gsd-executor.md', erase(/HALT — do not write the\s{1,20}SUMMARY/gi), 'summary-commit-verification', /a measured zero with uncommitted code changes must halt the SUMMARY write/],
         ['the measured actuals line gone from the executor', 'agents/gsd-executor.md', erase(/commits: 7 .{0,500}MEASURED/g), 'summary-commit-verification', /the actuals block sources its count from the measurement/],
         ['plan_head_after gone from the executor frontmatter', 'agents/gsd-executor.md', eraseAll('plan_head_after: ${PLAN_HEAD_AFTER}'), 'summary-commit-verification', /the SUMMARY frontmatter must carry plan_head_after/],
-        ['the PLAN_HEAD_AFTER capture gone from the executor', 'agents/gsd-executor.md', eraseAll('PLAN_HEAD_AFTER=$(git rev-parse HEAD)'), 'summary-commit-verification', /PLAN_HEAD_AFTER must be captured from HEAD/],
+        ['the PLAN_HEAD_AFTER capture gone from the executor', 'agents/gsd-executor.md', eraseAll('PLAN_HEAD_AFTER=$(gsd_run vcs head --raw)'), 'summary-commit-verification', /PLAN_HEAD_AFTER must be captured from the current check-in/],
         ['the commit-claim reconciliation gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('Commit-claim reconciliation'), 'summary-commit-verification', /verify-work must run a commit-claim reconciliation over each SUMMARY/],
-        ['the reconciliation instrument gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('ACTUAL=$(git rev-list --count "${BASE}"..HEAD)'), 'summary-commit-verification', /the reconciliation uses the SAME instrument as the executor/],
+        ['the reconciliation instrument gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('ACTUAL=$(gsd_run vcs count "${BASE}" current --raw)'), 'summary-commit-verification', /the reconciliation uses the SAME instrument as the executor/],
         ['the bounded reconciliation rule gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('Bounded reconciliation (#4670)'), 'summary-commit-verification', /the bounded exact-equality reconciliation is the shipped rule/],
         ['the retired +1 tolerance sentence gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('`ACTUAL == CLAIMED + 1` tolerance was a guess'), 'summary-commit-verification', /the \+1 tolerance appears only as the retired legacy rule/],
         ['the retired +1 tolerance sentence ahead of the reconciliation in verify-work', 'gsd-core/workflows/verify-work.md', (text) => `\`ACTUAL == CLAIMED + 1\` tolerance was a guess\n${text}`, 'summary-commit-verification', /the \+1 tolerance appears only as the retired legacy rule/],
@@ -763,15 +762,15 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
           const at = text.indexOf('Commit-claim reconciliation');
           return text.slice(0, at) + text.slice(at, at + 1800).split('BLOCKER').join('BLOCKED') + text.slice(at + 1800);
         }, 'summary-commit-verification', /a mismatch must be flagged BLOCKER: the phase must not read as done/],
-        ['the plan_head_after extraction gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('AFTER=$(field plan_head_after \'[0-9a-f]{7,40}\' | awk \'{print $2}\')'), 'summary-commit-verification', /the reconciliation must extract plan_head_after/],
-        ['the ancestor check gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('git merge-base --is-ancestor "$AFTER" HEAD'), 'summary-commit-verification', /the plan end must be verified to still be in history/],
-        ['the bounded count gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('git rev-list --count "${BASE}..${AFTER}"'), 'summary-commit-verification', /the measured count must be bounded to the plan own window/],
+        ['the plan_head_after extraction gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('AFTER=$(field plan_head_after \'[0-9a-f]{7,64}\' | awk \'{print $2}\')'), 'summary-commit-verification', /the reconciliation must extract plan_head_after/],
+        ['the ancestor check gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('gsd_run vcs is-ancestor "$AFTER" current --raw'), 'summary-commit-verification', /the plan end must be verified to still be in history/],
+        ['the bounded count gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('gsd_run vcs count "${BASE}" "${AFTER}" --raw'), 'summary-commit-verification', /the measured count must be bounded to the plan own window/],
         ['the #4670 section gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('#4670'), 'summary-commit-verification', /a bounded mismatch must remain a BLOCKER and keep the commit_claim_mismatch verdict name/],
         ['the commit_claim_mismatch verdict name gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('commit_claim_mismatch'), 'summary-commit-verification', /no commit_claim_mismatch within 2400 characters of #4670/],
         ['plan_head_after gone from verify-work', 'gsd-core/workflows/verify-work.md', eraseAll('plan_head_after'), 'summary-commit-verification', /plan_head_after must appear in verify-work/],
         ['the WARNING fallback gone from verify-work', 'gsd-core/workflows/verify-work.md', erase(/WARNING[\s\S]{0,400}plan_head_after/g), 'summary-commit-verification', /SUMMARYs without plan_head_after must fall back to the WARNING path/],
-        ['the porcelain call gone from pause-work', 'gsd-core/workflows/pause-work.md', eraseAll('git status --porcelain'), 'summary-commit-verification', /uncommitted_files must be populated from an actual git status --porcelain call/],
-        ['the porcelain definition of uncommitted_files gone from pause-work', 'gsd-core/workflows/pause-work.md', (text) => `${text.split('porcelain').join('plain')}\ngit status --porcelain\n`, 'summary-commit-verification', /the uncommitted_files field is defined by the porcelain command, not a narrated \[\]/],
+        ['the vcs status call gone from pause-work', 'gsd-core/workflows/pause-work.md', eraseAll('gsd_run vcs status --raw'), 'summary-commit-verification', /uncommitted_files must be populated from an actual gsd_run vcs status call/],
+        ['the vcs status definition of uncommitted_files gone from pause-work', 'gsd-core/workflows/pause-work.md', (text) => `${text.split('vcs status').join('vcs plain')}\ngsd_run vcs status --raw\n`, 'summary-commit-verification', /the uncommitted_files field is defined by the vcs status command, not a narrated \[\]/],
         // prohibition-probe.spec-phase-contract
         ['the Step 5.6 heading renamed in spec-phase', 'gsd-core/workflows/spec-phase.md', swap('## Step 5.6', '## Step 5.7'), 'prohibition-probe.spec-phase-contract', /marker .*## Step 5\.6.* not found/],
         ['Step 5.6 of spec-phase with no next heading', 'gsd-core/workflows/spec-phase.md', (text) => {
@@ -862,7 +861,7 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
         ['execute-plan.md gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('execute-plan.md'), 'executor-isolation-prompt-contract', /execute-plan\.md must be embedded/],
         ['worktree-path-safety.md gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('worktree-path-safety.md'), 'executor-isolation-prompt-contract', /worktree path safety must be embedded/],
         ['skipped_gitignored gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('skipped_gitignored'), 'executor-isolation-prompt-contract', /skipped_gitignored must be named as an intentional success path/],
-        ['the git add -f ban gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('git add -f'), 'executor-isolation-prompt-contract', /force-staging must be explicitly forbidden/],
+        ['the fossil add --force ban gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('fossil add --force'), 'executor-isolation-prompt-contract', /force-adding ignored planning artifacts must be explicitly forbidden/],
         ['the bare created-and-committed criterion back in the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', (text) => text.replace('```text\n', '```text\n- SUMMARY.md created AND committed\n'), 'executor-isolation-prompt-contract', /the unconditional "created AND committed" criterion that drove git add -f must not appear bare/],
         ['the role definition gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('agents/gsd-executor.md'), 'executor-isolation-prompt-contract', /the role definition file must be named as an embedded source/],
         ['the step pointer gone from the executor prompt', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', erase(/steps\s{0,20}0\/0a\/0b/g), 'executor-isolation-prompt-contract', /the per-commit HEAD\/cwd-drift\/path-guard discipline must be pointed at/],
@@ -875,7 +874,7 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
         ['the conditional embed line gone from the template', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('${TDD_APPLICABLE ? "- tdd.md" : ""}'), 'executor-isolation-prompt-contract', /the template must hold the conditional embed line with its trailing comment/],
         ['the whole-line replacement instruction gone', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll('replace the whole line, its trailing `#` comment included, with `- tdd.md` when the verdict is `true` and with nothing otherwise'), 'executor-isolation-prompt-contract', /the instruction must replace the whole conditional line/],
         ['the substitution list gone from the dispatch fragment', 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md', eraseAll("Substitute this plan's"), 'executor-isolation-prompt-contract', /the fragment's substitution list must name at least the 7 known placeholders/],
-        ['the wave manifest name gone from execute-phase', 'gsd-core/workflows/execute-phase.md', eraseAll('mktemp "${TMPDIR:-/tmp}/gsd-worktree-wave-XXXXXX"'), 'executor-isolation-prompt-contract', /the manifest must be named gsd-worktree-wave-XXXXXX/],
+        ['the wave manifest name gone from execute-phase', 'gsd-core/workflows/execute-phase.md', eraseAll('mktemp "${TMPDIR:-/tmp}/gsd-checkout-wave-XXXXXX"'), 'executor-isolation-prompt-contract', /the manifest must be named gsd-checkout-wave-XXXXXX/],
         ['the orchestrator-worktree bullet gone from the quick-batch step', 'gsd-core/workflows/quick-batch/steps/worktree-dispatch.md', eraseAll('**`isolation == "orchestrator-worktree"`:**'), 'executor-isolation-prompt-contract', /marker .*orchestrator-worktree.* not found/],
         ['a placeholder gone from the quick-batch bullet', 'gsd-core/workflows/quick-batch/steps/worktree-dispatch.md', within('**`isolation == "orchestrator-worktree"`:**', '**`isolation == "none"`:**', eraseAll('{phase_dir}')), 'executor-isolation-prompt-contract', /the quick-batch step must name every placeholder the reused fragment substitutes/],
         ['a placeholder with neither a value nor a not-applicable in the quick-batch bullet', 'gsd-core/workflows/quick-batch/steps/worktree-dispatch.md', within('**`isolation == "orchestrator-worktree"`:**', '**`isolation == "none"`:**', (bullet) => bullet.replace(/`\{plan_file\}`\s{0,20}=\s{0,20}`[^`\n]{1,80}`/, '{plan_file}').replace(/`\{plan_file\}`[^\n]{0,500}\b(?:is|are) not applicable\b/, '{plan_file}')), 'executor-isolation-prompt-contract', /has neither a mapped value nor a stated "not applicable"/],
@@ -1040,7 +1039,7 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
         ['a section that is not a mapping', 'gsd-core/workflows/section-manifest.json', (text) => { const manifest = JSON.parse(text); manifest.workflows[Object.keys(manifest.workflows)[0]].push(5); return JSON.stringify(manifest, null, 2); }, 'resolver-hoist-guard', /a section of [^ ]+ is not a mapping/],
         ['a manifest whose sections gate on no atom of the map', 'gsd-core/workflows/section-manifest.json', (text) => text.replace(/"when": "state:(fallow-enabled|git-create-tag|chunked-mode|worktrees-enabled|reviewer-instances-configured|phase-mvp-mode|ui-phase-active)"/g, '"when": "state:other"'), 'resolver-hoist-guard', /the forbidden-substring map must exercise at least one atom the shipped manifest actually gates a section on/],
         ['a fenced resolver call in the fallow-gated step', 'gsd-core/workflows/code-review/steps/structural-pre-pass.md', append('```bash\ngsd-sdk query config-get code_quality.fallow.enabled\n```'), 'resolver-hoist-guard', /must not itself call the resolver for that fact: a circular, self-disabling section/],
-        ['a fenced resolver call in the git-tag-gated step', 'gsd-core/workflows/complete-milestone/steps/git-tag.md', append('```bash\ngsd-sdk query config-get git.create_tag\n```'), 'resolver-hoist-guard', /must not itself call the resolver for that fact: a circular, self-disabling section/],
+        ['a fenced resolver call in the git-tag-gated step', 'gsd-core/workflows/complete-milestone/steps/vcs-tag.md', append('```bash\ngsd-sdk query config-get vcs.create_tag\n```'), 'resolver-hoist-guard', /must not itself call the resolver for that fact: a circular, self-disabling section/],
         ['a fenced resolver call in the chunked-mode-gated step', 'gsd-core/workflows/plan-phase/steps/chunked-planning-mode.md', append('```bash\ngsd-sdk query config-get workflow.plan_chunked\n```'), 'resolver-hoist-guard', /must not itself call the resolver for that fact: a circular, self-disabling section/],
         ['a fenced resolver call in the worktrees-gated step', 'gsd-core/workflows/quick/steps/worktree-pre-dispatch-commit.md', append('```bash\ngsd-sdk query config-get workflow.use_worktrees\n```'), 'resolver-hoist-guard', /must not itself call the resolver for that fact: a circular, self-disabling section/],
         ['a fenced resolver call in the reviewer-instances-gated step', 'gsd-core/workflows/review/steps/reviewer-instances-note-1.md', append('```bash\ngsd-sdk query config-get review.reviewer_instances\n```'), 'resolver-hoist-guard', /must not itself call the resolver for that fact: a circular, self-disabling section/],
@@ -1229,12 +1228,12 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
           (text) => text.replace(/\btimeout\b/gi, 'x_timeout'), 'debugger-fix-acceptance', /the reference must mention a timeout/],
         ['GSD_TIMEOUT is not a standalone timeout (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
           (text) => text.replace(/\btimeout\b/gi, 'GSD_TIMEOUT'), 'debugger-fix-acceptance', /the reference must mention a timeout/],
-        ['my_git is not a standalone git (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
-          (text) => text.replace(/\bgit\b/gi, 'my_git'), 'debugger-fix-acceptance', /must bound the git subprocess/],
+        ['my_fossil is not a standalone fossil (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
+          (text) => text.replace(/\bfossil\b/gi, 'my_fossil'), 'debugger-fix-acceptance', /must bound the fossil subprocess/],
         ['_60s is not a standalone 60s bound (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
           swap('60s', '_60s'), 'debugger-fix-acceptance', /the 60s npm\/Stryker bound/],
-        ['the standalone word git gone from the reference, only digit remains (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
-          erase(/\bgit\b/gi), 'debugger-fix-acceptance', /must bound the git subprocess/],
+        ['the standalone word fossil gone from the reference (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
+          erase(/\bfossil\b/gi), 'debugger-fix-acceptance', /must bound the fossil subprocess/],
         ['the standalone word timeout gone, only timeouts remains (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
           (text) => text.replace(/\btimeout\b/gi, 'timeouts'), 'debugger-fix-acceptance', /the reference must mention a timeout/],
         ['60s only inside 160s (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
@@ -1251,8 +1250,8 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
           erase(/timeout/gi), 'debugger-fix-acceptance', /the reference must mention a timeout/],
         ['the 60s bound gone from the reference (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
           erase(/60s|60.?second/gi), 'debugger-fix-acceptance', /the 60s npm\/Stryker bound/],
-        ['the git bound gone from the reference (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
-          erase(/git/gi), 'debugger-fix-acceptance', /must bound the git subprocess/],
+        ['the fossil bound gone from the reference (#1958)', 'gsd-core/references/debugger-fix-acceptance.md',
+          erase(/fossil/gi), 'debugger-fix-acceptance', /must bound the fossil subprocess/],
         // methodology-artifact
         ['the methodology artifact type gone from artifact-types.md (#1488)', 'gsd-core/references/artifact-types.md',
           erase(/[Mm]ethodology/g), 'methodology-artifact', /artifact-types\.md must document the methodology artifact type/],
@@ -1674,16 +1673,16 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
       return overwriteAt(out, at + gap - 'commit_claim_mismatch'.length, 'commit_claim_mismatch');
     }, 2400, /no commit_claim_mismatch within 2400 characters of #4670/);
     gapCases('a WARNING the given number of characters before plan_head_after', VERIFY_WORK, SCV, (text, gap) => `${text.split('WARNING').join('WARNINX')}\nWARNING${'x'.repeat(gap)}plan_head_after\n`, 400, /SUMMARYs without plan_head_after must fall back to the WARNING path/);
-    gapCases('a porcelain mention ending the given distance after uncommitted_files', PAUSE_WORK, SCV, (text, gap) => {
+    gapCases('a vcs status mention ending the given distance after uncommitted_files', PAUSE_WORK, SCV, (text, gap) => {
       const at = text.indexOf('uncommitted_files');
-      const dead = text.split('porcelain').join('porcelaix');
-      return `${overwriteAt(dead, at + gap - 'porcelain'.length, 'porcelain')}\ngit status --porcelain\n`;
-    }, 3000, /the uncommitted_files field is defined by the porcelain command/);
-    gapCases('a porcelain mention starting the given distance before uncommitted_files', PAUSE_WORK, SCV, (text, gap) => {
+      const dead = text.split('vcs status').join('vcs statux');
+      return `${overwriteAt(dead, at + gap - 'vcs status'.length, 'vcs status')}\ngsd_run vcs status --raw\n`;
+    }, 3000, /the uncommitted_files field is defined by the vcs status command/);
+    gapCases('a vcs status mention starting the given distance before uncommitted_files', PAUSE_WORK, SCV, (text, gap) => {
       const at = text.indexOf('uncommitted_files');
-      const dead = text.split('porcelain').join('porcelaix');
-      return `${overwriteAt(dead, at - gap, 'porcelain')}\ngit status --porcelain\n`;
-    }, 3000, /the uncommitted_files field is defined by the porcelain command/);
+      const dead = text.split('vcs status').join('vcs statux');
+      return `${overwriteAt(dead, at - gap, 'vcs status')}\ngsd_run vcs status --raw\n`;
+    }, 3000, /the uncommitted_files field is defined by the vcs status command/);
     gapCases('a MEASURED marker the given number of characters after the commits: 7 actuals line', EXECUTOR, SCV, (text, gap) => text.replace(/commits: 7 .{0,500}MEASURED/, `commits: 7 ${'x'.repeat(gap)}MEASURED`), 500, /the actuals block sources its count from the measurement/);
     gapCases('whitespace of the given width inside the SUMMARY halt', EXECUTOR, SCV, (text, gap) => text.replace(/HALT — do not write the\s{1,20}SUMMARY/i, `HALT — do not write the${' '.repeat(gap)}SUMMARY`), 20, /a measured zero with uncommitted code changes must halt the SUMMARY write/);
     passes('a single tab inside the SUMMARY halt', EXECUTOR, (text) => text.replace(/HALT — do not write the\s{1,20}SUMMARY/i, 'HALT — do not write the\tSUMMARY'), SCV);
@@ -2328,11 +2327,11 @@ describe('the batch 9 contracts hold on the real files, and fail when a contract
     editFiles('an unclosed allowed-tools flow list reads no items', [['commands/gsd/extract-learnings.md', unclosedFlow]], 'extract-learnings', /allowed-tools must include Read \(the allowed-tools list is \[\]\)/);
     editFiles('a ] in the prose after the frontmatter does not close an unclosed allowed-tools flow list', [['commands/gsd/extract-learnings.md', (text) => `${unclosedFlow(text)}\nsee [the docs] for more\n`]], 'extract-learnings', /allowed-tools must include Read \(the allowed-tools list is \[\]\)/);
 
-    // debugger-fix-acceptance: an underscore does not join a word to its neighbours (timeout_ms, GSD_TIMEOUT, git_dir, 60s_).
+    // debugger-fix-acceptance: an underscore does not join a word to its neighbours (timeout_ms, GSD_TIMEOUT, fossil_dir, 60s_).
     passes('timeout_ms stands alone as a timeout mention', DEBUGGER_REF,
       (text) => text.replace(/timeout/gi, 'timeout_ms'), 'debugger-fix-acceptance');
-    passes('git_dir stands alone as a git mention', DEBUGGER_REF,
-      (text) => text.replace(/\bgit\b/gi, 'git_dir'), 'debugger-fix-acceptance');
+    passes('fossil_dir stands alone as a fossil mention', DEBUGGER_REF,
+      (text) => text.replace(/\bfossil\b/gi, 'fossil_dir'), 'debugger-fix-acceptance');
     passes('60s_ stands alone as the 60s bound', DEBUGGER_REF, swap('60s', '60s_'), 'debugger-fix-acceptance');
     passes('60 seconds stands alone as the bound', DEBUGGER_REF, swap('60s', '60 seconds'), 'debugger-fix-acceptance');
     passes('a column-0 comment line inside a multi-line allowed-tools flow list does not end it', 'commands/gsd/extract-learnings.md',

@@ -1,6 +1,6 @@
 ---
 name: gsd:stats
-description: Display project statistics — phases, plans, requirements, git metrics, and timeline
+description: Display project statistics — phases, plans, requirements, Fossil metrics, and timeline
 effort: low
 allowed-tools:
   - Read
@@ -9,7 +9,7 @@ allowed-tools:
 requires: [phase, progress]
 ---
 <objective>
-Display comprehensive project statistics including phase progress, plan execution metrics, requirements completion, git history stats, and project timeline.
+Display comprehensive project statistics including phase progress, plan execution metrics, requirements completion, Fossil history stats, and project timeline.
 </objective>
 
 <execution_context>

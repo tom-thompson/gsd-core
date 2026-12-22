@@ -1,18 +1,18 @@
 # 如何使用工作区隔离工作
 
-**目标：** 创建一个完全隔离的 GSD 环境——独立的 git worktree、独立的 `.planning/` 根目录，以及可选的多仓库支持——适用于功能分支或多仓库工作场景。
+**目标：** 创建一个完全隔离的 GSD 环境——独立的 Fossil checkout、独立的 `.planning/` 根目录，以及可选的多仓库支持——适用于功能分支或多仓库工作场景。
 
-**前提条件：** 已安装 `git` 且仓库支持 worktree。对于多仓库工作区，目标仓库需存在于本地或可通过路径访问。
+**前提条件：** `PATH` 上有 `fossil`（2.29 或更高版本），且源仓库是 Fossil checkout。对于多仓库工作区，目标仓库需存在于本地或可通过路径访问。
 
 ---
 
 ## 什么是工作区
 
-工作区是一个自包含的环境，将一个或多个 git worktree（或克隆）与独立的 `.planning/` 根目录配对。每个工作区包含：
+工作区是一个自包含的环境，将一个或多个 Fossil checkout（或克隆）与独立的 `.planning/` 根目录配对。每个工作区包含：
 
 - 独立的 `.planning/` 目录，**完全独立**于源仓库的 `.planning/`——并非其子目录
 - 独立的 `WORKSPACE.md` 清单文件，用于跟踪成员仓库
-- git worktree（默认）或指定仓库的完整克隆，在专用分支上检出（默认：`workspace/<name>`）
+- 指定仓库的额外 checkout（默认策略 `worktree`：对同一仓库文件再执行一次 `fossil open`）或独立克隆（`clone` 策略：`fossil clone`），在专用分支上检出（默认：`workspace/<name>`）
 
 工作区默认存放在 `~/gsd-workspaces/<name>/` 下。
 
@@ -24,8 +24,8 @@
     │   ├── PROJECT.md
     │   ├── ROADMAP.md
     │   └── ...
-    ├── hr-ui/              ← hr-ui 仓库的 worktree 或克隆
-    └── ZeymoAPI/           ← ZeymoAPI 仓库的 worktree 或克隆
+    ├── hr-ui/              ← hr-ui 仓库的 checkout 或克隆
+    └── ZeymoAPI/           ← ZeymoAPI 仓库的 checkout 或克隆
 ```
 
 由于工作区的 `.planning/` 与源仓库相互独立，不会与源仓库中已有的规划状态发生重叠或冲突。
@@ -38,7 +38,7 @@
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
 ```
 
-GSD 会在 `~/gsd-workspaces/feature-b/` 中创建 `hr-ui` 和 `ZeymoAPI` 的 worktree，在每个仓库中检出 `workspace/feature-b` 分支，写入 `WORKSPACE.md`，并创建一个空的 `.planning/` 目录，准备好供 `/gsd-new-project` 使用。
+GSD 会在 `~/gsd-workspaces/feature-b/` 中创建 `hr-ui` 和 `ZeymoAPI` 的 Fossil checkout，在每个仓库中检出 `workspace/feature-b` 分支，写入 `WORKSPACE.md`，并创建一个空的 `.planning/` 目录，准备好供 `/gsd-new-project` 使用。
 
 自定义位置：
 
@@ -56,9 +56,9 @@ GSD 会在 `~/gsd-workspaces/feature-b/` 中创建 `hr-ui` 和 `ZeymoAPI` 的 wo
 /gsd-workspace --new --name payments-rework --repos .
 ```
 
-`.` 表示为当前仓库创建 worktree，该 worktree 会在 `workspace/payments-rework` 分支上检出。
+`.` 表示为当前仓库创建一个额外的 Fossil checkout，该 checkout 会在 `workspace/payments-rework` 分支上打开。它与源 checkout 共享同一个仓库文件，因此在工作区中的每次签入都会立即在源 checkout 中可见，无需同步。
 
-若要强制使用完整克隆而非 worktree：
+若要改用独立克隆（单独的仓库文件，只有显式执行 `fossil sync` 时才与源仓库同步）：
 
 ```bash
 /gsd-workspace --new --name payments-rework --repos . --strategy clone
@@ -115,7 +115,7 @@ cd ~/gsd-workspaces/feature-b
 /gsd-workspace --remove feature-b
 ```
 
-GSD 会移除 git worktree 并清理工作区目录。此操作不会从远程仓库删除分支——仅删除本地 worktree 和工作区目录。
+GSD 会对每个仓库执行 `fossil close`，然后清理工作区目录。`fossil close` 会拒绝关闭有未提交更改的 checkout，因此不会丢弃未保存的内容。在 `worktree` 策略的 checkout 中创建的分支和签入会保留在源仓库中——只删除本地 checkout 和工作区目录。
 
 ---
 
@@ -124,15 +124,15 @@ GSD 会移除 git worktree 并清理工作区目录。此操作不会从远程�
 选择工作区的场景：
 
 - 你需要跨**多个仓库**协同工作，且这些仓库需要在同一个 GSD 项目下进行协调（例如，一个 API 仓库和一个 UI 仓库需要一起发布）
-- 你需要每个功能拥有**独立的 git worktree**，带有各自的分支、锁文件和构建产物——以确保一个环境中的构建和依赖安装不会影响另一个环境
+- 你需要每个功能拥有**独立的 Fossil checkout**，带有各自的分支、锁文件和构建产物——以确保一个环境中的构建和依赖安装不会影响另一个环境
 - 你希望拥有**完全独立的 `.planning/` 根目录**，而非主仓库 `.planning/` 的子目录
 - 你正在采用 Issue 驱动的工作流，将每个跟踪器 Issue 映射到一个工作区（参见[从跟踪器 Issue 驱动 GSD](drive-gsd-from-a-tracker-issue.md)）
 
 选择[工作流](work-in-parallel-with-workstreams.md)的场景：
 
-- 所有工作都在**单一仓库**中进行，共享相同的 git 历史
+- 所有工作都在**单一仓库**中进行，共享相同的 Fossil 历史
 - 你希望在不同关注领域（API、UI、基础设施）上并发运行 `/gsd-plan-phase` 或 `/gsd-discuss-phase`，且各自的 `STATE.md` 文件之间互不干扰
-- 你不需要每个关注领域拥有独立的 worktree；切换规划上下文即可满足需求
+- 你不需要每个关注领域拥有独立的 checkout；切换规划上下文即可满足需求
 
 ---
 

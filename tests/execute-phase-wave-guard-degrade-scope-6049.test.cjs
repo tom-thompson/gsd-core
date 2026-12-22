@@ -92,6 +92,7 @@ function runWaves({ fence, shouldDegrade, waves, name }) {
     '  esac',
     '}',
     'ISOLATION=harness-worktree',
+    'PHASE_NUMBER=7',
     'USE_WORKTREES=true',
     ...Array.from({ length: waves }, (_, w) => [
       `N=${w + 1}`,
@@ -109,7 +110,7 @@ function runWaves({ fence, shouldDegrade, waves, name }) {
   const states = splitLines(res.stdout)
     .filter((l) => l.startsWith('STATE '))
     .map((l) => Object.fromEntries(l.slice(6).split(' ').map((kv) => kv.split('='))));
-  return { states, stderr: res.stderr };
+  return { states, stderr: res.stderr, log: fs.readFileSync(logPath, 'utf-8') };
 }
 
 describe('#6049: wave-guard degrade is scoped to the remaining waves', () => {
@@ -138,6 +139,17 @@ describe('#6049: wave-guard degrade is scoped to the remaining waves', () => {
     assert.equal(scope[1], REMAINING_WAVES_SCOPE);
     // allow-test-rule: source-text-is-the-product (#6049)
     assert.ok(!/this wave/i.test(stderr), 'degrade message does not scope itself to this wave');
+  });
+});
+
+describe('wave-guard and step 7c ask base-check about the resolved mode and the phase', () => {
+  test('both blocks pass --mode "$ISOLATION" and --phase "$PHASE_NUMBER"', () => {
+    for (const [fence, name] of [[waveGuardFence, 'args-guard'], [betweenWaveFence, 'args-7c']]) {
+      const { log } = runWaves({ fence, shouldDegrade: false, waves: 1, name });
+      const call = splitLines(log).find((l) => l.includes('--pick shouldDegrade'));
+      assert.ok(call, `${name}: base-check was called (log: ${log})`);
+      assert.ok(call.startsWith('checkout base-check --mode harness-worktree --phase 7 '), `${name}: ${call}`);
+    }
   });
 });
 

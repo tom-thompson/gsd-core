@@ -6,7 +6,7 @@
 
 ## 概述
 
-`gsd-tools.cjs` 集中处理配置解析、模型解析、阶段查找、Git 提交、摘要验证、状态管理以及模板操作，供 GSD 命令、工作流和代理使用。
+`gsd-tools.cjs` 集中处理配置解析、模型解析、阶段查找、Fossil 签入、摘要验证、状态管理以及模板操作，供 GSD 命令、工作流和代理使用。
 
 
 |                    |                                                                                                                                                                                                        |
@@ -412,12 +412,13 @@ node gsd-tools.cjs audit-open [--json]
 # 将 GSD-2 项目反向迁移到当前结构（支撑 `/gsd-import --from-gsd2`）
 node gsd-tools.cjs from-gsd2 [--path <dir>] [--force] [--dry-run]
 
-# 带配置检查的 Git 提交
-node gsd-tools.cjs commit <message> [--files f1 f2] [--amend] [--no-verify] [--respect-staged]
+# 带配置检查的 Fossil 签入（显式文件列表；没有暂存区）
+node gsd-tools.cjs commit <message> [--files f1 f2] [--files-removed f3 dir/] [--amend] [--no-verify]
 ```
 
-> `--no-verify`：跳过预提交钩子。由并行执行器代理在基于波次的执行过程中使用，以避免构建锁争用（例如 Rust 项目中的 cargo lock 冲突）。编排器在每个波次完成后运行一次钩子。顺序执行时不要使用 `--no-verify`——让钩子正常运行。
-> `--files <paths>` **暂存行为**：默认情况下，`--files` 在提交前对每个命名文件运行 `git add -- <path>`。这会覆盖通过 `git add -p` 设置的任何按块暂存。传入 `--respect-staged` 可跳过 `git add` 步骤，仅提交已在索引中且在请求路径规格内的内容。如果该范围内没有已暂存的内容，命令将返回 `{ committed: false, reason: 'nothing staged' }` 而不报错。两种模式下提交都会附加 `-- <paths>` 路径规格，因此 `--files` 范围之外已暂存的文件永远不会被包含（#3061 不变量）。
+> `--no-verify`：跳过本次签入的 Fossil `before-commit` 钩子。由并行执行器代理在基于波次的执行过程中使用，以避免构建锁争用（例如 Rust 项目中的 cargo lock 冲突）。编排器在每个波次完成后运行一次钩子。顺序执行时不要使用 `--no-verify`——让钩子正常运行。
+> `--files <paths>` **文件列表行为**：Fossil 没有暂存区，因此不存在需要保留的按块暂存：`--files` 中列出的新文件会先纳入管理（`fossil add`），签入只包含 `--files` / `--files-removed` 列出的路径，因此范围之外的变更永远不会被包含（#3061 不变量）。两个标志都未给出时，范围为 `.planning/`（其下被删除的文件记录为删除）。声明范围内没有变更时，命令返回 `{ committed: false, reason: 'nothing_to_commit' }` 而不报错，也不会调用 Fossil。
+> `--files-removed <paths>`（#4208）：调用方声明的删除。每一项是一个文件，或一个目录（其中受管理但已不在磁盘上的文件即为删除项）；这些路径会被 `fossil forget`（磁盘不受影响）并加入签入的文件列表。
 
 # 网页搜索（需要 Brave API 密钥）
 node gsd-tools.cjs websearch <query> [--limit N] [--freshness day|week|month]
@@ -475,6 +476,11 @@ node gsd-tools.cjs graphify snapshot [name]
 | 审计 | `lib/audit.cjs` | 阶段/里程碑审计队列处理器；`audit-open` 助手 |
 | GSD2 导入 | `lib/gsd2-import.cjs` | 从 GSD-2 项目反向迁移导入（支撑 `/gsd-import --from-gsd2`） |
 | Intel | `lib/intel.cjs` | 可查询的代码库智能索引（支撑 `/gsd-map-codebase --query`） |
+| Checkout 安全 | `lib/checkout-safety.cjs` | 执行器 checkout 生命周期——`checkout create` / `merge` / `remove` / `list` / `cleanup-wave` / `record-agent` / `reap-orphans` / `worker-*` |
+| Checkout 基准 | `lib/checkout-base-ref.cjs` | 执行器 checkout 基准漂移检测与 `checkout base-check`（#683） |
+| VCS | `lib/vcs.cjs`、`lib/vcs-cli.cjs` | 所有 Fossil 调用（单一模块）；`vcs <op>` 把这些操作暴露给提示词 |
+| 规划 wiki 存储 | `lib/planning-store-wiki.cjs` | Fossil wiki 中的规划文档——`planning pull` / `push` / `import` / `status` / `attach` |
+| Fossil 工单 | `lib/fossil-tickets.cjs` | 版本化的 GSD 工单模式——`tickets check` / `apply` / `migrate` / `new` / `set` / `list` / `queue` |
 
 ---
 
@@ -493,7 +499,7 @@ Slug 将针对 `[a-zA-Z0-9_-]+` 进行验证；空或包含路径的 slug 将被
 
 ## 密钥处理
 
-通过 `/gsd-settings` 配置的 API 密钥（`brave_search`、`firecrawl`、`exa_search`）以明文形式写入 `.planning/config.json`，但在所有 `config-set` / `config-get` 输出、确认表格和交互式提示中均会被遮蔽（`****<last-4>`）。遮蔽实现请参见 `gsd-core/bin/lib/secrets.cjs`。`config.json` 文件本身是安全边界——请通过文件系统权限保护它，并将其排除在 git 之外（`.planning/` 默认已被 gitignore）。
+通过 `/gsd-settings` 配置的 API 密钥（`brave_search`、`firecrawl`、`exa_search`）以明文形式写入 `.planning/config.json`，但在所有 `config-set` / `config-get` 输出、确认表格和交互式提示中均会被遮蔽（`****<last-4>`）。遮蔽实现请参见 `gsd-core/bin/lib/secrets.cjs`。`config.json` 文件本身是安全边界——请通过文件系统权限保护它，并将其排除在仓库之外（`config.json` 始终是本地文件：wiki 规划存储从不上传它；使用 `planning.store: "wiki"` 时，整个 `.planning/` 镜像都通过 `ignore-glob` 排除）。
 
 ---
 

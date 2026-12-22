@@ -133,10 +133,10 @@ rm -rf .planning/
 GSD の `gsd-executor` サブエージェントには書き込み可能な Bash アクセスが必要です。`~/.claude/settings.json` の `permissions.allow` に必要なパターンを追加します。最低限：
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git checkout:*)"
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)"
 ```
 
 スタック固有のパターン（Rails、Python、Node、Rust）については、`docs/USER-GUIDE.md` の「Executor Subagent Gets Permission denied」の下にある完全な表を参照してください。
@@ -165,10 +165,10 @@ GSD の `gsd-executor` サブエージェントには書き込み可能な Bash 
 
 ### サブエージェントが失敗しているように見えるがコミットが行われている場合
 
-何かが壊れていると判断する前に git ログを確認します。
+何かが壊れていると判断する前に Fossil の履歴を確認します。
 
 ```bash
-git log --oneline -10
+fossil timeline -n 10 -t ci
 ```
 
 Claude Code の既知の分類バグで、作業が成功したのに失敗と報告される場合があります。GSD のオーケストレーターは実際の出力をスポットチェックしますが、不一致が見られる場合はコミットが真実です。
@@ -225,7 +225,7 @@ Claude Code の既知の分類バグで、作業が成功したのに失敗と�
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-`/gsd-forensics` はポストモーテム調査を実行します：git 履歴の異常、成果物の整合性、STATE.md の一貫性、未コミットの作業、孤立したワークツリー。レポートを `.planning/forensics/` に書き込み、推奨される修復手順を提示します。読み取り専用であり、プロジェクトファイルを変更することはありません。
+`/gsd-forensics` はポストモーテム調査を実行します：Fossil 履歴の異常、成果物の整合性、STATE.md の一貫性、未コミットの作業、孤立したワークツリー。レポートを `.planning/forensics/` に書き込み、推奨される修復手順を提示します。読み取り専用であり、プロジェクトファイルを変更することはありません。
 
 ### フェーズまたはプランをロールバックする必要がある場合
 

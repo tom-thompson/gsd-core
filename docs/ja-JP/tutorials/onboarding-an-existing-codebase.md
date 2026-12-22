@@ -234,6 +234,6 @@ GSD Core があなたの `CONVENTIONS.md` と `ARCHITECTURE.md` を読み込ん�
 
 ## Related
 
-- [はじめてのプロジェクト](your-first-project.md) — インストールから PR まで完全なグリーンフィールドループ
+- [はじめてのプロジェクト](your-first-project.md) — インストールから出荷まで完全なグリーンフィールドループ
 - [コマンドによるコードベースマッピング](../COMMANDS.md) — `/gsd-map-codebase` のすべてのフラグとサブコマンド
 - [ドキュメントインデックス](../README.md)

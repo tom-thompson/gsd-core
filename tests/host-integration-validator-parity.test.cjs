@@ -520,7 +520,7 @@ describe('#4561: dispatch-isolation vocabulary — single owner, every site cons
     parseRenewHeldMs,
   } = owner;
   const { VALID_ISOLATION: hookMirror } = require(path.join(__dirname, '../hooks/lib/isolation-sentinel.js'));
-  const { cmdWorktreeBaseCheck } = require(path.join(__dirname, '../gsd-core/bin/lib/worktree-base-ref.cjs'));
+  const { cmdCheckoutBaseCheck } = require(path.join(__dirname, '../gsd-core/bin/lib/checkout-base-ref.cjs'));
 
   test('the owner tuple is frozen, non-empty, duplicate-free, and contains `none` (the fail-closed member every degrade lands on)', () => {
     assert.ok(Object.isFrozen(DISPATCH_ISOLATION_MODES));
@@ -697,11 +697,11 @@ describe('#4561: dispatch-isolation vocabulary — single owner, every site cons
     }));
   });
 
-  test('worktree base-check --mode consumes the subset: `none` and a bogus value are rejected with a message derived from the owner', () => {
+  test('checkout base-check --mode consumes the subset: `none` and a bogus value are rejected with a message derived from the owner', () => {
     const expectedList = BASE_CHECK_ISOLATION_MODES.join(' or ');
     for (const rejected of ['none', 'bogus-mode']) {
       assert.throws(
-        () => cmdWorktreeBaseCheck(stubProjectContext('/repo'), ['--mode', rejected], { readFile: () => null, execGit: () => { throw new Error('unreachable'); }, write: () => {}, userClaudeDir: '/nonexistent-hermetic-user-dir' }),
+        () => cmdCheckoutBaseCheck(stubProjectContext('/repo'), ['--mode', rejected], { exec: () => { throw new Error('unreachable'); }, write: () => {} }),
         (err) => err instanceof Error && err.message.includes(`--mode must be ${expectedList}`),
         `--mode ${rejected} must be refused with the owner-derived list`,
       );

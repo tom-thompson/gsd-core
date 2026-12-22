@@ -18,9 +18,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const fc = require('fast-check');
-const { execFileSync } = require('node:child_process');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
 const { evaluateTddReviewCheckpoint } = require('../gsd-core/bin/lib/gate-tdd-review-checkpoint.cjs');
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
@@ -30,31 +29,24 @@ const WORKFLOW_STEP = path.join(__dirname, '..', 'gsd-core', 'workflows', 'execu
 const WORKFLOW = path.join(__dirname, '..', 'gsd-core', 'workflows', 'execute-phase.md');
 const COMMAND_DOC = path.join(__dirname, '..', 'commands', 'gsd', 'execute-phase.md');
 
-function git(dir, ...args) {
-  return execFileSync(
-    'git',
-    ['-c', 'user.name=gate-test', '-c', 'user.email=gate-test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-    { cwd: dir, encoding: 'utf-8', stdio: 'pipe', timeout: GIT_TIMEOUT_MS, windowsHide: true },
-  );
-}
+const FOSSIL_SKIP = skipUnless('fossil');
 
 function withProject(planFiles, commits, fn) {
-  const dir = createTempGitProject('gate-tdd-dev-');
+  const fx = createFossilProject({ prefix: 'gate-tdd-dev-' });
+  const dir = fx.dir;
   try {
     for (const [name, content] of Object.entries(planFiles)) {
       const file = path.join(dir, '.planning', 'phases', '01-x', name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
     }
-    // The gate scopes `git log` to `-- .`, so each commit must touch a file.
+    // The gate scopes the history to the project, so each commit must touch a file.
     commits.forEach((message, index) => {
-      fs.writeFileSync(path.join(dir, `commit-${index}.txt`), `${message}\n`);
-      git(dir, 'add', '-A');
-      git(dir, 'commit', '-m', message);
+      commitFiles(fx, message, { [`commit-${index}.txt`]: `${message}\n` });
     });
-    return fn(dir);
+    return withFossilEnv(fx, () => fn(dir));
   } finally {
-    cleanup(dir);
+    cleanupFossilProject(fx);
   }
 }
 
@@ -71,7 +63,7 @@ function writeDeviations(dir, body) {
   fs.writeFileSync(path.join(dir, '.planning', 'phases', '01-x', 'TDD-DEVIATIONS.md'), body);
 }
 
-describe('6451 recorded TDD deviations release the review', () => {
+describe('6451 recorded TDD deviations release the review', { skip: FOSSIL_SKIP }, () => {
   test('an attributed acceptance releases the violating plan', () => {
     withProject({ '01-01-PLAN.md': plan('1') }, [], (dir) => {
       writeDeviations(dir, '---\ndeviations:\n  - plan: 01-01\n    violation: missing_RED_GREEN\n    reason: "test-only plan: behavioural tests for already-shipped code"\n    accepted_by: "dave"\n    accepted_at: "2026-11-25T12:00:00Z"\n---\n');
@@ -194,7 +186,7 @@ describe('6451 recorded TDD deviations release the review', () => {
 
   test('only a fully-attributed entry releases, for any drawn entry shape', () => {
     withProject({ '01-01-PLAN.md': plan('1') }, [], (dir) => {
-      // Bounded on purpose: each iteration writes one file and re-reads one project; no git churn per draw.
+      // Bounded on purpose: each iteration writes one file and re-reads one project; no VCS churn per draw.
       fc.assert(
         fc.property(
           fc.constantFrom('', ' ', '01-01', '01-01-PLAN', '01-01-PLAN.md', '02-02'),

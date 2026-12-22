@@ -251,20 +251,20 @@ describe('CR-AGENT: code review agent frontmatter', () => {
       'gsd-code-fixer has skills: in frontmatter — breaks Gemini CLI');
   });
 
-  test('gsd-code-fixer.md rollback uses git checkout (not Write tool)', () => {
+  test('gsd-code-fixer.md rollback uses gsd_run vcs revert (not Write tool)', () => {
     const content = fs.readFileSync(path.join(AGENTS_DIR, 'gsd-code-fixer.md'), 'utf-8');
-    assert.ok(content.includes('git checkout --'),
-      'gsd-code-fixer rollback should use git checkout -- {file} for atomic rollback');
+    assert.ok(content.includes('gsd_run vcs revert --files {file}'),
+      'gsd-code-fixer rollback should use gsd_run vcs revert --files {file} for atomic rollback');
     assert.ok(!content.includes('PRE_FIX_CONTENT'),
-      'gsd-code-fixer should not use PRE_FIX_CONTENT in-memory capture (use git checkout instead)');
+      'gsd-code-fixer should not use PRE_FIX_CONTENT in-memory capture (use vcs revert instead)');
   });
 
-  test('gsd-code-fixer.md success_criteria consistent with rollback strategy (git checkout)', () => {
+  test('gsd-code-fixer.md success_criteria consistent with rollback strategy (vcs revert)', () => {
     const content = fs.readFileSync(path.join(AGENTS_DIR, 'gsd-code-fixer.md'), 'utf-8');
     // eslint-disable-next-line local/no-unbounded-quantifier -- parses this repo's own agent .md content, fixed-size author-controlled content
     const successCriteria = content.match(/<success_criteria>([\s\S]*?)<\/success_criteria>/)?.[1] || '';
-    assert.ok(successCriteria.includes('git checkout'),
-      'gsd-code-fixer success_criteria must reference git checkout rollback');
+    assert.ok(successCriteria.includes('gsd_run vcs revert'),
+      'gsd-code-fixer success_criteria must reference vcs revert rollback');
     assert.ok(!successCriteria.includes('Write tool with captured'),
       'gsd-code-fixer success_criteria must not say Write tool for rollback');
   });
@@ -281,19 +281,20 @@ describe('CR-AGENT: code review agent frontmatter', () => {
       'gsd-code-reviewer REVIEW.md frontmatter spec must include files_reviewed_list for --auto scope persistence');
   });
 
-  // #2825: gsd-code-fixer is the only writer that hand-rolls a git worktree; it
+  // #2825: gsd-code-fixer is the only writer that makes its own checkout; it
   // must honor workflow.use_worktrees (the documented opt-out) like its four
   // sibling writer workflows, and never rm -rf a possible Windows reparse point.
-  test('#2825 gsd-code-fixer.md reads workflow.use_worktrees and gates git worktree add on it', () => {
+  test('#2825 gsd-code-fixer.md reads workflow.use_worktrees and gates checkout create on it', () => {
     const content = fs.readFileSync(path.join(AGENTS_DIR, 'gsd-code-fixer.md'), 'utf-8');
     assert.ok(
       content.includes('workflow.use_worktrees'),
       'gsd-code-fixer setup_worktree must read the workflow.use_worktrees config flag (#2825)',
     );
-    // The git worktree add must be CONDITIONAL on the flag, not unconditional.
-    // Locate the worktree-add line and confirm a USE_WORKTREES gate precedes it.
+    // The checkout create must be CONDITIONAL on the flag, not unconditional:
+    // the USE_WORKTREES gate precedes it.
+    const gate = content.indexOf('if [ "$USE_WORKTREES" = "false" ]');
     assert.ok(
-      /USE_WORKTREES=.false./.test(content) || content.includes('if [ "$USE_WORKTREES" = "false" ]'),
+      gate !== -1 && gate < content.indexOf('gsd_run checkout create --plan'),
       'gsd-code-fixer must gate worktree creation on USE_WORKTREES=false (skip when opted out) (#2825)',
     );
   });
@@ -306,11 +307,11 @@ describe('CR-AGENT: code review agent frontmatter', () => {
     );
   });
 
-  test('#2825 gsd-code-fixer.md records where verification ran (main checkout vs worktree)', () => {
+  test('#2825 gsd-code-fixer.md records where verification ran (session checkout vs isolated checkout)', () => {
     const content = fs.readFileSync(path.join(AGENTS_DIR, 'gsd-code-fixer.md'), 'utf-8');
     assert.ok(
       // eslint-disable-next-line local/no-unbounded-quantifier -- parses this repo's own agent .md content, fixed-size author-controlled content
-      /verification[\s\S]*(main checkout|worktree)|(main checkout|worktree)[\s\S]*verification/i.test(content),
+      /verification[\s\S]*(session checkout|isolated checkout)|(session checkout|isolated checkout)[\s\S]*verification/i.test(content),
       'gsd-code-fixer REVIEW-FIX.md must record where verification ran (main checkout vs worktree) so a reader knows if the numbers are reproducible (#2825)',
     );
   });
@@ -446,7 +447,11 @@ describe('CR-WORKFLOW: code review workflow structure', () => {
   });
 
   test('code-review-fix.md uses portable while-read loop for array construction (not mapfile)', () => {
-    const content = fs.readFileSync(path.join(WORKFLOWS_DIR, 'code-review-fix.md'), 'utf-8');
+    // The REVIEW_FILES_ARRAY build lives in the lazily-loaded check_review_status step file.
+    const content = [
+      fs.readFileSync(path.join(WORKFLOWS_DIR, 'code-review-fix.md'), 'utf-8'),
+      fs.readFileSync(path.join(WORKFLOWS_DIR, 'code-review-fix', 'steps', 'review-scope-context.md'), 'utf-8'),
+    ].join('\n');
     const codeBlocks = extractBashBlocks(content);
     const hasMapfileInCode = codeBlocks.some(block => block.includes('mapfile -t'));
     assert.ok(!hasMapfileInCode,
@@ -516,8 +521,8 @@ describe('CR-WORKFLOW: code review workflow structure', () => {
       assert.ok(stepContent, 'code-review.md missing compute_file_scope step');
 
       assert.ok(
-        /LAST_REVIEW_COMMIT=\$\(git log --format=%H -1 -- "\$\{PHASE_DIR\}\/\$\{PADDED_PHASE\}-REVIEW\.md"/.test(stepContent),
-        'compute_file_scope must derive LAST_REVIEW_COMMIT from the phase REVIEW.md git history',
+        /LAST_REVIEW_COMMIT=\$\(fossil finfo --limit 1 -W 0 "\$\{PHASE_DIR\}\/\$\{PADDED_PHASE\}-REVIEW\.md"/.test(stepContent),
+        'compute_file_scope must derive LAST_REVIEW_COMMIT from the phase REVIEW.md history (newest check-in that touched it)',
       );
     });
 
@@ -529,8 +534,8 @@ describe('CR-WORKFLOW: code review workflow structure', () => {
       assert.ok(tier2Block, 'code-review.md Tier 2 SUMMARY loop must reference LAST_REVIEW_COMMIT');
 
       assert.ok(
-        /git diff --quiet "\$\{LAST_REVIEW_COMMIT\}" HEAD -- "\$summary"/.test(tier2Block),
-        'Tier 2 must contain a `git diff --quiet "${LAST_REVIEW_COMMIT}" HEAD -- "$summary"` skip-conditional',
+        /gsd_run vcs diff --from "\$\{LAST_REVIEW_COMMIT\}" --name-only --files "\$summary" --raw/.test(tier2Block),
+        'Tier 2 must contain a `gsd_run vcs diff --from "${LAST_REVIEW_COMMIT}" --name-only --files "$summary"` skip-conditional',
       );
       assert.ok(/\bcontinue\b/.test(tier2Block),
         'Tier 2 unchanged-since-last-review guard must `continue` (skip) the summary, not just log');
@@ -563,9 +568,9 @@ describe('CR-WORKFLOW: code review workflow structure', () => {
       // non-empty (`[ -n "$LAST_REVIEW_COMMIT" ]`) as the FIRST operand of an
       // `&&` chain, so on a phase's first review (LAST_REVIEW_COMMIT="") the
       // conditional is structurally a no-op — bash short-circuits `&&` before
-      // ever reaching `git diff --quiet`, so nothing can be skipped.
+      // ever reaching `vcs diff`, so nothing can be skipped.
       assert.ok(
-        /if \[ -n "\$LAST_REVIEW_COMMIT" \] && git diff --quiet/.test(tier2Block),
+        /if \[ -n "\$LAST_REVIEW_COMMIT" \] && _gsd_changed=\$\(gsd_run vcs diff/.test(tier2Block),
         'Tier 2 skip-conditional must guard on `[ -n "$LAST_REVIEW_COMMIT" ]` as the first `&&` operand, so it is a structural no-op when LAST_REVIEW_COMMIT is empty (first review)',
       );
     });
@@ -1343,7 +1348,7 @@ describe('bug-2839: /gsd-code-review-fix cleanup is transactional', () => {
     );
   });
 
-  test('sentinel is written inside setup_worktree, after git worktree add', () => {
+  test('sentinel is written inside setup_worktree, after checkout create', () => {
     const setupStep = extractStep(agentContent, 'setup_worktree');
     assert.ok(setupStep, 'setup_worktree step must exist');
 
@@ -1352,8 +1357,8 @@ describe('bug-2839: /gsd-code-review-fix cleanup is transactional', () => {
       `setup_worktree must reference ${SENTINEL_NAME} so the sentinel is created at the start of the run (#2839)`
     );
 
-    const addPos = setupStep.indexOf('git worktree add');
-    assert.ok(addPos !== -1, 'setup_worktree must contain `git worktree add`');
+    const addPos = setupStep.indexOf('gsd_run checkout create --plan');
+    assert.ok(addPos !== -1, 'setup_worktree must contain `gsd_run checkout create`');
 
     // The sentinel WRITE (not just a reference) must come after `git worktree add`.
     // Earlier references are allowed (e.g. recovery check for a stale sentinel
@@ -1380,7 +1385,7 @@ describe('bug-2839: /gsd-code-review-fix cleanup is transactional', () => {
     );
     assert.ok(
       addPos < writeIdx,
-      'sentinel must be written AFTER `git worktree add` succeeds (#2839)'
+      'sentinel must be written AFTER `checkout create` succeeds (#2839)'
     );
   });
 
@@ -1393,7 +1398,7 @@ describe('bug-2839: /gsd-code-review-fix cleanup is transactional', () => {
     }
   });
 
-  test('sentinel removal happens only AFTER git worktree remove succeeds', () => {
+  test('sentinel removal happens only AFTER checkout remove returns', () => {
     const setupStep = extractStep(agentContent, 'setup_worktree');
     assert.ok(setupStep, 'setup_worktree step must exist');
 
@@ -1401,8 +1406,8 @@ describe('bug-2839: /gsd-code-review-fix cleanup is transactional', () => {
     assert.ok(cleanupAnchor !== -1, 'setup_worktree must document cleanup-tail section');
     const cleanupSection = setupStep.slice(cleanupAnchor);
 
-    const removeIdx = cleanupSection.indexOf('git worktree remove "$wt" --force');
-    assert.ok(removeIdx !== -1, 'cleanup-tail must remove worktree');
+    const removeIdx = cleanupSection.indexOf('gsd_run checkout remove --path "$wt" --force');
+    assert.ok(removeIdx !== -1, 'cleanup-tail must remove the checkout');
 
     // Within the cleanup-tail section, accept either a literal-filename form
     // (`rm -f .../.review-fix-recovery-pending.json`) or a shell-variable form
@@ -1421,7 +1426,7 @@ describe('bug-2839: /gsd-code-review-fix cleanup is transactional', () => {
 
     assert.ok(
       removeIdx < sentinelRemovalIdx,
-      'cleanup ordering must be: `git worktree remove` BEFORE sentinel removal (#2839)'
+      'cleanup ordering must be: `checkout remove` BEFORE sentinel removal (#2839)'
     );
   });
 

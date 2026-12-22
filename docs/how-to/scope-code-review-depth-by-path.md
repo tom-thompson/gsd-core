@@ -53,7 +53,7 @@ Matching is by **whole path segment**, not substring:
 | `src/authfoo/x.ts` | No — `authfoo` is a different segment |
 | `docs/src/auth/x.ts` | No — prefix is anchored at the path root, not a substring search |
 
-Matching is case-sensitive, following git: a rule written `Src/Auth` will not match `src/auth/x.ts`.
+Matching is case-sensitive, following Fossil: a rule written `Src/Auth` will not match `src/auth/x.ts`.
 
 **Rules win over the global default, even when weaker.** If `workflow.code_review_depth` is `deep` but a matched rule says `quick`, the review runs at `quick` — the rule always replaces the global for files it matches. This is deliberate: if the strongest tier always won, a `quick` or `standard` rule could never actually take effect whenever the project default was `deep`, making it silently inert.
 

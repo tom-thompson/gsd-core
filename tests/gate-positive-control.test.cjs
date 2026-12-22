@@ -18,7 +18,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { cleanup } = require('./helpers.cjs');
-const { gateControl, put, git, failRead } = require('./helpers/gate-positive-control.cjs');
+const { gateControl, put, failRead, fossilCheckoutIn, commitAll } = require('./helpers/gate-positive-control.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 
 const ROADMAP_FRONTEND = ['# Roadmap', '', '### Phase 1: Dashboard frontend', '**Goal**: Build the React dashboard UI for operators', ''].join('\n');
 const DECISION_CONTEXT = ['<decisions>', '- **D-01:** Use PostgreSQL for the primary datastore layer', '</decisions>', ''].join('\n');
@@ -53,12 +54,7 @@ function planWithFailsWhen(parts) {
     .join('\n');
 }
 
-function commitAll(dir, message) {
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-m', message);
-}
-
-/** Phase 3's directory plus one commit scoped to it: the repository shape the scope resolver reads. */
+/** Phase 3's directory plus one check-in scoped to it: the repository shape the scope resolver reads. */
 function scaffoldScopedPhase(dir) {
   put(dir, '.planning/config.json', '{}');
   put(dir, '.planning/phases/03-scope/03-CONTEXT.md', 'context\n');
@@ -67,7 +63,7 @@ function scaffoldScopedPhase(dir) {
   commitAll(dir, 'feat(03-01): z');
 }
 
-/** A frontend phase whose HEAD commit touches a UI file; `withSpec` adds the UI-SPEC the gate asks for. */
+/** A frontend phase whose current check-in touches a UI file; `withSpec` adds the UI-SPEC the gate asks for. */
 function scaffoldUiChange(withSpec) {
   return (dir) => {
     put(dir, '.planning/ROADMAP.md', ROADMAP_FRONTEND);
@@ -151,13 +147,13 @@ gateControl({
   expectRed: { violations: 1 },
   // A type:tdd plan with no gate commits: violations, block true.
   redScenario: {
-    git: true,
+    checkout: true,
     setup: (dir) => put(dir, PLAN_PATH, ['---', 'phase: 1', 'plan: 1', 'type: tdd', '---', '# Plan', ''].join('\n')),
     args: ['1'],
   },
   // No type:tdd plan in the phase: the review is skipped.
   greenScenario: {
-    git: true,
+    checkout: true,
     setup: (dir) => put(dir, PLAN_PATH, ['---', 'phase: 1', 'plan: 1', 'type: execute', '---', '# Plan', ''].join('\n')),
     args: ['1'],
   },
@@ -188,10 +184,10 @@ gateControl({
   fn: 'evaluateUiSafetyGate',
   red: 'block',
   expectRed: { frontend: true, hasUiFiles: true, hasUiSpec: false },
-  // A frontend phase whose HEAD commit touches a UI file, with no UI-SPEC.
-  redScenario: { git: true, setup: scaffoldUiChange(false), args: ['1'] },
+  // A frontend phase whose current check-in touches a UI file, with no UI-SPEC.
+  redScenario: { checkout: true, setup: scaffoldUiChange(false), args: ['1'] },
   // The same change with a UI-SPEC present.
-  greenScenario: { git: true, setup: scaffoldUiChange(true), args: ['1'] },
+  greenScenario: { checkout: true, setup: scaffoldUiChange(true), args: ['1'] },
 });
 
 gateControl({
@@ -291,9 +287,9 @@ gateControl({
   red: 'unreadable',
   expectRed: { outcome: 'unreadable', status: 'unresolvable' },
   // A phase with no directory in the project: the scope cannot be resolved ("could not look").
-  redScenario: { git: true, setup: scaffoldScopedPhase, args: ['--phase', '9'] },
+  redScenario: { checkout: true, setup: scaffoldScopedPhase, args: ['--phase', '9'] },
   // A phase with a directory and a scoped commit but no SUMMARY: resolved, advisory.
-  greenScenario: { git: true, setup: scaffoldScopedPhase, args: ['--phase', '3'] },
+  greenScenario: { checkout: true, setup: scaffoldScopedPhase, args: ['--phase', '3'] },
 });
 
 // ─── #5219 (ADR-5057 §4 arm C): the drift and prohibition gates ─────────────────────────────────────
@@ -311,29 +307,35 @@ gateControl({
   expectRed: { drift_detected: true, unpushed_orms: ['prisma'] },
   // A plan that modifies a Prisma schema and no push evidenced anywhere in the phase.
   redScenario: {
-    git: true,
+    checkout: true,
     setup: (dir) => put(dir, '.planning/phases/01-schema/01-01-PLAN.md', planDeclaring(['prisma/schema.prisma'])),
     args: ['1'],
   },
   // The same phase whose plan touches no schema file.
   greenScenario: {
-    git: true,
+    checkout: true,
     setup: (dir) => put(dir, '.planning/phases/01-schema/01-01-PLAN.md', planDeclaring(['src/a.js'])),
     args: ['1'],
   },
 });
 
-/** One mapped-and-stamped repository; `extraDirs` are new top-level directories added after the stamp. */
+function fossilCommitAll(fixture, message) {
+  commitAll(fixture.main, message);
+}
+
+/** One mapped-and-stamped Fossil checkout; `extraDirs` are new top-level directories added after the stamp. */
 function scaffoldMappedCodebase(extraDirs) {
   return (dir) => {
+    const { fixture, restore } = fossilCheckoutIn(dir);
     put(dir, '.planning/codebase/STRUCTURE.md', '# Structure\n\n- `src/` application sources\n');
     put(dir, 'src/main.js', 'main\n');
-    commitAll(dir, 'feat: baseline');
-    const baseline = git(dir, 'rev-parse', 'HEAD').trim();
+    fossilCommitAll(fixture, 'feat: baseline');
+    const baseline = /artifact:\s*([0-9a-f]+)/.exec(fossilOrThrow(fixture, ['whatis', 'current']))[1];
     put(dir, '.planning/codebase/STRUCTURE.md', `---\nlast_mapped_commit: ${baseline}\n---\n# Structure\n\n- \`src/\` application sources\n`);
-    commitAll(dir, 'docs: stamp the map');
+    fossilCommitAll(fixture, 'docs: stamp the map');
     for (const extra of extraDirs) put(dir, `${extra}/index.js`, `${extra}\n`);
-    if (extraDirs.length > 0) commitAll(dir, 'feat: add directories');
+    if (extraDirs.length > 0) fossilCommitAll(fixture, 'feat: add directories');
+    return restore;
   };
 }
 
@@ -345,10 +347,10 @@ gateControl({
   input: (dir, args) => ({ ctx: require('./helpers/project-context-stub.cjs').stubProjectContext(dir), args }),
   red: 'block',
   expectRed: { action_required: true, threshold: 3 },
-  // Three directories the map does not describe appeared since its stamped commit: the default threshold.
-  redScenario: { git: true, setup: scaffoldMappedCodebase(['alpha', 'beta', 'gamma']), args: [] },
+  // Three directories the map does not describe appeared since its stamped check-in: the default threshold.
+  redScenario: { setup: scaffoldMappedCodebase(['alpha', 'beta', 'gamma']), args: [] },
   // Nothing changed since the stamp.
-  greenScenario: { git: true, setup: scaffoldMappedCodebase([]), args: [] },
+  greenScenario: { setup: scaffoldMappedCodebase([]), args: [] },
 });
 
 /** A phase whose CONTEXT.md is newer (by mtime, set explicitly) or older than its RESEARCH.md; `action` is the configured policy. */

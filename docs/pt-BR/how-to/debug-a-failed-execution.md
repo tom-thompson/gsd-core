@@ -24,10 +24,10 @@ O GSD verifica a existência de arquivos `SUMMARY.md` antes de despachar os exec
 
 ### Se a execução parou no meio de uma onda com uma mensagem de erro
 
-Verifique o histórico do git para ver quais planos foram commitados com sucesso:
+Verifique o histórico do Fossil para ver quais planos receberam check-in com sucesso:
 
 ```bash
-git log --oneline -20
+fossil timeline -n 20 -t ci
 ```
 
 Planos que commitaram seu trabalho terão uma entrada como `feat(01-02): …`. Planos sem um commit estão incompletos e serão executados novamente quando você executar o comando novamente.
@@ -84,7 +84,7 @@ Se a causa não estiver clara a partir da saída de erro — por exemplo, planos
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-O GSD analisa o histórico do git, a completude dos artefatos em `.planning/`, a consistência de STATE.md, o trabalho não commitado e as worktrees órfãs. Ele grava um relatório estruturado em `.planning/forensics/report-<timestamp>.md` e apresenta as etapas de remediação recomendadas.
+O GSD analisa o histórico do Fossil, a completude dos artefatos em `.planning/`, a consistência de STATE.md, o trabalho não commitado e os checkouts de executor órfãos. Ele grava um relatório estruturado em `.planning/forensics/report-<timestamp>.md` e apresenta as etapas de remediação recomendadas.
 
 `/gsd-forensics` é somente leitura — ele nunca modifica os arquivos do seu projeto.
 
@@ -93,7 +93,7 @@ O GSD analisa o histórico do git, a completude dos artefatos em `.planning/`, a
 - **Loop travado** — o mesmo arquivo aparece em três ou mais commits consecutivos em uma janela de tempo curta (confiança ALTA se as mensagens de commit forem semelhantes)
 - **Artefatos ausentes** — uma fase tem commits mas não tem `SUMMARY.md` ou `VERIFICATION.md`
 - **Trabalho abandonado** — alterações não commitadas com STATE.md mostrando execução em andamento e o último commit com mais de duas horas de idade
-- **Falha ou interrupção** — alterações não commitadas combinadas com um estado de execução ativo e worktrees órfãs
+- **Falha ou interrupção** — alterações não commitadas combinadas com um estado de execução ativo e checkouts de executor órfãos (remova-os com `gsd-tools checkout reap-orphans` ou `checkout remove`)
 - **Desvio de escopo** — commits recentes tocam arquivos fora do conjunto de arquivos esperado da fase atual
 
 ---
@@ -118,7 +118,7 @@ Se precisar executar novamente apenas uma onda específica:
 
 ## Reverter com `/gsd-undo`
 
-Se a execução produziu código que você deseja descartar completamente, reverta usando o manifesto do plano em vez do `git revert` manual:
+Se a execução produziu código que você deseja descartar completamente, reverta usando o manifesto do plano em vez de reverter check-ins do Fossil manualmente:
 
 ### Reverter um único plano
 

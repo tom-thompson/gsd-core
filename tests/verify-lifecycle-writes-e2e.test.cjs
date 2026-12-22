@@ -31,8 +31,43 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { runGsdTools, createTempGitProject, cleanup } = require('./helpers.cjs');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { runGsdTools, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+
+// The fixtures are real Fossil checkouts (GSD manages Fossil projects only).
+const FOSSIL_SKIP = skipUnless('fossil');
+const FIXTURES = new Map(); // project dir -> fossil fixture
+
+/**
+ * A Fossil-backed GSD project for the rest of test `t`, with the fixture's
+ * FOSSIL_HOME / FOSSIL_USER in process.env so both the in-process CLI and the
+ * spawned one (which inherits process.env) see this fixture. Returns its dir.
+ */
+function createFossilProjectFor(t) {
+  const fx = createFossilProject({ prefix: 'gsd-verify-lifecycle-' });
+  FIXTURES.set(fx.dir, fx);
+  const saved = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fx.home;
+  process.env.FOSSIL_USER = fx.user;
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    FIXTURES.delete(fx.dir);
+    cleanupFossilProject(fx);
+  });
+  return fx.dir;
+}
+
+/** `git add -A && git commit`: manage every new file, forget every missing one, commit the lot. */
+function commitEverything(dir, message) {
+  const fx = FIXTURES.get(dir);
+  fossilOrThrow(fx, ['addremove', '--dotfiles'], dir);
+  fossilOrThrow(fx, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], dir);
+}
 
 function auditBlock(heading, date, rows) {
   const lines = [`## ${heading} ${date}`, '', '| Metric | Count |', '|---|---|'];
@@ -81,8 +116,7 @@ function validationContent(rows, date = '2026-01-01') {
 // so a covered-source drift can stale the report, and `declared` is returned so
 // the stale route's regeneration re-fingerprints the same set.
 function buildFingerprintedPhase(t, { withImpl = false } = {}) {
-  const projectDir = createTempGitProject();
-  t.after(() => cleanup(projectDir));
+  const projectDir = createFossilProjectFor(t);
   const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
   fs.mkdirSync(phaseDir, { recursive: true });
   fs.writeFileSync(path.join(phaseDir, '01-01-PLAN.md'), '# Plan\n');
@@ -114,9 +148,7 @@ function buildFingerprintedPhase(t, { withImpl = false } = {}) {
     `---\nstatus: passed\ncovered_files:\n${parsed.covered_files.map((f) => `  - ${f}`).join('\n')}\ncovered_digest: "${parsed.covered_digest}"\n---\n`,
   );
 
-  const { execFileSync } = require('child_process');
-  execFileSync('git', ['add', '-A'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
-  execFileSync('git', ['commit', '-q', '-m', 'seed fingerprinted phase'], { cwd: projectDir, timeout: GIT_TIMEOUT_MS });
+  commitEverything(projectDir, 'seed fingerprinted phase');
 
   return { projectDir, phaseDir, uatPath, securityPath, validationPath, covered_digest: parsed.covered_digest, declared };
 }
@@ -127,7 +159,7 @@ function statusOf(projectDir, phaseDir) {
   return res.output;
 }
 
-describe('T15: fixed post-fingerprint verbs leave an unchanged report fresh (#4887/#4981, fail-first)', () => {
+describe('T15: fixed post-fingerprint verbs leave an unchanged report fresh (#4887/#4981, fail-first)', { skip: FOSSIL_SKIP }, () => {
   test('render-hooks --after-fingerprint (no covered step dispatched) + uat.complete-session no-op + append-audit no-op → status stays passed', (t) => {
     const { projectDir, phaseDir, covered_digest: before } = buildFingerprintedPhase(t);
     assert.strictEqual(statusOf(projectDir, phaseDir), 'passed', 'sanity: freshly fingerprinted phase is passed');
@@ -179,7 +211,7 @@ describe('T15: fixed post-fingerprint verbs leave an unchanged report fresh (#48
   });
 });
 
-describe('T15c: CONTROL — the pre-fix sequence stales the identical fixture (proves the fixture can detect the defect)', () => {
+describe('T15c: CONTROL — the pre-fix sequence stales the identical fixture (proves the fixture can detect the defect)', { skip: FOSSIL_SKIP }, () => {
   test('raw dated audit append + raw UAT `updated:` rewrite → status reads stale', (t) => {
     const { projectDir, phaseDir, uatPath, securityPath } = buildFingerprintedPhase(t);
     assert.strictEqual(statusOf(projectDir, phaseDir), 'passed', 'sanity: freshly fingerprinted phase is passed');
@@ -200,7 +232,7 @@ describe('T15c: CONTROL — the pre-fix sequence stales the identical fixture (p
   });
 });
 
-describe('T16: a genuine change still publishes and stales the report (invariant 5, digest untouched)', () => {
+describe('T16: a genuine change still publishes and stales the report (invariant 5, digest untouched)', { skip: FOSSIL_SKIP }, () => {
   test('append-audit with a changed count → status reads stale; digest bytes identical before/after', (t) => {
     const { projectDir, phaseDir, securityPath, covered_digest: before } = buildFingerprintedPhase(t);
     assert.strictEqual(statusOf(projectDir, phaseDir), 'passed');
@@ -421,7 +453,7 @@ describe('#5118 C3: one stale route — the regeneration step is ONE file includ
   });
 });
 
-describe('#5118 C1 (T15 extension): a green phase run through verify-work twice ends passed', () => {
+describe('#5118 C1 (T15 extension): a green phase run through verify-work twice ends passed', { skip: FOSSIL_SKIP }, () => {
   test('V45: two verify-work cycles on a freshly fingerprinted phase → passed after each, uat-passed true', (t) => {
     const { projectDir, phaseDir } = buildFingerprintedPhase(t);
     assert.strictEqual(statusOf(projectDir, phaseDir), 'passed', 'sanity: freshly fingerprinted phase is passed');
@@ -433,7 +465,7 @@ describe('#5118 C1 (T15 extension): a green phase run through verify-work twice 
   });
 });
 
-describe('#5118 C2 (CLI verbs + SIMULATED route-following): stale → route read from the owner → simulated follow through the shared step\'s CLI sequence → passed', () => {
+describe('#5118 C2 (CLI verbs + SIMULATED route-following): stale → route read from the owner → simulated follow through the shared step\'s CLI sequence → passed', { skip: FOSSIL_SKIP }, () => {
   test('V46 (route-following and verifier report write simulated in test JS): cycle 1 reads stale/execute-phase and follows the route; cycle 2 reads passed and does nothing; both end passed', (t) => {
     const { projectDir, phaseDir, declared } = buildFingerprintedPhase(t, { withImpl: true });
     assert.strictEqual(statusOf(projectDir, phaseDir), 'passed', 'sanity: freshly fingerprinted phase is passed');
@@ -472,7 +504,7 @@ describe('#5118 C2 (CLI verbs + SIMULATED route-following): stale → route read
   });
 });
 
-describe('#5118: the duplicate-phase-key warning prints once per command, not once per scan', () => {
+describe('#5118: the duplicate-phase-key warning prints once per command, not once per scan', { skip: FOSSIL_SKIP }, () => {
   const DUPLICATE_KEY_WARNING = /both normalize to phase key/g;
 
   // Two in-scope directories that normalize to phase key 01 (`01-alpha`,
@@ -481,8 +513,7 @@ describe('#5118: the duplicate-phase-key warning prints once per command, not on
   // and the STATE.md body carries `Total Phases` so the rewrite changes bytes
   // and the frontmatter rebuild — the second scan — actually runs.
   function buildDuplicateKeyProject(t) {
-    const projectDir = createTempGitProject();
-    t.after(() => cleanup(projectDir));
+    const projectDir = createFossilProjectFor(t);
     const planning = path.join(projectDir, '.planning');
     fs.writeFileSync(
       path.join(planning, 'ROADMAP.md'),

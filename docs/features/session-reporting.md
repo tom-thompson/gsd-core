@@ -9,7 +9,7 @@ group: Context Engineering Features
 **Purpose:** Generate a structured post-session summary document capturing work performed, outcomes achieved, and estimated resource usage.
 
 **Requirements:**
-- REQ-REPORT-01: System MUST gather data from STATE.md, git log, and plan/summary files
+- REQ-REPORT-01: System MUST gather data from STATE.md, Fossil history (check-ins and `fossil diff --numstat`), and plan/summary files
 - REQ-REPORT-02: System MUST include commits made, plans executed, and phases progressed
 - REQ-REPORT-03: System MUST estimate token usage and cost based on session activity
 - REQ-REPORT-04: System MUST include active blockers and decisions made

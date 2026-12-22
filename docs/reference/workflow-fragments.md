@@ -84,7 +84,7 @@ into the `--discuss`/`--research`/`--validate` facts before evaluation) and
 | `state:chunked-mode` | Applicable when chunked planning mode is active — see [Compound conditions are resolved in the fact, never the grammar](#compound-conditions-are-resolved-in-the-fact-never-the-grammar) below. |
 | `state:fallow-enabled` | Applicable when `.planning/config.json`'s `code_quality.fallow.enabled` is `true` (fail-closed default `false`). |
 | `state:flat-mode` | Applicable when NO workstream is active — the positively-phrased inverse of `state:workstream-active` (the grammar has no negation operator). |
-| `state:git-create-tag` | Applicable when `.planning/config.json`'s `git.create_tag` is not `false` (fail-OPEN default `true`). |
+| `state:git-create-tag` | Applicable when `.planning/config.json`'s `vcs.create_tag` is not `false` (fail-OPEN default `true`). The atom keeps its pre-Fossil name; the tag itself is written with `fossil tag add`. |
 | `state:is-monorepo` | Applicable when the project's `monorepo_workspaces` list is non-empty. |
 | `state:needs-codebase-map` | Applicable when a codebase map is needed (init-computed). |
 | `state:next-channel` | Applicable when `update.md`'s release channel is `next` — the workflow runs with `--next`, or its documented alias `--rc`. |
@@ -499,9 +499,9 @@ fix decision (`--fix` itself, or `--all`/`--auto` implying it, via
 section-manifest gate matches the flags module's own implication logic rather
 than a raw `--fix` token scan.
 
-`complete-milestone.md` marks one section: `git-tag` (`state:git-create-tag`).
+`complete-milestone.md` marks one section: `vcs-tag` (`state:git-create-tag`).
 The `git_tag` step's own `<config-check>` sub-tag used to re-resolve
-`git.create_tag` via `gsd-tools.cjs query config-get` to decide whether to
+`vcs.create_tag` via `gsd-tools.cjs query config-get` to decide whether to
 skip the step — again a section (here, a whole step) gating its own inclusion
 on a fact its own body computed. `cmdInitCompleteMilestone` now resolves it
 once (`detectGitCreateTag`, `src/init.cts`, fail-OPEN default `true` — an
@@ -625,7 +625,7 @@ body previously re-derived its own gating condition via an inline `gsd_run
 query workstream.list --raw` call wrapped in `if [ -n "$GSD_WORKSTREAM" ]`
 — the identical condition that now backs the section's own admission (the
 same resolver-in-body hazard `code-review.md`'s `structural-pre-pass` and
-`complete-milestone.md`'s `git-tag` documented). `cmdInitTransition` hoists
+`complete-milestone.md`'s `vcs-tag` documented). `cmdInitTransition` hoists
 this via `getOtherActiveWorkstreamInventories` (`src/workstream-inventory.cts`
 — the SAME primitive `workstream.list` itself calls), pre-filtered exactly
 as the step's own prose described (excludes the current workstream and any

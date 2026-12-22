@@ -33,7 +33,6 @@ import crypto from 'node:crypto';
 const { resolveGsdHome } = require('./runtime-homes.cjs') as { resolveGsdHome: () => string };
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const shellSeam = require('./shell-command-projection.cjs') as {
-  execGit: (args: string[], opts?: { cwd?: string; timeout?: number }) => SpawnResult;
   execNpm: (args: string[], opts?: { cwd?: string; timeout?: number }) => SpawnResult;
   execTool: (program: string, args: string[], opts?: { cwd?: string; timeout?: number }) => SpawnResult;
   retryRenameSync: (fromPath: string, toPath: string) => void;
@@ -76,7 +75,7 @@ interface ValidatorModule {
 }
 
 /** Parsed spec discriminant. */
-type SpecKind = 'registry' | 'git' | 'npm' | 'tarball' | 'local';
+type SpecKind = 'registry' | 'npm' | 'tarball' | 'local';
 
 interface ParsedSpec {
   kind: SpecKind;
@@ -84,8 +83,6 @@ interface ParsedSpec {
   raw: string;
   /** Resolved URL / path / package-spec, depending on kind. */
   target: string;
-  /** Optional ref (git only). */
-  ref?: string;
 }
 
 /** Tar-only exec signature (program is always 'tar', injected for testability). */
@@ -117,7 +114,6 @@ interface ResolveOptions {
   skipEnginesGate?: boolean;
   /** Injectable exec overrides for tests — keys match the shell-seam functions. */
   execOverrides?: {
-    git?: (args: string[], opts?: { cwd?: string; timeout?: number }) => SpawnResult;
     npm?: (args: string[], opts?: { cwd?: string; timeout?: number }) => SpawnResult;
     tar?: TarExecFn;
   };
@@ -128,7 +124,7 @@ interface ResolveResult {
   id: string;
   version: string;
   stagedDir: string;
-  /** sha512-<base64> digest of the staged capability.json, or null for local/git sources. */
+  /** sha512-<base64> digest of the fetched artifact, or null for local sources. */
   integrity: string | null;
   /** The original spec string. */
   source: string;
@@ -156,7 +152,7 @@ const MAX_RESPONSE_BYTES = 64 * 1024 * 1024;
 
 /**
  * #1461 finding 2 (HIGH): GENEROUS but BOUNDED cap on an UNTRUSTED `capability.json` read during
- * resolve/staging. Every untrusted manifest (tarball / npm / git / local staging) MUST be read via
+ * resolve/staging. Every untrusted manifest (tarball / npm / local staging) MUST be read via
  * the SHARED bounded reader (`readSmallRegularFile`: open → fstat → require-regular-file → size-cap →
  * read-exactly-size), NOT a raw `fs.readFileSync`. A raw read of an oversized extracted-or-local
  * `capability.json` reads unbounded into memory (OOM), and a FIFO/device/non-regular manifest BLOCKS
@@ -169,8 +165,8 @@ const MANIFEST_MAX_BYTES = 8 * 1024 * 1024;
 
 /**
  * #1461 finding 1 (HIGH): ONE uniform aggregate byte-budget over the STAGED bundle directory. The HTTP
- * fetch is capped (MAX_RESPONSE_BYTES), but `copyDirRecursive` / `fs.copyFileSync`, `git clone`,
- * `npm pack`, and `tar -x` were only TIMEOUT-bounded — so a huge local source tree, a giant git repo, a
+ * fetch is capped (MAX_RESPONSE_BYTES), but `copyDirRecursive` / `fs.copyFileSync`,
+ * `npm pack`, and `tar -x` were only TIMEOUT-bounded — so a huge local source tree, a
  * large npm package, or a gzip/tar bomb that expands far beyond the compressed download cap could fill
  * disk during staging. This single budget, enforced at the common staging chokepoint (stageValidated,
  * AFTER the source is copied into staging and BEFORE validation/promotion), uniformly bounds the RESULT
@@ -194,8 +190,6 @@ const MAX_STAGED_BUNDLE_BYTES = 128 * 1024 * 1024;
  * unbounded readdir work before the byte cap trips). 100k entries is far more than any real bundle.
  */
 const MAX_STAGED_BUNDLE_ENTRIES = 100_000;
-const GIT_METADATA_RM_MAX_RETRIES = 3;
-const GIT_METADATA_RM_RETRY_DELAY_MS = 100;
 
 /**
  * The low-level `https.get`-shaped transport. Extracted as an overridable module-level reference so
@@ -508,25 +502,17 @@ function assertSafeId(id: string): void {
 // Shell-injection metacharacters + whitespace/control. execNpm runs under a shell
 // on Windows (the npm shim), so an npm: spec must not carry any of these — they are
 // never valid in a real npm package spec (scope/name@version|tag|^range|~range).
+/** parseSpec's refusal for a git-shaped spec (git support was removed: ADR-XXXX). */
+const GIT_SOURCE_REMOVED =
+  'git capability sources are no longer supported (GSD manages Fossil projects only). ' +
+  'Publish the capability as a .tgz and install it from its https URL with --integrity sha512-<digest>, or from a local path.';
+
 const SHELL_METACHAR_RE = /[;&|$`()<>!"'\\%\s]/;
 
 /** Reject an npm package spec that could break out of the (Windows) shell. */
 function assertSafeNpmSpec(pkgSpec: string): void {
   if (SHELL_METACHAR_RE.test(pkgSpec)) {
     throw new Error(`Unsafe npm package spec (shell metacharacters not allowed): "${pkgSpec}"`);
-  }
-}
-
-/**
- * Allowlist git transports. Git's `ext::`/`fd::` remote helpers are external-command
- * bridges (arbitrary code execution if protocol.*.allow is permissive), and `file://`
- * enables local-path tricks — only network transports are permitted.
- */
-function assertSafeGitUrl(url: string): void {
-  if (!/^(https?|ssh|git):\/\//i.test(url)) {
-    throw new Error(
-      `Unsupported git transport for "${url}": only https://, ssh://, and git:// are allowed`
-    );
   }
 }
 
@@ -542,7 +528,7 @@ function assertSafeGitUrl(url: string): void {
  * #1461 finding 1 (HIGH, ROUND 2): the copy ITSELF is bounded. The former
  * `fs.readdirSync(src, { withFileTypes: true })` materialized the ENTIRE directory-entry
  * array into memory BEFORE any budget could run — and copyDirRecursive runs at staging time
- * BEFORE the post-copy assertStagedBundleWithinBudget walk. So a hostile local/git/npm/tar
+ * BEFORE the post-copy assertStagedBundleWithinBudget walk. So a hostile local/npm/tar
  * source whose tree has a directory holding millions of tiny files (fetch < 64 MiB, but a
  * colossal dirent array) OOMs the process during the COPY, before the post-copy budget can
  * fail closed. We now STREAM each directory via fs.opendirSync + dir.readSync() (one entry at
@@ -604,7 +590,7 @@ function copyDirRecursive(
         if (budget.bytes > MAX_STAGED_BUNDLE_BYTES) {
           throw new Error(
             `Refusing to stage bundle: total staged size exceeds the maximum of ` +
-            `${MAX_STAGED_BUNDLE_BYTES} bytes (possible oversized source tree, git repo, npm package, or tar bomb)`
+            `${MAX_STAGED_BUNDLE_BYTES} bytes (possible oversized source tree, npm package, or tar bomb)`
           );
         }
         fs.copyFileSync(srcPath, destPath);
@@ -619,7 +605,7 @@ function copyDirRecursive(
 /**
  * #1461 finding 1 (HIGH): sum the total regular-file bytes under `stagedDir` via a BOUNDED streaming
  * walk and fail closed if the total exceeds MAX_STAGED_BUNDLE_BYTES. This is the SINGLE uniform bound on
- * the RESULT of staging for EVERY adapter (local copy / git clone / npm pack / tar extraction) — placed
+ * the RESULT of staging for EVERY adapter (local copy / npm pack / tar extraction) — placed
  * at the common chokepoint in stageValidated AFTER copyDirRecursive and BEFORE validation/promotion.
  *
  * Bounded like capability-consent.bundleContentHash's enumeration: each level is STREAMED via
@@ -689,7 +675,7 @@ function assertStagedBundleWithinBudget(stagedDir: string): void {
       if (total.bytes > MAX_STAGED_BUNDLE_BYTES) {
         throw new Error(
           `Refusing to stage bundle: total staged size exceeds the maximum of ` +
-          `${MAX_STAGED_BUNDLE_BYTES} bytes (possible oversized source tree, git repo, npm package, or tar bomb)`
+          `${MAX_STAGED_BUNDLE_BYTES} bytes (possible oversized source tree, npm package, or tar bomb)`
         );
       }
     }
@@ -796,7 +782,7 @@ function stageValidated(opts: {
     // in-place-dir staging path — so the copy already bounds it; this is defense in depth).
     //
     // RESIDUAL (#1461 finding 4): the copy and this walk bound the staged RESULT (rejects an oversized
-    // install before promotion); a transient disk-fill DURING extraction/clone (system tar/git/npm write
+    // install before promotion); a transient disk-fill DURING extraction/clone (system tar/npm write
     // to a temp dir BEFORE copyDirRecursive streams it into staging) is a residual a fully-airtight bound
     // would need a streaming byte-quota DURING extraction/clone to close. Proportionate: this resolver
     // path is USER-INITIATED `install` only (the cloned-repo / loader overlay path does NOT invoke the
@@ -927,7 +913,7 @@ function stageValidated(opts: {
  *   local:    starts with `./ | ../ | /` (absolute path)
  *   npm:      starts with `npm:` prefix
  *   tarball:  `https://…` ending in `.tgz` or `.tar.gz`
- *   git:      `https://…git`, URL with `#<ref>`, or starts with `git+`
+ *   (git sources were removed with git support: ADR-XXXX; they are refused by name)
  *   registry: `<name>@<registry>` form (no URL scheme)
  */
 function parseSpec(spec: string): ParsedSpec {
@@ -954,25 +940,13 @@ function parseSpec(spec: string): ParsedSpec {
     return { kind: 'tarball', raw: spec, target: s };
   }
 
-  // git: git+ prefix, https URL ending in .git, or URL with #<ref>
+  // git: git+ prefix, https URL ending in .git, or URL with #<ref> — no longer supported.
   if (
     s.startsWith('git+') ||
     /^https?:\/\/.+\.git$/i.test(s) ||
     (/^https?:\/\//.test(s) && s.includes('#'))
   ) {
-    let url = s.startsWith('git+') ? s.slice('git+'.length) : s;
-    let ref: string | undefined;
-    const hashIdx = url.indexOf('#');
-    if (hashIdx !== -1) {
-      ref = url.slice(hashIdx + 1);
-      url = url.slice(0, hashIdx);
-    }
-    assertSafeGitUrl(url);
-    if (ref !== undefined && (SHELL_METACHAR_RE.test(ref) || ref.startsWith('-'))) {
-      // Leading '-' would be parsed as a git option, not a ref.
-      throw new Error(`Unsafe git ref (shell metacharacters or leading dash not allowed): "${ref}"`);
-    }
-    return { kind: 'git', raw: spec, target: url, ...(ref !== undefined ? { ref } : {}) };
+    throw new Error(GIT_SOURCE_REMOVED);
   }
 
   // registry: <name>@<version-or-registry> — no URL scheme
@@ -1016,129 +990,6 @@ function resolveLocal(
   if (!id) throw new Error('capability.json missing "id" field');
 
   return stageValidated({ sourceDir: absPath, id, gsdHome, hostVersion, source: parsed.raw, integrity: null, promote: opts.promote, skipEnginesGate: opts.skipEnginesGate });
-}
-
-function resolveGit(
-  parsed: ParsedSpec,
-  opts: ResolveOptions,
-  gsdHome: string,
-  hostVersion: string
-): ResolveResult {
-  const execGit = opts.execOverrides?.git ?? shellSeam.execGit;
-
-  // #1460 CS-1: a git working tree has no single downloadable artifact to verify a sha512 SRI pin
-  // against (a clone is a directory tree, and the digest would vary with pack/checkout details). A
-  // supplied `--integrity` is therefore REJECTED with an actionable error rather than silently
-  // dropped (the prior behaviour staged with integrity:null). Pin a git source by COMMIT instead.
-  if (opts.integrity) {
-    throw new Error('integrity pinning is not supported for git sources; pin the commit with #sha:<commit>');
-  }
-
-  const ref = classifyGitRef(parsed);
-  const refError = gitRefValidationError(parsed, ref);
-  if (refError !== null) throw new Error(refError);
-
-  const scratchDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-cap-git-'));
-  const cloneDir = path.join(scratchDir, 'repo');
-  const hooksDir = path.join(scratchDir, 'empty-hooks');
-  // The clone is thrown away: automatic maintenance (`gc --auto`, `maintenance run --auto`) would
-  // only detach a git process that keeps writing into the scratch directory after the command
-  // returns, which is what a removal races with (#6441).
-  const gitConfig = ['-c', `core.hooksPath=${hooksDir}`, '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'];
-  const treeWriteTimeoutMs = 60_000;
-  try {
-    // Keep hooks outside the cloned tree: an inherited relative core.hooksPath
-    // could otherwise execute a tracked post-checkout hook during clone/checkout.
-    fs.mkdirSync(hooksDir);
-    const cloneResult = execGit([
-      ...gitConfig, 'clone', '--origin', 'origin', '--depth', '1',
-      ...(ref.kind === 'none' ? [] : ['--no-checkout']),
-      '--', parsed.target, cloneDir,
-    ], { timeout: treeWriteTimeoutMs });
-    if (cloneResult.exitCode !== 0) {
-      throw new Error(`git clone failed (exit ${cloneResult.exitCode}): ${cloneResult.stderr}`);
-    }
-
-    if (ref.kind !== 'none') {
-      // The default shallow clone cannot resolve a non-tip pin. Fetch only the
-      // requested target, then checkout FETCH_HEAD rather than a local ref name.
-      // An explicit tag is qualified so a same-named branch cannot replace it.
-      const fetchRef = ref.kind === 'tag' ? `refs/tags/${ref.value}` : ref.value;
-      const fetchResult = execGit([
-        ...gitConfig, '-C', cloneDir, 'fetch', '--depth', '1', '--no-tags', '--', 'origin', fetchRef,
-      ], { timeout: 30_000 });
-      let checkoutTarget = 'FETCH_HEAD';
-      if (fetchResult.exitCode !== 0) {
-        if (ref.kind !== 'bare') {
-          throw new Error(`git fetch "${parsed.ref}" failed (exit ${fetchResult.exitCode}): ${fetchResult.stderr}`);
-        }
-        // Preserve commit-ish spellings the former shallow-clone checkout
-        // accepted when a BARE target is already present at the cloned tip.
-        const localResult = execGit([
-          ...gitConfig, '-C', cloneDir, 'rev-parse', '--verify', `${ref.value}^{commit}`,
-        ], { timeout: 10_000 });
-        if (localResult.exitCode !== 0) {
-          throw new Error(`git fetch "${parsed.ref}" failed (exit ${fetchResult.exitCode}): ${fetchResult.stderr}`);
-        }
-        checkoutTarget = ref.value;
-        process.emitWarning('Git fetch failed; installing the bare ref already present in the shallow clone.', {
-          code: 'GSD_GIT_REF_LOCAL_FALLBACK',
-        });
-      }
-      const checkoutResult = execGit([
-        ...gitConfig, '-C', cloneDir, 'checkout', '--detach', checkoutTarget, '--',
-      ], { timeout: treeWriteTimeoutMs });
-      if (checkoutResult.exitCode !== 0) {
-        throw new Error(
-          `git checkout "${parsed.ref}" failed (exit ${checkoutResult.exitCode}): ${checkoutResult.stderr}`
-        );
-      }
-    }
-
-    // #5298: clone metadata is not bundle content. Remove it only from this
-    // scratch clone before shared staging budgets, validation, and consent hashing.
-    // This is deliberately fail-closed: staging never continues after an
-    // unverified metadata-removal result.
-    fs.rmSync(path.join(cloneDir, '.git'), {
-      recursive: true,
-      force: true,
-      maxRetries: GIT_METADATA_RM_MAX_RETRIES,
-      retryDelay: GIT_METADATA_RM_RETRY_DELAY_MS,
-    });
-
-    // Read id from capability.json via the SHARED bounded reader (#1461 finding 2): a cloned repo's
-    // oversized/non-regular capability.json is refused, never read unbounded.
-    const manifestPath = path.join(cloneDir, 'capability.json');
-    const cap = readManifestBounded(
-      manifestPath,
-      `capability.json not found in cloned repo: ${parsed.target}`,
-    );
-    const id = typeof cap['id'] === 'string' ? cap['id'] : '';
-    if (!id) throw new Error('capability.json missing "id" field');
-
-    return stageValidated({ sourceDir: cloneDir, id, gsdHome, hostVersion, source: parsed.raw, integrity: null, promote: opts.promote, skipEnginesGate: opts.skipEnginesGate });
-  } finally {
-    // #6441: retried like the `.git` removal above (which is fail-closed; this one is best-effort,
-    // because the result was already returned or thrown). A writer under the directory makes a single
-    // attempt fail with ENOTEMPTY or EBUSY. The retries cover a short hold (about 600 ms in all); a
-    // longer one, or EACCES, still leaves the clone, and that is now reported rather than swallowed.
-    try {
-      fs.rmSync(scratchDir, {
-        recursive: true,
-        force: true,
-        maxRetries: GIT_METADATA_RM_MAX_RETRIES,
-        retryDelay: GIT_METADATA_RM_RETRY_DELAY_MS,
-      });
-    } catch (err) {
-      // The error code only, never its message: an fs error message names the entry that failed, and
-      // entry names inside the clone come from the untrusted repository.
-      const errorCode = typeof (err as NodeJS.ErrnoException)?.code === 'string' ? (err as NodeJS.ErrnoException).code : 'unknown';
-      process.emitWarning(
-        `Could not remove the scratch clone ${scratchDir} (${errorCode}).`,
-        { code: 'GSD_SCRATCH_CLONE_LEFT' },
-      );
-    }
-  }
 }
 
 function resolveNpm(
@@ -1286,8 +1137,6 @@ async function resolveCapabilitySource(spec: string, opts: ResolveOptions = {}):
   switch (parsed.kind) {
     case 'local':
       return resolveLocal(parsed, opts, gsdHome, hostVersion);
-    case 'git':
-      return resolveGit(parsed, opts, gsdHome, hostVersion);
     case 'npm':
       return resolveNpm(parsed, opts, gsdHome, hostVersion);
     case 'tarball':
@@ -1310,19 +1159,17 @@ async function resolveCapabilitySource(spec: string, opts: ResolveOptions = {}):
 
 /**
  * #1463: timeouts for the LIGHT remote peek the `outdated` verb performs. These are deliberately the
- * SAME bounds the resolve path uses for the analogous heavy operations (CONTEXT.md "every git/npm
+ * SAME bounds the resolve path uses for the analogous heavy operations (CONTEXT.md "every npm
  * subprocess needs a timeout"): a hung registry/remote must DEGRADE the verb (status 'unknown'), never
- * hang it. The peek is a metadata-only read (`git ls-remote --tags`, `npm view … version`), NOT a
+ * hang it. The peek is a metadata-only read (`npm view … version`), NOT a
  * clone / pack / extract.
  */
-const PEEK_GIT_TIMEOUT_MS = 30_000;
 const PEEK_NPM_TIMEOUT_MS = 60_000;
 
 /**
  * Status of a single per-source latest-version peek.
  *  - ok          a latest version was resolved (compare it to installed).
- *  - pinned      the recorded source is pinned to an immutable/explicit ref (git `#sha:`/`#tag:`/`#<ref>`)
- *                or an EXACT npm version (`npm:<pkg>@1.2.3`). `update` re-resolves to the SAME ref/version,
+ *  - pinned      the recorded source is pinned to an EXACT npm version (`npm:<pkg>@1.2.3`). `update` re-resolves to the SAME ref/version,
  *                so it can never be "outdated" — version (when known) is informational only.
  *  - manual      a bare tarball URL — one immutable artifact, no catalogue to query.
  *  - unsupported the source kind has no implemented peek (registry).
@@ -1337,36 +1184,6 @@ interface PeekResult {
   version: string | null;
   /** Optional human-readable reason for a non-ok status (DEGRADE diagnostics, never thrown). */
   reason?: string;
-}
-
-/**
- * #1463: parse the output of `git ls-remote --tags <url>` and return the HIGHEST stable-triplet semver
- * tag, or null when no parseable semver tag exists. UNTRUSTED-DATA RULE: the remote's ref names are
- * treated purely as data — each line is `<sha>\t<ref>` (e.g. `<sha>\trefs/tags/v1.2.0`); we strip
- * `refs/tags/`, ignore the `^{}` peeled-annotation entries (they would otherwise double-count and the
- * `^{}` suffix is not a version), strip a leading `v`, and keep only STABLE x.y.z triplets
- * (isStableTripletSemver) so a `-rc`/junk tag never wins. The max is selected via compareSemverCore so
- * 1.10.0 correctly beats 1.2.0 (numeric, not lexical). Pure + deterministic → property-tested.
- */
-function pickHighestSemverTag(lsRemoteOutput: string): string | null {
-  if (typeof lsRemoteOutput !== 'string' || lsRemoteOutput.trim() === '') return null;
-  let best: string | null = null;
-  for (const rawLine of lsRemoteOutput.split('\n')) {
-    const line = rawLine.trim();
-    if (line === '') continue;
-    // `<sha>\t<ref>` — take the ref (last whitespace-delimited token); a line without a tab/ref is junk.
-    const tabIdx = line.search(/\s/);
-    const ref = tabIdx === -1 ? line : line.slice(tabIdx + 1).trim();
-    if (!ref.startsWith('refs/tags/')) continue;
-    let tag = ref.slice('refs/tags/'.length);
-    // Ignore the peeled-annotation entry `refs/tags/<tag>^{}` — same tag, not a distinct version.
-    if (tag.endsWith('^{}')) continue;
-    if (tag.startsWith('v')) tag = tag.slice(1);
-    // Keep only stable x.y.z triplets — a prerelease/junk tag is not an "available stable version".
-    if (!semverMod.isStableTripletSemver(tag)) continue;
-    if (best === null || semverMod.compareSemverCore(tag, best) > 0) best = tag;
-  }
-  return best;
 }
 
 const NPM_VERSION_RE = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -1451,120 +1268,26 @@ function pickHighestNpmVersion(viewOutput: string, range: string): string | null
 }
 
 /**
- * #1463 Fix 2 (R Medium): classify the git ref FRAGMENT (`parsed.ref`, the raw text after `#`) by KIND.
- * parseSpec captures the WHOLE `#…` fragment as a raw string and does NOT split the kind, so we parse the
- * `sha:` / `tag:` prefix here. The kind decides mutability:
- *   - 'sha'  (`#sha:<commit>`)  → IMMUTABLE pin (a commit never moves).
- *   - 'tag'  (`#tag:<name>`)    → IMMUTABLE pin (a tag is opted-into; `update` re-checks-out the SAME tag).
- *   - 'bare' (`#<ref>`)          → AMBIGUOUS: it is either a tag (immutable) or a branch (MUTABLE). The
- *                                  caller must resolve it remotely (git ls-remote <url> <ref>) before
- *                                  deciding pinned-vs-not — a bare branch ref is NEVER pinned.
- *   - 'none'                     → no `#<ref>`: tracks the default branch (peek highest tag).
- * Pure string parse on an already-shell-safe ref (parseSpec asserted it). `sha:`/`tag:` are matched
- * case-insensitively with optional surrounding whitespace; the prefix's value is returned for diagnostics.
- */
-function classifyGitRef(parsed: ParsedSpec): { kind: 'none' | 'sha' | 'tag' | 'bare'; value: string } {
-  const raw = typeof parsed.ref === 'string' ? parsed.ref.trim() : '';
-  if (raw === '') return { kind: 'none', value: '' };
-  const shaMatch = /^sha:(.+)$/i.exec(raw);
-  if (shaMatch) return { kind: 'sha', value: shaMatch[1].trim() };
-  const tagMatch = /^tag:(.+)$/i.exec(raw);
-  if (tagMatch) return { kind: 'tag', value: tagMatch[1].trim() };
-  return { kind: 'bare', value: raw };
-}
-
-function gitRefValidationError(parsed: ParsedSpec, ref: ReturnType<typeof classifyGitRef>): string | null {
-  const rawRef = typeof parsed.ref === 'string' ? parsed.ref.trim() : '';
-  const isEmptyTypedPin = /^(?:tag|sha):$/i.test(rawRef);
-  if (isEmptyTypedPin) {
-    return `Invalid git ref: "${parsed.ref}" — typed ref must not be empty`;
-  }
-  // Validate AFTER removing typed prefixes: tag:--foo must not bypass parseSpec's
-  // raw leading-dash check. Empty typed pins must not fall back to default HEAD.
-  if (ref.value.startsWith('+') || ref.value.includes(':')) {
-    return `Unsafe git ref (fetch refspec not allowed): "${parsed.ref}"`;
-  }
-  if (ref.value.startsWith('-')) {
-    return `Unsafe git ref (leading dash not allowed): "${parsed.ref}"`;
-  }
-  // Patterns cannot name one target. Typed tags also forbid revision operators;
-  // bare commit-ish operators retain the previously accepted tip-local fallback.
-  if (/[*?\[]/.test(ref.value) || (ref.kind !== 'bare' && /[\^~]/.test(ref.value))) {
-    return `Unsafe git ref (invalid ref-name character): "${parsed.ref}"`;
-  }
-  if (ref.kind === 'sha' && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref.value)) {
-    return `Invalid git ref: "${parsed.ref}" — sha: pin must be a full 40- or 64-hex object name`;
-  }
-
-  return null;
-}
-
-
-/**
- * #1463 Fix 2 (R Medium): resolve a bare ambiguous git ref to its KIND at the remote with a bounded
- * `git ls-remote <url> <ref>` (the SAME safe seam as the tag peek: argv + `--`, never a shell string).
- * ls-remote prints `<sha>\t<full-ref>` lines for every matching ref. A ref that matches under
- * `refs/tags/` is an immutable TAG; one under `refs/heads/` is a MUTABLE branch. UNTRUSTED-DATA RULE:
- * the remote's ref strings are data — we only test the canonical `refs/tags/` vs `refs/heads/` prefix on
- * the ref column (last whitespace-delimited token of each line). Returns:
- *   'tag'     — at least one matching ref under refs/tags/ (and none ambiguous-conflicting branch).
- *   'branch'  — at least one matching ref under refs/heads/.
- *   'unknown' — ls-remote error / timeout / non-zero / empty / unresolvable / conflicting output.
- * NEVER throws (DEGRADE). Bounded by PEEK_GIT_TIMEOUT_MS (≤30s).
- */
-function classifyBareGitRefRemote(
-  url: string,
-  ref: string,
-  execGit: (args: string[], o?: { timeout?: number }) => SpawnResult,
-): 'tag' | 'branch' | 'unknown' {
-  let r: SpawnResult;
-  try {
-    // Metadata-only ref lookup; `--` terminates options so a hostile URL/ref can't be read as a flag
-    // (both are already transport-/shell-safe via parseSpec). The ref filters ls-remote server-side.
-    r = execGit(['ls-remote', '--', url, ref], { timeout: PEEK_GIT_TIMEOUT_MS });
-  } catch {
-    return 'unknown';
-  }
-  if (!r || r.exitCode !== 0 || r.signal) return 'unknown';
-  let sawTag = false;
-  let sawBranch = false;
-  for (const rawLine of (r.stdout || '').split('\n')) {
-    const line = rawLine.trim();
-    if (line === '') continue;
-    const tabIdx = line.indexOf('\t');
-    const refName = tabIdx === -1 ? line : line.slice(tabIdx + 1).trim();
-    if (refName.startsWith('refs/tags/')) sawTag = true;
-    else if (refName.startsWith('refs/heads/')) sawBranch = true;
-  }
-  // A clean single-kind resolution wins; anything ambiguous (both, or neither) degrades to unknown so a
-  // mutable branch is never silently treated as an immutable tag (and vice-versa).
-  if (sawTag && !sawBranch) return 'tag';
-  if (sawBranch && !sawTag) return 'branch';
-  return 'unknown';
-}
-
-/**
  * #1463: resolve the LATEST available version for a recorded capability source string, per ADR-1244 D6
  * ("Update available?" is a per-source matrix). This is a LIGHT remote PEEK — metadata only — never a
  * re-clone / re-pack / re-extract. It NEVER throws: every error / timeout / unsupported source DEGRADES
  * to a status the `outdated` verb can render. Per-kind behaviour:
  *
- *   - git      `git ls-remote --tags <url>` → highest stable semver tag (pickHighestSemverTag). status 'ok'.
  *   - npm      `npm view <pkg> version` (latest dist-tag) → the reported version. status 'ok'.
  *   - local    re-read capability.json at the path (bounded reader) → its `version`. status 'ok'.
  *   - tarball  one immutable URL, not auto-detectable per D6 → status 'manual' (no version).
  *   - registry resolveCapabilitySource throws (unimplemented) → status 'unsupported'.
  *
- * BOUNDED SUBPROCESSES (CONTEXT.md): git ls-remote ≤30s, npm view ≤60s; on timeout / non-zero / error /
+ * BOUNDED SUBPROCESSES (CONTEXT.md): npm view ≤60s; on timeout / non-zero / error /
  * empty-or-unparseable output → status 'unknown' (DEGRADE, never crash the verb).
  *
- * The exec seam mirrors the resolver: opts.execOverrides.{git,npm} (or the default shell seam) so a test
+ * The exec seam mirrors the resolver: opts.execOverrides.npm (or the default shell seam) so a test
  * can mock the remote PEEK with no network I/O.
  */
 function peekLatestVersion(
   source: string,
   opts: {
-    execOverrides?: { git?: (args: string[], o?: { timeout?: number }) => SpawnResult; npm?: (args: string[], o?: { timeout?: number }) => SpawnResult };
+    execOverrides?: { npm?: (args: string[], o?: { timeout?: number }) => SpawnResult };
   } = {},
 ): PeekResult {
   let parsed: ParsedSpec;
@@ -1576,51 +1299,6 @@ function peekLatestVersion(
   }
 
   switch (parsed.kind) {
-    case 'git': {
-      const execGit = opts.execOverrides?.git ?? shellSeam.execGit;
-      // #1463 Fix 2 (R Medium): classify the recorded ref by KIND before deciding pinned-vs-not. An
-      // IMMUTABLE pin (`#sha:`/`#tag:`) is NEVER outdated — `update` re-resolves the SAME commit/tag, so
-      // a newer remote tag is irrelevant; report 'pinned' WITHOUT any peek. A BARE `#<ref>` is ambiguous
-      // (tag OR branch): we MUST classify it remotely so a MUTABLE branch is never falsely 'pinned'.
-      const refKind = classifyGitRef(parsed);
-      const refError = gitRefValidationError(parsed, refKind);
-      if (refError !== null) return { status: 'unknown', version: null, reason: refError };
-      if (refKind.kind === 'sha' || refKind.kind === 'tag') {
-        return { status: 'pinned', version: null, reason: `git source pinned to ${refKind.kind} "${refKind.value}"; update will not move it` };
-      }
-      if (refKind.kind === 'bare') {
-        // Resolve the ambiguous ref at the remote (same safe execGit seam: argv + `--`).
-        const resolved = classifyBareGitRefRemote(parsed.target, refKind.value, execGit);
-        if (resolved === 'tag') {
-          // An immutable tag → pinned (the ref the user recorded is a tag, not a moving branch).
-          return { status: 'pinned', version: null, reason: `git source ref "${refKind.value}" resolves to an immutable tag; update will not move it` };
-        }
-        // A branch (MUTABLE) or an unresolvable/ambiguous result. The ledger records NO installed commit
-        // sha for git sources (integrity is null), so a moved branch HEAD cannot be compared against the
-        // installed commit → DEGRADE to 'unknown'. The HARD INVARIANT holds: a branch is NEVER 'pinned'.
-        const reason = resolved === 'branch'
-          ? `git source tracks mutable branch "${refKind.value}"; no installed commit recorded to compare against`
-          : `git source ref "${refKind.value}" could not be classified (tag vs branch) at the remote`;
-        return { status: 'unknown', version: null, reason };
-      }
-      // refKind.kind === 'none' — no `#<ref>`, tracks the default branch: peek the highest remote tag.
-      let r: SpawnResult;
-      try {
-        // Metadata-only: ls-remote lists refs without cloning. `--` terminates options so a hostile
-        // URL cannot be read as a flag (the URL is already transport-allowlisted by parseSpec).
-        r = execGit(['ls-remote', '--tags', '--', parsed.target], { timeout: PEEK_GIT_TIMEOUT_MS });
-      } catch (err) {
-        return { status: 'unknown', version: null, reason: `git ls-remote error: ${(err as Error).message}` };
-      }
-      if (!r || r.exitCode !== 0 || r.signal) {
-        const reason = r && r.signal ? `git ls-remote timed out (signal ${r.signal})`
-          : `git ls-remote exit ${r ? r.exitCode : 'n/a'}`;
-        return { status: 'unknown', version: null, reason };
-      }
-      const latest = pickHighestSemverTag(r.stdout || '');
-      if (latest === null) return { status: 'unknown', version: null, reason: 'no semver tags at remote' };
-      return { status: 'ok', version: latest };
-    }
     case 'npm': {
       // #1463: classify the recorded npm spec — what would `update` resolve it to?
       //   exact version (`@1.2.3`)  → PINNED: update re-installs the SAME version, never outdated.
@@ -1697,15 +1375,13 @@ export = {
   // a test can exercise the staged re-read directly (not just the local pre-read that shadows it).
   _readManifestBounded: readManifestBounded,
   // #1463: D6 "Update available?" per-source latest-version peek + the pure parsers it composes (the
-  // git highest-semver-tag parser, the npm spec splitter, and the npm-view range/version picker).
+  // npm spec splitter, and the npm-view range/version picker).
   peekLatestVersion,
-  pickHighestSemverTag,
   splitNpmSpec,
   pickHighestNpmVersion,
   MAX_RESPONSE_BYTES,
   MANIFEST_MAX_BYTES,
   MAX_STAGED_BUNDLE_BYTES,
   MAX_STAGED_BUNDLE_ENTRIES,
-  PEEK_GIT_TIMEOUT_MS,
   PEEK_NPM_TIMEOUT_MS,
 };

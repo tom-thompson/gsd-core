@@ -12,7 +12,7 @@ v1 matches `workflow.code_review_depth_overrides` rules by whole-segment directo
 
 ## Why the ledger replaces an `open` row silently
 
-The disposition ledger keys rows on the finding ID; two rows under one ID is an ambiguity, not a record, so a new decision displaces the prior row and the drop is reported on the console. A prior row still sitting at `open` is replaced silently: `open` means nobody had decided anything, so there is no decision to lose. Preserving a recorded decision in the file was tried and withdrawn — it needed a second identity scheme and produced a fresh defect on each of three review passes. Recovery for a displaced recorded decision is the ledger's own git history where `commit_docs` is on.
+The disposition ledger keys rows on the finding ID; two rows under one ID is an ambiguity, not a record, so a new decision displaces the prior row and the drop is reported on the console. A prior row still sitting at `open` is replaced silently: `open` means nobody had decided anything, so there is no decision to lose. Preserving a recorded decision in the file was tried and withdrawn — it needed a second identity scheme and produced a fresh defect on each of three review passes. Recovery for a displaced recorded decision is the ledger's own history: its wiki page's earlier versions under `planning.store: "wiki"`, or its Fossil check-in history where planning docs are files and `commit_docs` is on.
 
 ## The carried-marker exception
 
@@ -79,7 +79,7 @@ drop is reported on the console, naming the ID and what had been decided — for
 on every path that displaces one: a plain re-review, a fix report that decides the new finding, and a
 row carried only by a fix report (#5802).
 A prior row still sitting at `open` is replaced silently (see [why the replacement is silent](#why-the-ledger-replaces-an-open-row-silently)).
-Recovery is the ledger's own git history where `commit_docs` is on — which is why the console
+Recovery is the ledger's own history — its wiki page's earlier versions under the wiki store, or its Fossil check-ins where planning docs are files and `commit_docs` is on — which is why the console
 reports the drop rather than pointing at a commit that may not exist.
 
 **Two residuals, since (ID, title) is not proof of identity.** A ledger written before titles were

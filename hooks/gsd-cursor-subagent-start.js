@@ -33,22 +33,15 @@
 // Behaviour:
 //   - Injects a brief GSD state reminder so subagents (planner, executor,
 //     verifier) have the current phase context (unchanged since #2587).
-//   - NEW (#3045): denies spawning a GSD executor subagent when this
-//     project's dispatch isolation resolves to "harness-worktree" but the
-//     session is NOT actually running isolated from the user's primary
-//     checkout. Cursor's `--worktree` is a SESSION-level flag (no per-call
-//     isolation parameter exists on `subagentStart`, unlike Claude's
-//     `Agent(isolation=...)` kwarg), so this guard verifies EFFECTIVE STATE
-//     instead of looking for a flag — see resolveIsolationDecision() below.
-//   - Fails open on a payload it cannot parse or that carries fields it does
-//     not need: never throws, never blocks a call it cannot evaluate.
-//     Isolation resolution itself fails CLOSED (denies) for the two cases
-//     that are load-bearing and are NOT the same as "cannot parse": (a) a
-//     GSD project resolved to harness-worktree whose isolation state cannot
-//     be verified, and (b) a harness-worktree GSD project dispatch with no
-//     usable subagent_type — a guard that cannot verify must not answer
-//     "safe" (#3050).
-//
+//   - (#3045, Fossil port) denies spawning a GSD executor subagent when this
+//     project's dispatch isolation resolves to "harness-worktree" unless the
+//     dispatch's `task` pins it, with the `<checkout path="…">` block, to an
+//     executor checkout GSD created (`gsd_run checkout create`) whose
+//     `.gsd-checkout.json` names THIS workspace root's main checkout. Cursor's
+//     own `--worktree` is git-only and cannot isolate a Fossil project.
+//   - Fails open on a payload it cannot parse; isolation resolution and the
+//     pin check fail CLOSED for a harness-worktree GSD project (#3050).
+
 // Cursor docs: https://cursor.com/docs/hooks
 
 'use strict';
@@ -71,14 +64,14 @@ const { readConfigFileBounded, projectConfigPath, globalDefaultsPath } = require
 // writeCursorHooksJson so the require always resolves post-install.
 const { resolveStatePath } = require('./lib/cursor-workspace.js');
 const { readSentinel, isGsdRoleName, displayAgentName, isExecutorDispatch, EXECUTOR_SUBAGENT_TYPES, VALID_ISOLATION, extractDispatchIdentifiers, sentinelAppliesToDispatch, agedNoneGovernsDispatch, buildSentinelDiscard } = require('./lib/isolation-sentinel.js');
-const { REASON_CODE, remedyFor, composeRemedyText, describeSentinelDiscard } = require('./lib/isolation-deny-reason.js');
-// #3582: gsd-core/bin/lib/*.cjs (runtime-homes.cjs, worktree-safety.cjs,
-// runtime-name-policy.cjs, capability-registry.cjs — required below, inside
-// resolveIsolationEvidence and resolveFallbackIsolation) are tsc build
-// artifacts (ADR-457), gitignored and absent on a raw plugin-marketplace /
-// git-clone install that never ran `npm run build:lib`. Self-heal once, in
-// evaluateRootIsolation, before any of those four requires run — see the
-// call site below. This module itself depends on nothing under ./lib.
+const { REASON_CODE, remedyFor, composeRemedyText, describeSentinelDiscard, describePinFailure, PIN_HOWTO } = require('./lib/isolation-deny-reason.js');
+const { evaluateCheckoutPin } = require('./lib/checkout-containment.js');
+// #3582: gsd-core/bin/lib/*.cjs (vcs.cjs, runtime-name-policy.cjs,
+// capability-registry.cjs — required below, inside evaluateRootIsolation and
+// resolveFallbackIsolation) are tsc build artifacts (ADR-457), absent on a raw
+// install that never ran `npm run build:lib`. Self-heal once, in
+// evaluateRootIsolation, before any of those requires run. This module itself
+// depends on nothing under ./lib.
 const { ensureRuntimeBuild, RuntimeBuildError } = require('../gsd-core/bin/ensure-runtime-build.cjs');
 
 const MSG_PRESENT =
@@ -95,141 +88,6 @@ const MSG_ABSENT =
 // Cursor too, the same identifier hooks/gsd-agent-isolation-guard.js checks
 // for on Claude. EXECUTOR_SUBAGENT_TYPES is imported above from
 // hooks/lib/isolation-sentinel.js, the single definition shared with the Claude hook.
-
-/**
- * Runs `realpathFn`, never throwing. A path that cannot be resolved (does not
- * exist, dangling symlink, ELOOP, ...) yields `null` rather than an
- * exception — the caller decides what "cannot resolve" means for its own
- * verdict (#3045 finding 2).
- *
- * `realpathFn` is injectable (defaults to `fs.realpathSync`), per the repo's
- * dependency-injection seam convention (mirrors the `clock` seam elsewhere in
- * these hooks) — this lets tests exercise the realpath-based spoof-resistance
- * logic below with a fabricated symlink-resolution mapping, without ever
- * creating a real filesystem symlink (directory symlinks require elevated
- * privileges on unprivileged Windows CI).
- */
-function realpathOrNull(p, realpathFn) {
-  try {
-    return realpathFn(p);
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Resolve whether `root` is running in a session Cursor ISOLATED FOR THIS
- * DISPATCH — i.e. a worktree the harness itself created and manages, not
- * merely "some linked git worktree".
- *
- * #3045 security review (finding 3): "is a linked git worktree" is NOT "is
- * isolated from the tree the human is using". A developer who opens Cursor
- * directly in a hand-made `git worktree add` checkout — routine, see
- * `.claude/worktrees/` in this very repo — is not protected by anything;
- * nothing stops them from also editing that same checkout by hand. The ONLY
- * signal that actually proves harness isolation is that `root` resolves
- * under Cursor's OWN managed worktree root (`<cursor config dir>/worktrees`,
- * i.e. `~/.cursor/worktrees` by default — `getGlobalConfigDir('cursor')`
- * honors the `CURSOR_CONFIG_DIR` env override and `~` expansion for free).
- * That is made NECESSARY AND SUFFICIENT below. Do NOT reinstate
- * a linked-worktree result of `resolveProjectContext` as an alternative
- * OR'd proof of isolation — that is precisely the bypass finding 3 closed;
- * a future "simplification" that merges it back in re-opens unconsented
- * writes to the human's active checkout.
- *
- * `resolveProjectContext` is still called, but ONLY as a diagnostic: its provenance
- * distinguishes "confidently not isolated" from "git could not answer
- * (timeout) — cannot determine" so the eventual deny reason stays
- * actionable. Its result never flips `isolated`.
- *
- * Both the workspace root and the managed root are realpath'd before
- * comparison (#3045 finding 2) — lexical `path.relative` alone is spoofable
- * by a symlink or bind mount at either location, plantable by any process
- * running with the user's permissions (including an agent already inside a
- * legitimately isolated worktree, which has shell access by design).
- * `fs.realpathSync` throwing (nonexistent path) never propagates — it
- * degrades to "cannot resolve", never to "isolated". realpath also resolves
- * the `CURSOR_CONFIG_DIR`-derived managed root itself (not just `root`), so a
- * symlinked or case-differing `CURSOR_CONFIG_DIR` (case-insensitive
- * filesystems normalize to on-disk casing via realpath's dirent walk, not
- * string comparison) is covered on BOTH sides of the comparison, not only
- * `root`'s.
- *
- * Returns `{ isolated: true|false, cannotDetermine: bool, notApplicable: bool }`.
- * `notApplicable` (#3045 MAJOR 3) is true only for a confidently-not-a-git-repo
- * root — see the `not_git_repo` branch below.
- *
- * `realpath` is injectable (`(p: string) => string`, throws like
- * `fs.realpathSync` on an unresolvable path; defaults to the real
- * `fs.realpathSync`) per the repo's clock-seam-style dependency-injection
- * convention. This lets tests drive the exact spoof-resistance logic this
- * function exists for (a symlink at the managed root pointing OUTSIDE it)
- * with an injected resolution mapping, in-process, on every platform —
- * without creating a real directory symlink, which requires elevated
- * privileges on unprivileged Windows CI.
- */
-function resolveIsolationEvidence(root, { realpath = fs.realpathSync } = {}) {
-  let managedRoot = null;
-  try {
-    // Sibling data/policy module, staged alongside this hook at install time
-    // (same pattern as hooks/gsd-statusline.js's requires of gsd-core/bin/lib/*).
-    const { getGlobalConfigDir } = require('../gsd-core/bin/lib/runtime-homes.cjs');
-    managedRoot = path.join(getGlobalConfigDir('cursor'), 'worktrees');
-  } catch {
-    managedRoot = null;
-  }
-
-  const realRoot = realpathOrNull(root, realpath);
-  const realManagedRoot = managedRoot === null ? null : realpathOrNull(managedRoot, realpath);
-
-  if (realRoot !== null && realManagedRoot !== null) {
-    const rel = path.relative(realManagedRoot, realRoot);
-    const underManagedRoot = rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-    if (underManagedRoot) return { isolated: true, cannotDetermine: false, notApplicable: false };
-  }
-
-  // Not proven isolated by the only signal that counts. Resolve the
-  // diagnostic-only linkage check purely to make the deny reason legible —
-  // see the doc comment above; this NEVER flips `isolated`.
-  let linkageReason = null;
-  try {
-    // Sibling data/policy module, staged alongside this hook at install time.
-    const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
-    const gitProvenance = resolveProjectContext(root).provenance;
-    // A degraded context (git timed out or could not run) is "cannot determine".
-    linkageReason = gitProvenance.degraded ? 'git_timed_out' : gitProvenance.reason;
-  } catch {
-    linkageReason = null;
-  }
-
-  if (realRoot === null) {
-    // `root` itself could not be resolved on disk. In the live hook this is
-    // defense in depth rather than a reachable path today: the GSD-project
-    // existence gate in resolveIsolationDecision already requires `root` to
-    // resolve (it must contain a readable `.planning/config.json`) before
-    // evidence is ever consulted, so a workspace root that plainly does not
-    // exist allows earlier as "not a GSD project" — never here. Kept anyway
-    // per finding 2's explicit directive: an unresolvable path must never
-    // silently read as "isolated".
-    return { isolated: false, cannotDetermine: true, notApplicable: false };
-  }
-  if (linkageReason === 'git_timed_out') {
-    return { isolated: false, cannotDetermine: true, notApplicable: false };
-  }
-  if (linkageReason === 'not_git_repo') {
-    // #3045 MAJOR 3: a confidently-non-git `root` has no primary git
-    // checkout to protect from an isolated-worktree bypass — Cursor's
-    // `--worktree` / `/worktree` (the deny message's own remediation) create
-    // a GIT worktree, so telling the user to start one is unactionable
-    // advice for a directory that isn't a git repo at all. Treat as INERT
-    // (allow) rather than a confident negative; this is distinct from
-    // `cannotDetermine` (git responded definitively here, it just said "not
-    // a repo") and from `isolated` (nothing was proven isolated) — it is its
-    // own "this guard's threat model does not apply" outcome.
-    return { isolated: false, cannotDetermine: false, notApplicable: true };
-  }
-  return { isolated: false, cannotDetermine: false, notApplicable: false };
-}
 
 /**
  * Resolve every non-empty string entry of `workspace_roots` — ALL checkout
@@ -252,7 +110,7 @@ function resolveIsolationEvidence(root, { realpath = fs.realpathSync } = {}) {
  *
  * #3045 MINOR: a RELATIVE entry is rejected (`path.isAbsolute`), not merely
  * accepted-and-hoped — every downstream consumer (`.planning/config.json`
- * existence check, `realpathOrNull`, `resolveWorktreeLinkage`) joins/resolves
+ * existence check, the checkout readers) joins/resolves
  * it against whatever the CURRENT PROCESS cwd happens to be, which for this
  * hook is Cursor's own config dir (~/.cursor per the comment above), NOT the
  * workspace. A relative root would therefore resolve against the wrong
@@ -291,7 +149,8 @@ function getWorkspaceRoots(data) {
  *      a GSD role (a GSD role returns before the record scan); or
  *      `subagent_type` is missing/malformed — see the cannot-determine case
  *      below),
- *   6. the session is NOT actually isolated (resolveIsolationEvidence).
+ *   6. the dispatch is NOT pinned to an executor checkout of this root's main
+ *      checkout (evaluateCheckoutPin, hooks/lib/checkout-containment.js).
  *
  * No workspace root at all degrades to allow (step 2), mirroring
  * hooks/gsd-agent-isolation-guard.js's own "not a GSD project → allow"
@@ -337,7 +196,7 @@ function getWorkspaceRoots(data) {
  * not per-root — an unreadable config on one root must never even be
  * attempted for a confirmed non-executor dispatch.
  */
-function resolveIsolationDecision(data, { clock = Date, realpath = fs.realpathSync } = {}) {
+function resolveIsolationDecision(data, { clock = Date } = {}) {
   const subagentType = data.subagent_type;
   const isConfirmedNonExecutor = typeof subagentType === 'string'
     && subagentType.length > 0
@@ -374,7 +233,7 @@ function resolveIsolationDecision(data, { clock = Date, realpath = fs.realpathSy
   if (roots.length === 0) return { action: 'allow' };
 
   for (const root of roots) {
-    const verdict = evaluateRootIsolation(root, subagentType, { clock, dispatchIds, realpath, sentinel: preReadByRoot.get(root) || null });
+    const verdict = evaluateRootIsolation(root, subagentType, { clock, dispatchIds, task: data.task, sentinel: preReadByRoot.get(root) || null });
     if (verdict.action === 'deny') return verdict;
   }
   return { action: 'allow' };
@@ -433,7 +292,7 @@ function _setInstallRuntimeMarkerForTests(value) {
  * base-check-degraded run whose sentinel went stale before a fresh one was
  * recorded), that default made every such `gsd-executor` dispatch resolve to
  * "harness-worktree" and then hard-DENY unless the session happened to be
- * running under Cursor's own managed worktree root — a false-deny of
+ * isolated — a false-deny of
  * otherwise legitimate dispatches, unlike `hooks/gsd-agent-isolation-guard.js`,
  * which degrades an undeterminable runtime to inert (#3045 MAJOR 2). Aligned
  * here: an explicit signal is now required — `GSD_RUNTIME` > config.json
@@ -499,7 +358,7 @@ function resolveFallbackIsolation(root, configPath) {
  * resolveIsolationDecision (#3045 finding 1) so every root in a multi-root
  * workspace runs the identical check.
  */
-function evaluateRootIsolation(root, subagentType, { clock = Date, dispatchIds = null, realpath = fs.realpathSync, sentinel: preRead = null } = {}) {
+function evaluateRootIsolation(root, subagentType, { clock = Date, dispatchIds = null, task = null, sentinel: preRead = null } = {}) {
   const configPath = projectConfigPath(root);
   let isGsdProject;
   try {
@@ -511,8 +370,8 @@ function evaluateRootIsolation(root, subagentType, { clock = Date, dispatchIds =
   if (!isGsdProject) return { action: 'allow' };
 
   // #3582: self-heal the compiled runtime library BEFORE any of its four
-  // downstream requires (resolveFallbackIsolation's two, resolveIsolationEvidence's
-  // two — reached only below this point). Checked separately from the
+  // downstream requires (resolveFallbackIsolation's two and vcs.cjs — reached only
+  // below this point). Checked separately from the
   // sentinel/fallback try block below so a build failure surfaces its own
   // actionable RuntimeBuildError message rather than being folded into the
   // generic "could not read or resolve ... configuration" deny reason (the
@@ -547,6 +406,8 @@ function evaluateRootIsolation(root, subagentType, { clock = Date, dispatchIds =
   const sentinelDiscarded = buildSentinelDiscard(sentinel, dispatchIds);
 
   let declaredIsolation;
+  const fromRecord = (sentinel.present && !sentinel.stale && applies) ||
+    (sentinel.present && sentinel.stale && agedNoneGovernsDispatch(sentinel, dispatchIds, { clock }));
   try {
     // #5479: an aged recorded `none` for this dispatch's phase keeps governing it — the same predicate,
     // and so the same verdicts, as the Claude guard (hooks/gsd-agent-isolation-guard.js).
@@ -589,45 +450,37 @@ function evaluateRootIsolation(root, subagentType, { clock = Date, dispatchIds =
     };
   }
 
-  const evidence = resolveIsolationEvidence(root, { realpath });
-  if (evidence.isolated) return { action: 'allow' };
-  if (evidence.notApplicable) return { action: 'allow' };
-
-  if (evidence.cannotDetermine) {
+  // The pin check (hooks/lib/checkout-containment.js evaluateCheckoutPin): filesystem reads only.
+  const agentName = displayAgentName(subagentType);
+  let vcs;
+  try {
+    vcs = require('../gsd-core/bin/lib/vcs.cjs');
+  } catch (err) {
+    return { action: 'deny', reason: `GSD subagent isolation guard: cannot verify the checkout subagent_type="${agentName}" is pinned to because the GSD runtime library is unavailable (${String(err && err.message || err)}). A guard that cannot verify must not answer "safe" (#3050).`, reasonCode: REASON_CODE.RUNTIME_BUILD_FAILED, sentinelDiscarded, agentName };
+  }
+  const verdict = evaluateCheckoutPin({ texts: [task], projectDir: root, vcs });
+  if (verdict.ok) return { action: 'allow' };
+  // #3045 MAJOR 3 / #4734: the registry fallback never demands isolation of a root in no checkout.
+  if (verdict.code === 'project-not-checkout' && !fromRecord) return { action: 'allow' };
+  const { reasonCode, text } = describePinFailure(verdict, `subagent_type="${agentName}" (workspace root "${root}")`);
+  if (reasonCode === REASON_CODE.CHECKOUT_NOT_PINNED) {
+    // #6028: the same remedy rule as hooks/gsd-agent-isolation-guard.js — a fresh recorded `none` that did not
+    // apply to this dispatch is a recorded degrade, so "pin it to a checkout" is not the advice.
     return {
       action: 'deny',
-      reason:
-        `GSD subagent isolation guard: this project's dispatch isolation resolves to ` +
-        `"harness-worktree", but whether "${root}" is running in an isolated Cursor worktree ` +
-        `could not be determined (git did not respond). Refusing to allow subagent_type=` +
-        `"${displayAgentName(subagentType)}" to spawn without being able to verify isolation — a guard that ` +
-        `cannot verify must not answer "safe" (#3050). Retry once git is responsive.` +
-        (sentinelDiscarded ? describeSentinelDiscard(sentinelDiscarded) : ''),
-      reasonCode: REASON_CODE.CANNOT_DETERMINE_ISOLATION,
+      reason: `GSD subagent isolation guard: ${text}` + composeRemedyText(sentinelDiscarded, PIN_HOWTO),
+      reasonCode,
+      remedy: remedyFor(sentinelDiscarded),
       sentinelDiscarded,
-      agentName: displayAgentName(subagentType),
+      agentName,
     };
   }
-
-  // #6028: the same remedy rule as hooks/gsd-agent-isolation-guard.js — a fresh recorded `none` that did not
-  // apply to this dispatch is a recorded degrade, so "start an isolated session" is not the advice.
-  const remedy = remedyFor(sentinelDiscarded);
   return {
     action: 'deny',
-    reason:
-      `GSD subagent isolation guard: this project's dispatch isolation resolves to ` +
-      `"harness-worktree", but subagent_type="${displayAgentName(subagentType)}" is about to spawn in "${root}", ` +
-      `which is not an isolated Cursor worktree — it would edit the user's primary checkout ` +
-      `directly, with no consent and no warning.` +
-      composeRemedyText(
-        sentinelDiscarded,
-        ` Start an isolated session first (the "--worktree" CLI flag or the "/worktree" chat command; ` +
-          `Cursor manages these worktrees under "~/.cursor/worktrees/") and retry.`,
-      ),
-    reasonCode: REASON_CODE.NOT_ISOLATED_WORKTREE,
-    remedy,
+    reason: `GSD subagent isolation guard: ${text}` + (sentinelDiscarded ? describeSentinelDiscard(sentinelDiscarded) : ''),
+    reasonCode,
     sentinelDiscarded,
-    agentName: displayAgentName(subagentType),
+    agentName,
   };
 }
 
@@ -706,7 +559,6 @@ module.exports = {
   resolveIsolationDecision,
   evaluateRootIsolation,
   resolveFallbackIsolation,
-  resolveIsolationEvidence,
   getWorkspaceRoots,
   _setInstallRuntimeMarkerForTests,
 };

@@ -17,7 +17,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const { cleanup } = require('./helpers.cjs');
-const { createFixture } = require('./fixtures/index.cjs');
+const { createFossilRepo, cleanupFossilRepo, openCheckout } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { SENTINEL_RELATIVE_PATH, SENTINEL_STALE_MS, AGED_NONE_MAX_MS, MAX_EXECUTOR_TYPES, MAX_SCANNED_RECORDS, MAX_SCANNED_DIR_ENTRIES, CLOCK_SKEW_MS, SENTINEL_MAX_BYTES, GSD_ROLE_NAMES, isGsdRoleName, hasJsonSuffix, displayAgentName, isValidExecutorType, readSentinel, extractDispatchIdentifiers, isExecutorDispatch, keyedSentinelPath, phaseSentinelPath } = require('../hooks/lib/isolation-sentinel.js');
 const { REASON_CODE } = require('../hooks/lib/isolation-deny-reason.js');
 const guard = require('../hooks/gsd-agent-isolation-guard.js');
@@ -27,6 +28,32 @@ const WRITTEN_AT = 1_000_000;
 const fresh = { now: () => WRITTEN_AT + 1000 };
 const HINTED = 'acme-rails-executor';
 const FLAG = 'isolation="worktree"';
+
+// Fossil port: a project is its own checkout of one shared repository (the guards
+// read checkouts from the filesystem only), and an executor dispatch is allowed only
+// when pinned to an executor checkout whose .gsd-checkout.json names that project.
+const FOSSIL = { skip: skipUnless('fossil') };
+let repo = null;
+let checkoutSeq = 0;
+before(() => { if (!FOSSIL.skip) repo = createFossilRepo({ prefix: 'gsd-hinted-exec-repo-' }); });
+after(() => { cleanupFossilRepo(repo); });
+
+function makeProject(prefix, { planning = true } = {}) {
+  const dir = openCheckout(repo, `${prefix}${++checkoutSeq}`);
+  if (planning) fs.mkdirSync(path.join(dir, '.planning', 'phases'), { recursive: true });
+  return dir;
+}
+
+const executorCheckouts = new Map();
+/** Tool-input extras pinning the dispatch to an executor checkout of `project`. */
+function pinned(project) {
+  if (!executorCheckouts.has(project)) {
+    const dir = openCheckout(repo, `exec-${++checkoutSeq}`);
+    fs.writeFileSync(path.join(dir, '.gsd-checkout.json'), JSON.stringify({ main: project, branch: 'gsd/x', plan: '02-01-api' }));
+    executorCheckouts.set(project, dir);
+  }
+  return { pin: executorCheckouts.get(project) };
+}
 
 function writeSentinel(dir, over = {}) {
   const p = path.join(dir, SENTINEL_RELATIVE_PATH);
@@ -42,10 +69,12 @@ const marker = '[gsd:dispatch phase="02" plan="02-01-api"] Execute plan 01 of ph
 const plain = 'Execute plan 01 of phase 02.';
 
 function claudeDecision(project, subagentType, toolInputExtra = {}, text = plain) {
+  const { pin, ...extra } = toolInputExtra;
+  const prompt = pin ? `${text}\n<checkout path="${pin}" branch="gsd/x">` : text;
   return guard.evaluateDispatch({
     tool_name: 'Agent',
     cwd: project,
-    tool_input: { subagent_type: subagentType, prompt: text, ...toolInputExtra },
+    tool_input: { subagent_type: subagentType, prompt, ...extra },
   }, { clock: fresh });
 }
 
@@ -75,25 +104,36 @@ function assertSameAsExecutor(project, specialist, text, label) {
   return exec;
 }
 
-describe('isolation guards check the executor the dispatch record names', () => {
+describe('isolation guards check the executor the dispatch record names', FOSSIL, () => {
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
 
-  test('a hinted executor without the worktree flag is blocked when the record names it', () => {
+  test('a hinted executor without a checkout pin is blocked when the record names it', () => {
     writeSentinel(project, { executor_type: HINTED });
     const decision = claudeDecision(project, HINTED);
     assert.strictEqual(decision.action, 'block', 'claude guard');
-    assert.strictEqual(decision.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING, 'claude guard reason');
+    assert.strictEqual(decision.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'claude guard reason');
     assert.strictEqual(cursorVerdict(project, HINTED), 'deny', 'cursor hook');
   });
 
-  test('the same hinted executor carrying the flag is allowed', () => {
+  test('the same hinted executor pinned to its executor checkout is allowed', () => {
     writeSentinel(project, { executor_type: HINTED });
-    assert.strictEqual(claudeVerdict(project, HINTED, { isolation: 'worktree' }), 'allow');
+    assert.strictEqual(claudeVerdict(project, HINTED, pinned(project)), 'allow');
+    const pin = `<checkout path="${pinned(project).pin}" branch="gsd/x">`;
+    assert.strictEqual(cursorVerdict(project, HINTED, `${plain}\n${pin}`), 'allow', 'cursor hook');
+  });
+
+  test('a pin to the main checkout, or to a checkout whose marker names another main, is blocked', () => {
+    writeSentinel(project, { executor_type: HINTED });
+    assert.strictEqual(claudeDecision(project, HINTED, { pin: project }).reasonCode, REASON_CODE.PINNED_MAIN_CHECKOUT);
+    const foreign = openCheckout(repo, `foreign-${++checkoutSeq}`);
+    fs.writeFileSync(path.join(foreign, '.gsd-checkout.json'), JSON.stringify({ main: makeProject('gsd-hinted-other-'), branch: 'gsd/x' }));
+    assert.strictEqual(claudeDecision(project, HINTED, { pin: foreign }).reasonCode, REASON_CODE.CHECKOUT_MARKER_FOREIGN);
+    assert.strictEqual(cursorDecision(project, HINTED, `${plain}\n<checkout path="${foreign}" branch="gsd/x">`).reasonCode, REASON_CODE.CHECKOUT_MARKER_FOREIGN, 'cursor hook');
   });
 
   test('when the record names a hinted executor, gsd-executor itself is still guarded', () => {
@@ -124,10 +164,10 @@ describe('isolation guards check the executor the dispatch record names', () => 
   });
 });
 
-describe('cursor hook checks the executor the dispatch record names', () => {
+describe('cursor hook checks the executor the dispatch record names', FOSSIL, () => {
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-cursor-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-cursor-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
   });
   after(() => { cleanup(project); });
@@ -160,10 +200,10 @@ describe('cursor hook checks the executor the dispatch record names', () => {
   });
 });
 
-describe('a record only governs a hinted executor while it applies and is well-formed', () => {
+describe('a record only governs a hinted executor while it applies and is well-formed', FOSSIL, () => {
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-edge-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-edge-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -247,10 +287,10 @@ describe('a record only governs a hinted executor while it applies and is well-f
   });
 });
 
-describe('a project without .planning/config.json is never guarded for a hinted executor', () => {
+describe('a project without .planning/config.json is never guarded for a hinted executor', FOSSIL, () => {
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-nongsd-', planning: false, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-nongsd-', { planning: false });
   });
   after(() => { cleanup(project); });
 
@@ -261,12 +301,12 @@ describe('a project without .planning/config.json is never guarded for a hinted 
   });
 });
 
-describe('a phase-level record names its executors as executor_types (limit-1 / limit / limit+1 and malformed input)', () => {
+describe('a phase-level record names its executors as executor_types (limit-1 / limit / limit+1 and malformed input)', FOSSIL, () => {
   let project;
   const typeName = (i) => `acme-agent-${String(i).padStart(3, '0')}`;
   const names = (n) => Array.from({ length: n }, (_, i) => typeName(i));
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-types-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-types-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -288,11 +328,11 @@ describe('a phase-level record names its executors as executor_types (limit-1 / 
     }
   });
 
-  test('a listed executor is blocked without the flag and allowed with it; unlisted agents stay allowed', () => {
+  test('a listed executor is blocked unpinned and allowed pinned; unlisted agents stay allowed', () => {
     writeSentinel(project, { plan: null, executor_types: [HINTED] });
-    assert.strictEqual(claudeDecision(project, HINTED).reasonCode, REASON_CODE.HARNESS_FLAG_MISSING);
+    assert.strictEqual(claudeDecision(project, HINTED).reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
     assert.strictEqual(cursorVerdict(project, HINTED), 'deny');
-    assert.strictEqual(claudeVerdict(project, HINTED, { isolation: 'worktree' }), 'allow');
+    assert.strictEqual(claudeVerdict(project, HINTED, pinned(project)), 'allow');
     assert.strictEqual(claudeVerdict(project, 'gsd-verifier'), 'allow');
     assert.strictEqual(claudeVerdict(project, 'acme-other-executor'), 'allow');
   });
@@ -323,11 +363,11 @@ describe('a phase-level record names its executors as executor_types (limit-1 / 
   });
 });
 
-describe('a truncated phase-level record: executor_types_truncated is read strictly', () => {
+describe('a truncated phase-level record: executor_types_truncated is read strictly', FOSSIL, () => {
   let project;
   const DROPPED = 'acme-dropped-executor';
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-trunc-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-trunc-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -341,9 +381,9 @@ describe('a truncated phase-level record: executor_types_truncated is read stric
 
   test('a name dropped from a truncated list is guarded by its canonical marker and by the truncated record itself', () => {
     writeSentinel(project, { plan: null, executor_types: [HINTED], executor_types_truncated: true });
-    assert.strictEqual(claudeDecision(project, DROPPED, {}, marker).reasonCode, REASON_CODE.HARNESS_FLAG_MISSING, 'marker');
+    assert.strictEqual(claudeDecision(project, DROPPED, {}, marker).reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'marker');
     assert.strictEqual(cursorVerdict(project, DROPPED, marker), 'deny', 'cursor marker');
-    assert.strictEqual(claudeVerdict(project, DROPPED, { isolation: 'worktree' }, marker), 'allow', 'marker with the flag');
+    assert.strictEqual(claudeVerdict(project, DROPPED, pinned(project), marker), 'allow', 'marker, pinned');
     assert.strictEqual(claudeVerdict(project, DROPPED, {}, plain), 'block', 'prose frame only: the truncated record cannot rule it out');
     assert.strictEqual(claudeVerdict(project, DROPPED, {}, 'Do the work.'), 'block', 'no identifiers: the truncated record cannot rule it out');
     assert.strictEqual(cursorVerdict(project, DROPPED, plain), 'deny', 'cursor, prose frame only');
@@ -351,11 +391,11 @@ describe('a truncated phase-level record: executor_types_truncated is read stric
   });
 });
 
-describe('the canonical dispatch marker makes any subagent_type an executor dispatch on gsd-executor\'s exact path', () => {
+describe('the canonical dispatch marker makes any subagent_type an executor dispatch on gsd-executor\'s exact path', FOSSIL, () => {
   const TYPES = ['gsd-executor', HINTED, 'acme-unlisted-executor'];
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-marker-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-marker-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -373,7 +413,7 @@ describe('the canonical dispatch marker makes any subagent_type an executor disp
       assert.strictEqual(decision.action, exec.action, type);
       assert.strictEqual(decision.reasonCode, exec.reasonCode, type);
       assert.strictEqual(cursorVerdict(project, type, marker), cursorVerdict(project, 'gsd-executor', marker), `cursor ${type}`);
-      assert.strictEqual(claudeVerdict(project, type, { isolation: 'worktree' }, marker), claudeVerdict(project, 'gsd-executor', { isolation: 'worktree' }, marker), `flag ${type}`);
+      assert.strictEqual(claudeVerdict(project, type, pinned(project), marker), claudeVerdict(project, 'gsd-executor', pinned(project), marker), `pinned ${type}`);
     }
   });
 
@@ -408,12 +448,12 @@ describe('the canonical dispatch marker makes any subagent_type an executor disp
   });
 });
 
-describe('every applicable candidate record names its executors, not only the newest one', () => {
+describe('every applicable candidate record names its executors, not only the newest one', FOSSIL, () => {
   const A = 'acme-a';
   const B = 'acme-b';
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-cands-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-cands-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -450,7 +490,7 @@ describe('every applicable candidate record names its executors, not only the ne
         assert.strictEqual(exec.action, 'block', `gsd-executor is blocked: ${text}`);
         const spec = claudeDecision(project, type, {}, text);
         assert.strictEqual(spec.action, 'block', `${type} ${text}`);
-        assert.strictEqual(spec.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING, `${type} ${text}`);
+        assert.strictEqual(spec.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, `${type} ${text}`);
         assert.strictEqual(cursorVerdict(project, type, text), 'deny', `cursor ${type} ${text}`);
       }
     }
@@ -472,13 +512,13 @@ describe('every applicable candidate record names its executors, not only the ne
   });
 });
 
-describe('every dispatch is classified against any recent record in the project', () => {
+describe('every dispatch is classified against any recent record in the project', FOSSIL, () => {
   const A = 'acme-a';
   const B = 'acme-b';
   const PHASELESS = 'Run the plan.';
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-phaseless-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-phaseless-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -504,9 +544,9 @@ describe('every dispatch is classified against any recent record in the project'
       assert.strictEqual(exec.action, 'block', 'gsd-executor is blocked');
       const spec = claudeDecision(project, type, {}, PHASELESS);
       assert.strictEqual(spec.action, 'block', `${type} claude`);
-      assert.strictEqual(spec.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING, `${type} reason`);
+      assert.strictEqual(spec.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, `${type} reason`);
       assert.strictEqual(cursorVerdict(project, type, PHASELESS), 'deny', `${type} cursor`);
-      assert.strictEqual(claudeVerdict(project, type, { isolation: 'worktree' }, PHASELESS), 'allow', `${type} with the flag`);
+      assert.strictEqual(claudeVerdict(project, type, pinned(project), PHASELESS), 'allow', `${type} pinned`);
     }
   });
 
@@ -1051,9 +1091,9 @@ describe('every dispatch is classified against any recent record in the project'
       assert.strictEqual(exec.action, 'block', 'gsd-executor is blocked');
       const spec = claudeDecision(project, A, {}, PHASE_ONLY);
       assert.strictEqual(spec.action, 'block', 'claude');
-      assert.strictEqual(spec.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING, 'reason');
+      assert.strictEqual(spec.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'reason');
       assert.strictEqual(cursorVerdict(project, A, PHASE_ONLY), 'deny', 'cursor');
-      assert.strictEqual(claudeVerdict(project, A, { isolation: 'worktree' }, PHASE_ONLY), 'allow', 'with the flag');
+      assert.strictEqual(claudeVerdict(project, A, pinned(project), PHASE_ONLY), 'allow', 'pinned');
     });
 
     test('a GSD role stays allowed', () => {
@@ -1139,7 +1179,7 @@ describe('every dispatch is classified against any recent record in the project'
   });
 });
 
-describe('reader-side GSD role predicate and deny-message names', () => {
+describe('reader-side GSD role predicate and deny-message names', FOSSIL, () => {
   test('isGsdRoleName parity: the reader set equals the MODEL_PROFILES keys other than gsd-executor, in both directions', () => {
     const { MODEL_PROFILES } = require('../gsd-core/bin/lib/model-profiles.cjs');
     const keys = Object.keys(MODEL_PROFILES);
@@ -1164,7 +1204,7 @@ describe('reader-side GSD role predicate and deny-message names', () => {
     const hostile = `${'x\n'.repeat(150)}`; // 300 characters over multiple lines
     let project;
     before(() => {
-      project = createFixture({ prefix: 'gsd-hinted-exec-name-', planning: true, git: true, projectDoc: false });
+      project = makeProject('gsd-hinted-exec-name-', { planning: true });
       fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
       writeSentinel(project);
     });
@@ -1206,13 +1246,13 @@ describe('reader-side GSD role predicate and deny-message names', () => {
   });
 });
 
-describe('cursor hook classifies a dispatch once across every workspace root', () => {
+describe('cursor hook classifies a dispatch once across every workspace root', FOSSIL, () => {
   const A = 'acme-a';
   let rootX;
   let rootY;
   before(() => {
     const mk = (prefix) => {
-      const p = createFixture({ prefix, planning: true, git: true, projectDoc: false });
+      const p = makeProject(prefix);
       fs.writeFileSync(path.join(p, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
       return p;
     };
@@ -1238,12 +1278,12 @@ describe('cursor hook classifies a dispatch once across every workspace root', (
   });
 });
 
-describe('the reader tolerates a writer\'s atomic rename and judges a record by file identity', () => {
+describe('the reader tolerates a writer\'s atomic rename and judges a record by file identity', FOSSIL, () => {
   const A = 'acme-a';
   const IDS = { phase: '02', plan: null };
   let project;
   before(() => {
-    project = createFixture({ prefix: 'gsd-hinted-exec-rename-', planning: true, git: true, projectDoc: false });
+    project = makeProject('gsd-hinted-exec-rename-', { planning: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   after(() => { cleanup(project); });
@@ -1428,7 +1468,7 @@ describe('the reader tolerates a writer\'s atomic rename and judges a record by 
       fs.chmodSync(dirPath(), 0o000);
       try {
         assert.strictEqual(claudeVerdict(project, 'gsd-executor'), 'block', 'claude: the recorded harness-worktree decision applies');
-        assert.strictEqual(claudeVerdict(project, 'gsd-executor', { isolation: 'worktree' }), 'allow', 'claude, with the flag');
+        assert.strictEqual(claudeVerdict(project, 'gsd-executor', pinned(project)), 'allow', 'claude, pinned');
         assert.strictEqual(cursorVerdict(project, 'gsd-executor'), 'deny', 'cursor');
       } finally {
         fs.chmodSync(dirPath(), 0o755);

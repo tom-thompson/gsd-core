@@ -2,7 +2,7 @@
 
 Decide whether every plan runs on `gsd-executor`, or whether a plan's `agent_hint:` may send it to another executor agent installed on your runtime. The setting is `workflow.agent_hint_routing`; it defaults to allowing installed executors.
 
-What a routed executor gets (model, effort, worktree isolation) and why: [About executor identity](../explanation/executor-identity.md#the-executor-policy). Setting reference: [`workflow.agent_hint_routing`](../CONFIGURATION.md).
+What a routed executor gets (model, effort, executor-checkout isolation) and why: [About executor identity](../explanation/executor-identity.md#the-executor-policy). Setting reference: [`workflow.agent_hint_routing`](../CONFIGURATION.md).
 
 ---
 

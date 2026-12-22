@@ -31,7 +31,7 @@ fix and returns `## FIX REJECTED BY GUARDRAIL`.
    mutant** means the test asserts the symptom, not the root cause, and the fix
    is **rejected**. `mutationScore = killed / totalValid`.
 
-3. **No-op / behavior-deleting detector** — inspect `git diff` of the fix. If
+3. **No-op / behavior-deleting detector** — inspect the diff of the fix (`fossil diff` for an uncommitted fix, `gsd_run vcs diff --from <before> --to <fix>` for a committed one). If
    the net change only **deletes** or short-circuits behavior (removed branches,
    early returns that skip logic, weakened assertions, comment-outs, blanket
    `return null`), the fix is **rejected** unless the `reasoning_checkpoint`
@@ -47,9 +47,10 @@ fix and returns `## FIX REJECTED BY GUARDRAIL`.
    gone. Proves *this* change is what fixed it. Must run **before** a fix is
    accepted. Requires a recorded repro (an automated test OR explicit manual
    steps written in the debug file); if no repro exists this signal cannot pass
-   and the case routes to the no-repro degradation row below. Revert uncommitted
-   fixes with `git stash`; revert committed fixes with `git revert -n` (no-edit,
-   no prompt). If the diff spans multiple unrelated hunks across files, that
+   and the case routes to the no-repro degradation row below. Set an uncommitted
+   fix aside with `gsd_run vcs stash --message <m>` (restore: `fossil stash pop`); back
+   out a committed fix with `fossil merge --backout <check-in>` (uncommitted; undo it
+   with `gsd_run vcs revert --all`). If the diff spans multiple unrelated hunks across files, that
    itself is a finding — the fix is not minimal; flag it.
 
 ## Graceful degradation (Gall's Law — each signal degrades onto the working agent)
@@ -121,11 +122,11 @@ the session resolved.
 ## Bounded subprocesses (CLAUDE.md gauntlet)
 
 The mutation check shells out to Stryker; revert-and-reconfirm shells out to
-git. Every such subprocess is **bounded** with a timeout (npm/Stryker: 60s per
-CLAUDE.md; git: 5–30s per the gauntlet). On timeout, the signal is recorded as
+fossil. Every such subprocess is **bounded** with a timeout (npm/Stryker: 60s per
+CLAUDE.md; fossil: 5–30s per the gauntlet). On timeout, the signal is recorded as
 `skipped — <reason> timed out` (logged, never a silent pass) and the guardrail
-proceeds on the remaining signals. Never run an unbounded Stryker or git op;
-never let a subprocess hang the debug session. Pass Stryker/git arguments as an
+proceeds on the remaining signals. Never run an unbounded Stryker or fossil op;
+never let a subprocess hang the debug session. Pass Stryker/fossil arguments as an
 **argv array**, never a shell-interpolated string.
 
 Scope Stryker to the changed lines (`--mutate` on the fix's diff hunk) and run

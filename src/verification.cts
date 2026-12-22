@@ -44,7 +44,8 @@ import scanPhasePlans = require('./plan-scan.cjs');
 import coreUtilsMod = require('./core-utils.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- planning-scope.cjs is an export= CommonJS module
 import planningScopeMod = require('./planning-scope.cjs');
-import { execGit, platformWriteSync } from './shell-command-projection.cjs';
+import { platformWriteSync } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
 import { splitLines, joinLines } from './text-lines.cjs';
 import { capCodeUnits } from './code-unit-cap.cjs';
 import { locateFrontmatterFence } from './frontmatter-fence.cjs';
@@ -1339,8 +1340,7 @@ function storedDigestMatches(
  * new file was never declared. This closes that gap the same way the
  * legacy mtime check always did: by re-scanning the LIVE directory (not the
  * declared list) for every current `*-PLAN.md`/`*-SUMMARY.md` and checking
- * each is represented in `coveredFiles` — matched by suffix (mirrors
- * `matchRequestedFile`'s convention) since `coveredFiles` holds
+ * each is represented in `coveredFiles` — matched by `/`-bounded suffix since `coveredFiles` holds
  * project-root-relative paths while the scan returns phase-relative
  * filenames. Returns the current plans/summaries the report never declared
  * (empty when every one is covered), so the stale diagnostic can name them (#4817); `null` when the
@@ -1368,96 +1368,46 @@ function uncoveredCurrentArtifacts(phaseDir: string, coveredFiles: readonly stri
 }
 
 /**
- * Match a git-emitted (repo-root-relative) path back to the caller's
- * phaseDir-relative request by exact match or `/`-bounded suffix — precise
- * enough that a root file and a nested `plans/` file can never collide (a plain
- * basename match could). Returns the original caller-form file string, or null.
- */
-function matchRequestedFile(gitPath: string, requested: string[], requestedPosix: string[]): string | null {
-  const g = toPosix(gitPath);
-  for (let i = 0; i < requested.length; i++) {
-    const want = requestedPosix[i];
-    if (g === want || g.endsWith('/' + want)) return requested[i];
-  }
-  return null;
-}
-
-/**
- * Parse `git log --format=%ct --name-only` output into file → most-recent commit
- * time (ms). Output is reverse-chronological, so a file's FIRST appearance
- * top-down is its latest commit. `%ct` headers are pure digits; path lines
- * contain a `.` (the `.md` extension) — so the two are unambiguous.
- */
-function parseCommitTimes(
-  stdout: string,
-  requested: string[],
-  requestedPosix: string[],
-): Map<string, number> {
-  const out = new Map<string, number>();
-  let currentCt: number | null = null;
-  for (const line of stdout.split('\n')) {
-    if (line.length === 0) continue;
-    if (/^\d+$/.test(line)) {
-      currentCt = Number.parseInt(line, 10);
-      continue;
-    }
-    if (currentCt === null) continue;
-    const rel = matchRequestedFile(line, requested, requestedPosix);
-    if (rel !== null && !out.has(rel)) out.set(rel, currentCt * 1000);
-  }
-  return out;
-}
-
-/**
- * Default resolver: two bounded git calls per phase (never one-per-file — #2348 /
- * "Unbounded Subprocesses"; readVerificationStatus runs per-phase in the
- * init/roadmap listing loops, so per-file spawning would fan out to P×(S+1)):
+ * Default resolver (ADR-XXXX, Fossil): a bounded, constant number of fossil
+ * calls per phase, never one per file (#2348 / "Unbounded Subprocesses";
+ * readVerificationStatus runs per phase in the init/roadmap listing loops).
  *
- *   1. `git log --first-parent --format=%ct --name-only -- <files…>` for commit
- *      times. `--first-parent` makes merge commits report their (first-parent)
- *      file lists — plain `--name-only` omits merge diffs, which would silently
- *      under-date content that landed via a conflict-resolving merge.
- *   2. `git diff --name-only HEAD -- <files…>` to drop any file whose working
- *      tree has diverged from HEAD: a committed-then-edited file must be timed by
- *      its mtime (the edit), never by its now-stale commit time.
+ *   1. `vcs.lastChangeTimes`: each file's last change along the current
+ *      check-in's primary-parent line, so a merge dates what it brought in.
+ *   2. `vcs.status`: drop any file the checkout has changed since, so a
+ *      committed-then-edited file is timed by its mtime (the edit).
  *
- * Paths pass after `--` so a dash-prefixed filename cannot be read as a flag. Any
- * non-answer (no repo, no commits, missing git) yields an empty map → the caller
- * times every file by mtime. Never throws. The per-phase file list is small (a
- * verification report + a handful of summaries), so the argv stays far below the
- * Windows 32K limit. `execGitFn` is injectable so the two-call error handling is
- * unit-testable without spawning git.
+ * `files` are relative to `phaseDir`. Any non-answer (no checkout, no
+ * check-ins, fossil missing) yields an empty map, so the caller times every
+ * file by mtime. Never throws. `deps` is the vcs seam, injectable for tests.
  */
-type ExecGitFn = typeof execGit;
-
 function defaultPhaseCleanCommitTimesMs(
   phaseDir: string,
   files: string[],
-  execGitFn: ExecGitFn = execGit,
+  deps: vcs.VcsDeps = {},
 ): Map<string, number> {
   if (files.length === 0) return new Map();
-  const requestedPosix = files.map(toPosix);
+  const root = vcs.findCheckoutRoot(phaseDir);
+  if (root === null) return new Map();
+  const prefix = toPosix(path.relative(root, path.resolve(phaseDir)));
+  const names = files.map((f) => path.posix.normalize(prefix === '' ? toPosix(f) : `${prefix}/${toPosix(f)}`));
+  const inside = names.filter((n) => !n.startsWith('../') && !path.posix.isAbsolute(n));
+  if (inside.length === 0) return new Map();
 
-  const logRes = execGitFn(['log', '--first-parent', '--format=%ct', '--name-only', '--', ...files], {
-    cwd: phaseDir,
+  const times = vcs.lastChangeTimes(root, inside, deps);
+  if (!times.ok || times.value.size === 0) return new Map();
+  // An inconclusive dirty check (as opposed to "ran and found nothing changed")
+  // cannot prove any file clean, so fail SAFE to mtime, as for a failed history
+  // read. Trusting possibly-stale commit times would mask a real edit. (#2348)
+  const changed = vcs.status(root, deps);
+  if (!changed.ok) return new Map();
+  const dirty = new Set(changed.value.filter((c) => c.status !== 'EXTRA').map((c) => toPosix(c.path)));
+
+  const commitTimes = new Map<string, number>();
+  files.forEach((file, i) => {
+    const ms = times.value.get(names[i]);
+    if (ms !== undefined && !dirty.has(names[i])) commitTimes.set(file, ms);
   });
-  if (logRes.error || logRes.exitCode !== 0 || logRes.stdout.length === 0) return new Map();
-  const commitTimes = parseCommitTimes(logRes.stdout, files, requestedPosix);
-  if (commitTimes.size === 0) return commitTimes;
-
-  // Drop dirty files (working tree ≠ HEAD) so their mtime is used instead. If the
-  // dirty-check itself is INCONCLUSIVE (git diff errored / non-zero — as opposed
-  // to "ran and reported no dirty files"), we cannot prove any file is clean, so
-  // fail SAFE: discard the commit times and let every file fall back to mtime,
-  // the same direction as a git-log failure. Trusting possibly-stale commit times
-  // here would silently mask a real edit (false "not stale"). (#2348)
-  const diffRes = execGitFn(['diff', '--name-only', 'HEAD', '--', ...files], { cwd: phaseDir });
-  if (diffRes.error || diffRes.exitCode !== 0) return new Map();
-  for (const line of diffRes.stdout.split('\n')) {
-    if (line.length === 0) continue;
-    const rel = matchRequestedFile(line, files, requestedPosix);
-    if (rel !== null) commitTimes.delete(rel);
-  }
   return commitTimes;
 }
 

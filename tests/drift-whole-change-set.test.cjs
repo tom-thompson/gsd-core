@@ -4,7 +4,7 @@
  *
  * Behaviour rows T1-T14, C1-C3 and the fast-check properties P1 / P2 with
  * their positive controls P1c / P2c. The library is driven in-process; the
- * CLI rows run `verify codebase-drift` in a temp git repository.
+ * CLI rows run `verify codebase-drift` in a temp Fossil checkout.
  *
  * Inverse-territory rule under test: an addition is drift OUTSIDE mapped
  * territory, a modification or deletion is drift INSIDE it; a rename is a
@@ -18,12 +18,45 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const fc = require('./helpers/fast-check-setup.cjs');
-const {
-  createTempGitProject,
-  cleanup,
-  runGsdTools,
-} = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { runGsdTools } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, headOf } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+
+// The CLI rows run in a real Fossil checkout (GSD manages Fossil projects only).
+const FOSSIL_SKIP = skipUnless('fossil');
+const fixtures = new Map(); // project dir -> fossil fixture
+
+function createFossilDir(prefix) {
+  const fx = createFossilProject({ prefix });
+  fixtures.set(fx.dir, fx);
+  return fx.dir;
+}
+
+function cleanupFossilDir(dir) {
+  cleanupFossilProject(fixtures.get(dir));
+  fixtures.delete(dir);
+}
+
+/** The env a gsd-tools run in `dir` needs so fossil sees the fixture's FOSSIL_HOME and user. */
+function fossilEnvOf(dir) {
+  const fx = fixtures.get(dir);
+  return { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user };
+}
+
+function fossil(dir, ...args) {
+  return fossilOrThrow(fixtures.get(dir), args, dir);
+}
+
+/** `git add -A && git commit`: manage every new file, forget every missing one, commit the lot. */
+function commitEverything(dir, message) {
+  fossil(dir, 'addremove', '--dotfiles');
+  fossil(dir, 'commit', '-m', message, '--no-warnings', '--nosync', '--hash');
+}
+
+function head(dir) {
+  return headOf(fixtures.get(dir));
+}
 
 const {
   detectDrift,
@@ -45,10 +78,6 @@ const WITHHELD_STATEMENT = 'path(s) withheld: not passed to the mapper or listed
 // [A-Za-z0-9_.-] (not starting with `-`), separated by `/`, no `..`.
 const SAFE = /^(?!.*\.\.)[A-Za-z0-9_.][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9_.][A-Za-z0-9_.-]*)*$/;
 const isSafe = (p) => typeof p === 'string' && SAFE.test(p);
-
-function git(cwd, ...args) {
-  return gitOrThrow(args, { cwd }).trim();
-}
 
 function docs(structure, extra = {}) {
   return { 'STRUCTURE.md': structure, ...extra };
@@ -600,16 +629,16 @@ describe('properties — the output seam admits only allowlisted path text (#492
 
 // ─── C1-C3, T8: the CLI layer ────────────────────────────────────────────────
 
-describe('verify codebase-drift CLI — whole change set (#5134)', () => {
+describe('verify codebase-drift CLI — whole change set (#5134)', { skip: FOSSIL_SKIP }, () => {
   let tmp;
   let codebaseDir;
 
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-drift-5134-');
+    tmp = createFossilDir('gsd-drift-5134-');
     codebaseDir = path.join(tmp, '.planning', 'codebase');
     fs.mkdirSync(codebaseDir, { recursive: true });
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupFossilDir(tmp));
 
   function write(rel, text) {
     const abs = path.join(tmp, rel);
@@ -618,8 +647,7 @@ describe('verify codebase-drift CLI — whole change set (#5134)', () => {
   }
 
   function commitAll(message) {
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', message);
+    commitEverything(tmp, message);
   }
 
   // Writes the map documents, stamps STRUCTURE.md at the current HEAD and
@@ -630,7 +658,7 @@ describe('verify codebase-drift CLI — whole change set (#5134)', () => {
     for (const doc of otherDocs) {
       fs.writeFileSync(path.join(codebaseDir, doc), `# ${doc}\n\nBody.\n`);
     }
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-09-30');
+    writeMappedCommit(structure, head(tmp), '2026-09-30');
     commitAll('map codebase');
   }
 
@@ -639,7 +667,7 @@ describe('verify codebase-drift CLI — whole change set (#5134)', () => {
   }
 
   function drift() {
-    const r = runGsdTools(['verify', 'codebase-drift'], tmp);
+    const r = runGsdTools(['verify', 'codebase-drift'], tmp, fossilEnvOf(tmp));
     assert.strictEqual(r.success, true, r.error);
     return JSON.parse(r.output);
   }
@@ -730,7 +758,7 @@ describe('verify codebase-drift CLI — whole change set (#5134)', () => {
     commitAll('seed');
     mapCodebase('# Codebase Structure\n\n- `src/`\n');
     fs.mkdirSync(path.join(tmp, 'newdir'));
-    git(tmp, 'mv', 'src/old.js', 'newdir/new.js');
+    fossil(tmp, 'mv', '--hard', 'src/old.js', 'newdir/new.js');
     commitAll('rename out of the mapped directory');
 
     const data = drift();
@@ -741,20 +769,13 @@ describe('verify codebase-drift CLI — whole change set (#5134)', () => {
   });
 
   test('T8: a copy is an addition of the new path only', () => {
-    git(tmp, 'config', 'diff.renames', 'copies');
     const body = Array.from({ length: 30 }, (_, i) => `line ${i} of the file`).join('\n') + '\n';
     write('src/a.js', body);
     commitAll('seed');
     mapCodebase('# Codebase Structure\n\n- `src/`\n');
-    const base = git(tmp, 'rev-parse', 'HEAD');
     write('src/a.js', body + 'appended\n');
     write('newdir/b.js', body + 'appended\n');
     commitAll('modify a source and copy it out of the mapped directory');
-    assert.match(
-      git(tmp, 'diff', '--name-status', base, 'HEAD'),
-      /^C\d+\tsrc\/a\.js\tnewdir\/b\.js$/m,
-      'precondition: git reported a copy line',
-    );
 
     const data = drift();
     assert.deepStrictEqual(data.elements, [
@@ -1041,17 +1062,17 @@ describe('chooseAffectedPaths and sanitizePaths — never produce the whole repo
   });
 });
 
-describe('verify codebase-drift CLI — display safety and document reads (#5134 review)', () => {
+describe('verify codebase-drift CLI — display safety and document reads (#5134 review)', { skip: FOSSIL_SKIP }, () => {
   let tmp;
   let codebaseDir;
   const win = process.platform === 'win32';
 
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-drift-5134r-');
+    tmp = createFossilDir('gsd-drift-5134r-');
     codebaseDir = path.join(tmp, '.planning', 'codebase');
     fs.mkdirSync(codebaseDir, { recursive: true });
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupFossilDir(tmp));
 
   function write(rel, text) {
     const abs = path.join(tmp, rel);
@@ -1060,8 +1081,7 @@ describe('verify codebase-drift CLI — display safety and document reads (#5134
   }
 
   function commitAll(message) {
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', message);
+    commitEverything(tmp, message);
   }
 
   function mapCodebase(structureBody, otherDocs = SEVEN_DOCS.filter((d) => d !== 'STRUCTURE.md')) {
@@ -1070,7 +1090,7 @@ describe('verify codebase-drift CLI — display safety and document reads (#5134
     for (const doc of otherDocs) {
       fs.writeFileSync(path.join(codebaseDir, doc), `# ${doc}\n\nBody.\n`);
     }
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-09-30');
+    writeMappedCommit(structure, head(tmp), '2026-09-30');
     commitAll('map codebase');
   }
 
@@ -1081,7 +1101,7 @@ describe('verify codebase-drift CLI — display safety and document reads (#5134
   // `expectedExit`: 0 for a delivered answer (a skip included), 69 (UNAVAILABLE) when the gate could not
   // read its evidence (#5170) — the payload is the same non-blocking skip either way.
   function drift(expectedExit = 0) {
-    const r = runGsdTools(['verify', 'codebase-drift'], tmp);
+    const r = runGsdTools(['verify', 'codebase-drift'], tmp, fossilEnvOf(tmp));
     assert.strictEqual(r.exitCode, expectedExit, r.error);
     return { data: JSON.parse(r.output), raw: r.output };
   }
@@ -1279,14 +1299,12 @@ describe('verify codebase-drift CLI — display safety and document reads (#5134
     for (let i = 0; i < 3; i++) write(`src/f${i}.js`, 'one\n');
     commitAll('seed');
     mapCodebase('# Codebase Structure\n\n- `src/`\n');
-    const base = git(tmp, 'rev-parse', 'HEAD');
+    fossil(tmp, 'settings', 'allow-symlinks', 'on');
     for (let i = 0; i < 3; i++) {
       fs.unlinkSync(path.join(tmp, `src/f${i}.js`));
       fs.symlinkSync('elsewhere.js', path.join(tmp, `src/f${i}.js`));
     }
     commitAll('turn the files into symlinks');
-    const status = git(tmp, 'diff', '--name-status', base, 'HEAD');
-    assert.match(status, /^T\tsrc\/f0\.js$/m, `precondition: git reported typechange lines, got ${JSON.stringify(status)}`);
 
     const { data } = drift();
     assert.strictEqual(data.action_required, true);
@@ -1305,41 +1323,37 @@ describe('verify codebase-drift CLI — display safety and document reads (#5134
 // MALFORMED config.json is "key absent" and writes NOTHING to stderr; and config is
 // workstream-aware through the resolver `config-get` shares (GSD_WORKSTREAM: the workstream's
 // config first, then the project root's).
-describe('verify codebase-drift: workflow.drift_threshold / drift_action through the gate-config reader (#5139)', () => {
+describe('verify codebase-drift: workflow.drift_threshold / drift_action through the gate-config reader (#5139)', { skip: FOSSIL_SKIP }, () => {
   const { runNode, assertSeamExit } = require('./helpers/process-seam.cjs');
   const { isolatedEnv } = require('./helpers/isolated-env.cjs');
   const TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
 
   let tmp;
-  beforeEach(() => { tmp = createTempGitProject('gsd-code-drift-cfg-'); });
-  afterEach(() => cleanup(tmp));
+  beforeEach(() => { tmp = createFossilDir('gsd-code-drift-cfg-'); });
+  afterEach(() => cleanupFossilDir(tmp));
 
   const writeFile = (rel, text) => {
     fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true });
     fs.writeFileSync(path.join(tmp, rel), text);
   };
-  const gitIn = (...args) => gitOrThrow(args, { cwd: tmp }).trim();
 
   /** A stamped map (docs under `planning`/codebase) with ONE mapped file edited past the stamp. */
   function mappedRepo(planning = '.planning') {
     writeFile('src/f0.js', 'one\n');
-    gitIn('add', '-A');
-    gitIn('commit', '-m', 'seed');
+    commitEverything(tmp, 'seed');
     for (const doc of SEVEN_DOCS) {
       writeFile(`${planning}/codebase/${doc}`, doc === 'STRUCTURE.md' ? '# Codebase Structure\n\n- `src/`\n' : `# ${doc}\n`);
     }
-    writeMappedCommit(path.join(tmp, planning, 'codebase', 'STRUCTURE.md'), gitIn('rev-parse', 'HEAD'), '2026-09-30');
-    gitIn('add', '-A');
-    gitIn('commit', '-m', 'map codebase');
+    writeMappedCommit(path.join(tmp, planning, 'codebase', 'STRUCTURE.md'), head(tmp), '2026-09-30');
+    commitEverything(tmp, 'map codebase');
     writeFile('src/f0.js', 'two\n');
-    gitIn('add', '-A');
-    gitIn('commit', '-m', 'edit a mapped file');
+    commitEverything(tmp, 'edit a mapped file');
   }
 
   function driftCli(workstream) {
     const r = runNode([TOOLS, 'verify', 'codebase-drift'], {
       cwd: tmp,
-      env: isolatedEnv({ home: tmp, override: { GSD_HOME: tmp, GSD_WORKSTREAM: workstream ?? '' } }),
+      env: isolatedEnv({ home: tmp, override: { GSD_HOME: tmp, GSD_WORKSTREAM: workstream ?? '', ...fossilEnvOf(tmp) } }),
     });
     assertSeamExit(assert, r, 0, 'verify codebase-drift failed');
     return { data: JSON.parse(r.stdout), stderr: r.stderr };

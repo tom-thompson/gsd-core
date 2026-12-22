@@ -41,7 +41,8 @@ const { hasNativeModelAliases } = modelResolver;
 import { resolveActiveRuntime } from './runtime-slash.cjs';
 import { normalizeConfiguredDefaultReviewers, INSTANCE_NAME_PATTERN, KNOWN_REVIEWER_SLUGS } from './review-reviewer-selection.cjs';
 import { migrateOnDisk } from './configuration.cjs';
-import { COMMIT_TIMEOUT_MAX_MS, isValidCommitTimeoutMs } from './git-commit-timeout.cjs';
+import { COMMIT_TIMEOUT_MAX_MS, isValidCommitTimeoutMs } from './vcs-commit-timeout.cjs';
+import * as vcs from './vcs.cjs';
 // #3760: the ADR-1411 out-of-band diagnostic. It lives here rather than inside
 // `migrateOnDisk` because `configuration.cjs` must stay loadable from an install
 // layout holding only itself plus its manifests (#3571) — see the note at the top
@@ -101,7 +102,7 @@ const SHIP_PR_BODY_TEMPLATE_TOKENS = new Set([
 ]);
 const SHIP_PR_BODY_SOURCE_RE = /^(ROADMAP|PLAN|SUMMARY|VERIFICATION|STATE|REQUIREMENTS|CONTEXT)\.md\s+##\s+[^\r\n#][^\r\n]*$/;
 
-/** Allowed values of `git.repo_tagging` (#5706): `single` is the default. */
+/** Allowed values of `vcs.repo_tagging` (#5706): `single` is the default. */
 const VALID_REPO_TAGGING_MODES: readonly string[] = Object.freeze(['single', 'per_repo']);
 
 /** Allowed values of `workflow.post_merge_gate` (#5822): `always` is the default. */
@@ -199,11 +200,11 @@ function assertKnownConfigKey(ctx: ProjectContext, kp: string): void {
 }
 
 /**
- * Is `value` an acceptable `git.protected_branches` list (#3552)?
+ * Is `value` an acceptable `vcs.protected_branches` list (#3552)?
  *
  * A non-empty array whose every element is a string with non-whitespace
  * content. Exported so a property test can pin this predicate against the
- * resolver's own per-entry filter in `git-base-branch.cts` — `config-set` must
+ * resolver's own per-entry filter in `vcs-default-branch.cts` — `config-set` must
  * only accept lists the resolver will honour in full, with nothing rejected.
  * The two are deliberately different shapes (all-or-nothing here, per-entry
  * there, because a direct file edit bypasses this check), so nothing keeps them
@@ -379,7 +380,7 @@ function planNewProjectConfig(userChoices: Record<string, unknown>): NewProjectC
     // WebRouter runs without an API key, so there is no key to detect: it is
     // off for every new project until the user sets webrouter_search: true.
     webrouter_search: false,
-    git: {
+    vcs: {
       branching_strategy: CONFIG_DEFAULTS.branching_strategy,
       create_tag: true,
       repo_tagging: 'single',
@@ -453,6 +454,7 @@ function planNewProjectConfig(userChoices: Record<string, unknown>): NewProjectC
   // Projects detect the runtime from the install path / .gsd-runtime marker.
   const safeDefaults = { ...userDefaults };
   delete safeDefaults['runtime'];
+  delete safeDefaults['git']; // merged into `vcs` below (ADR-XXXX)
   const activeRuntime = resolveActiveRuntime(choices);
   if (safeDefaults['resolve_model_ids'] === 'omit' && hasNativeModelAliases(activeRuntime)) {
     delete safeDefaults['resolve_model_ids'];
@@ -463,10 +465,12 @@ function planNewProjectConfig(userChoices: Record<string, unknown>): NewProjectC
     ...hardcoded,
     ...safeDefaults,
     ...choices,
-    git: {
-      ...hd['git'],
+    // ADR-XXXX: a `git` block in ~/.gsd/defaults.json predates the rename; `vcs` wins over it.
+    vcs: {
+      ...hd['vcs'],
       ...(ud['git'] || {}),
-      ...(ch['git'] || {}),
+      ...(ud['vcs'] || {}),
+      ...(ch['vcs'] || {}),
     },
     workflow: {
       ...hd['workflow'],
@@ -641,6 +645,21 @@ interface ConfigNewProjectOptions {
 }
 
 /**
+ * New projects in a Fossil checkout keep their planning docs in the Fossil wiki
+ * (ADR-XXXX §3, Phase 7b): `planning.store` defaults to "wiki" there unless the
+ * user chose a store. Outside a checkout the store stays unset (files). The
+ * mirror index is written by the first push (the planning-wiki-sync hook) or by
+ * `planning import`, which new-project/onboard run once the first docs exist.
+ */
+function applyNewProjectPlanningStore(ctx: ProjectContext, config: Record<string, unknown>, choices: Record<string, unknown>): void {
+  const chosen = isPlainObject(choices['planning']) && choices['planning']['store'] !== undefined;
+  if (chosen || vcs.findCheckoutRoot(ctx.projectRoot) === null) return;
+  const planning = isPlainObject(config['planning']) ? { ...config['planning'] } : {};
+  planning['store'] = 'wiki';
+  config['planning'] = planning;
+}
+
+/**
  * Command: create a fully-materialized .planning/config.json for a new project.
  *
  * Accepts user-chosen settings as a JSON string (the keys the user explicitly
@@ -690,6 +709,7 @@ function cmdConfigNewProject(ctx: ProjectContext, choicesJson: string | undefine
 
   const plan = planNewProjectConfig(checkedChoices);
   const config = plan.config;
+  applyNewProjectPlanningStore(ctx, config, checkedChoices);
 
   if (dryRun) {
     // The preview is CLI output, so secret keys are masked exactly as
@@ -1282,28 +1302,28 @@ function validateConfigValue(ctx: ProjectContext, kp: string, parsedValue: unkno
     }
   }
 
-  // #3086 — git.create_tag: boolean only
-  if (kp === 'git.create_tag') {
+  // #3086 — vcs.create_tag: boolean only
+  if (kp === 'vcs.create_tag') {
     if (typeof parsedValue !== 'boolean') {
-      error(`Invalid git.create_tag '${val}'. Must be a boolean (true or false).`);
+      error(`Invalid vcs.create_tag '${val}'. Must be a boolean (true or false).`);
     }
   }
 
-  if (kp === 'git.commit_timeout_ms') {
+  if (kp === 'vcs.commit_timeout_ms') {
     if (!isValidCommitTimeoutMs(parsedValue)) {
-      error(`Invalid git.commit_timeout_ms '${val}'. Must be a positive integer (milliseconds) up to ${COMMIT_TIMEOUT_MAX_MS}.`, ERROR_REASON.USAGE);
+      error(`Invalid vcs.commit_timeout_ms '${val}'. Must be a positive integer (milliseconds) up to ${COMMIT_TIMEOUT_MAX_MS}.`, ERROR_REASON.USAGE);
     }
   }
 
   // #5706 (epic #3628): per-repository milestone tagging mode, enum only.
-  if (kp === 'git.repo_tagging') assertEnumValue(parsedValue, val, VALID_REPO_TAGGING_MODES, 'git.repo_tagging');
+  if (kp === 'vcs.repo_tagging') assertEnumValue(parsedValue, val, VALID_REPO_TAGGING_MODES, 'vcs.repo_tagging');
 
   // #5822: post-merge gate cadence, enum only. A misspelt value would otherwise run the gate with no warning.
   if (kp === 'workflow.post_merge_gate') assertEnumValue(parsedValue, val, VALID_POST_MERGE_GATE_MODES, 'workflow.post_merge_gate');
 
-  if (kp === 'git.protected_branches') {
+  if (kp === 'vcs.protected_branches') {
     if (!isValidProtectedBranches(parsedValue)) {
-      error(`Invalid git.protected_branches '${val}'. Must be a non-empty array of non-empty branch names.`);
+      error(`Invalid vcs.protected_branches '${val}'. Must be a non-empty array of non-empty branch names.`);
     }
   }
 

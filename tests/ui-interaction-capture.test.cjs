@@ -710,52 +710,66 @@ function gitignoreGateFence() {
   return out;
 }
 
+// The gate writes Fossil ignore-glob entries (Fossil has no per-directory ignore file): the
+// checkout's local ignore-glob, or the versioned .fossil-settings/ignore-glob when the project
+// keeps one. It runs against a real repository with plain fossil (the auditor has no gsd_run).
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+
 function runGitignoreGate(t, seed) {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ui-gitignore-'));
-  t.after(() => cleanup(tmp));
+  const fx = createFossilRepo({ prefix: 'ui-ignore-gate-' });
+  t.after(() => cleanupFossilRepo(fx));
   if (seed !== undefined) {
-    fs.mkdirSync(path.join(tmp, '.planning', 'ui-reviews'), { recursive: true });
-    fs.writeFileSync(path.join(tmp, '.planning', 'ui-reviews', '.gitignore'), seed);
+    fs.mkdirSync(path.join(fx.main, '.fossil-settings'), { recursive: true });
+    fs.writeFileSync(path.join(fx.main, '.fossil-settings', 'ignore-glob'), seed);
   }
-  const script = path.join(tmp, 'gate.sh');
-  fs.writeFileSync(script, ['#!/bin/bash', 'set -e', ...gitignoreGateFence(), ''].join('\n'));
-  const run = () => spawnSync('bash', [script], { encoding: 'utf8', timeout: FENCE_RUN_TIMEOUT_MS, cwd: tmp });
-  const read = () => splitLines(fs.readFileSync(path.join(tmp, '.planning', 'ui-reviews', '.gitignore'), 'utf8')).filter(Boolean);
-  return { tmp, run, read };
+  const fence = gitignoreGateFence();
+  const script = path.join(fx.root, 'gate.sh');
+  fs.writeFileSync(script, ['#!/bin/bash', 'set -e', ...fence, ''].join('\n'));
+  const env = { ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user };
+  const run = () => spawnSync('bash', [script], { encoding: 'utf8', timeout: FENCE_RUN_TIMEOUT_MS, cwd: fx.main, env });
+  const localGlobs = () => {
+    const m = /^ignore-glob\s+\([a-z]+\)\s+(\S.*)$/m.exec(fossilOrThrow(fx, ['settings', 'ignore-glob']));
+    return m ? m[1].split(/[,\s]+/).filter(Boolean) : [];
+  };
+  const versioned = () => splitLines(fs.readFileSync(path.join(fx.main, '.fossil-settings', 'ignore-glob'), 'utf8')).filter(Boolean);
+  return { fx, run, localGlobs, versioned };
 }
 
-describe('gitignore gate (bash)', { skip: HAS_BASH ? false : 'bash not on PATH' }, () => {
-  const REQUIRED = ['*.png', '*.webp', '*.jpg', '*.jpeg', '*.gif', '*.bmp', '*.tiff', 'interaction/'];
+describe('ignore-glob gate (bash, fossil)', { skip: HAS_BASH ? skipUnless('fossil') : 'bash not on PATH' }, () => {
+  const REQUIRED = ['*.png', '*.webp', '*.jpg', '*.jpeg', '*.gif', '*.bmp', '*.tiff', 'interaction/*']
+    .map((p) => `.planning/ui-reviews/${p}`);
 
-  test('aFreshFileCoversTheImagesAndTheCaptureDirectory', (t) => {
+  test('aFreshCheckoutIgnoresTheImagesAndTheCaptureDirectoryLocally', (t) => {
     const g = runGitignoreGate(t);
     const r = g.run();
     assert.equal(r.status, 0, r.stderr);
-    assert.match(r.stdout, /Created \.planning\/ui-reviews\/\.gitignore/);
-    const lines = g.read();
-    for (const p of REQUIRED) assert.ok(lines.includes(p), `${p} must be ignored`);
-    assert.ok(lines.includes('interaction/'), 'snapshot.txt and console.txt are covered by the directory, not by an extension');
+    assert.ok(fs.existsSync(path.join(g.fx.main, '.planning', 'ui-reviews')), 'the capture directory exists');
+    const globs = g.localGlobs();
+    for (const p of REQUIRED) assert.ok(globs.includes(p), `${p} must be ignored`);
+    assert.ok(globs.includes('.planning/ui-reviews/interaction/*'), 'snapshot.txt and console.txt are covered by the directory, not by an extension');
+    assert.ok(!fs.existsSync(path.join(g.fx.main, '.planning', 'ui-reviews', '.gitignore')), 'no git ignore file is written');
   });
 
-  test('anExistingImageOnlyFileGainsTheCaptureDirectoryAndKeepsItsOwnLines', (t) => {
-    // The shape every project that ran an audit before interaction capture existed has on disk.
-    const seed = '# Screenshot files — never commit binary assets\n*.png\n*.webp\n*.jpg\n*.jpeg\n*.gif\n*.bmp\n*.tiff\n';
+  test('aVersionedIgnoreGlobGainsTheMissingLinesAndKeepsItsOwn', (t) => {
+    // A project that versions its ignore list: the versioned file overrides the local setting.
+    const seed = '# project ignores\n*.log\n.planning/ui-reviews/*.png\n';
     const g = runGitignoreGate(t, seed);
     const r = g.run();
     assert.equal(r.status, 0, r.stderr);
-    assert.doesNotMatch(r.stdout, /Created/, 'an existing file is upgraded in place, never recreated');
-    const lines = g.read();
-    assert.equal(lines[0], '# Screenshot files — never commit binary assets', 'the user\'s file keeps its own header');
-    assert.ok(lines.includes('interaction/'), 'a pre-existing file must not stay image-only');
-    assert.equal(lines.filter((l) => l === '*.png').length, 1, 'present patterns are not duplicated');
+    const lines = g.versioned();
+    assert.equal(lines[0], '# project ignores', 'the project keeps its own header');
+    assert.ok(lines.includes('*.log'), 'the project keeps its own globs');
+    for (const p of REQUIRED) assert.ok(lines.includes(p), `${p} must be added to the versioned ignore-glob`);
+    assert.equal(lines.filter((l) => l === '.planning/ui-reviews/*.png').length, 1, 'present patterns are not duplicated');
   });
 
   test('theGateIsIdempotent', (t) => {
     const g = runGitignoreGate(t);
     assert.equal(g.run().status, 0);
-    const once = g.read();
+    const once = g.localGlobs();
     assert.equal(g.run().status, 0);
-    assert.deepEqual(g.read(), once, 'a second run appends nothing');
+    assert.deepEqual(g.localGlobs(), once, 'a second run adds nothing');
   });
 });
 

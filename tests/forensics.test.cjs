@@ -76,15 +76,15 @@ describe('forensics workflow', () => {
   test('workflow gathers evidence from all data sources', () => {
     const content = fs.readFileSync(workflowPath, 'utf-8');
     const sources = [
-      'git log',
-      'git status',
+      'gsd_run vcs log',
+      'gsd_run vcs status',
       'STATE.md',
       'ROADMAP.md',
       'PLAN.md',
       'SUMMARY.md',
       'VERIFICATION.md',
       'SESSION_REPORT',
-      'worktree',
+      'gsd_run checkout list',
     ];
     for (const source of sources) {
       assert.ok(
@@ -263,7 +263,7 @@ describe('forensics fixture-based tests', () => {
     const planningExists = fs.existsSync(path.join(tmpDir, '.planning'));
     assert.strictEqual(planningExists, false, 'no .planning/ should exist');
 
-    // Forensics should still work with git data
+    // Forensics should still work with Fossil data
     const forensicsDir = path.join(tmpDir, '.planning', 'forensics');
     fs.mkdirSync(forensicsDir, { recursive: true });
     assert.ok(fs.existsSync(forensicsDir), 'forensics dir created on demand');

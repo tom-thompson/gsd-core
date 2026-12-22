@@ -11,7 +11,7 @@ Para contexto sobre quando o pipeline completo de fases vale o custo, consulte [
 | Situação | Comando |
 |-----------|---------|
 | Corrigir um bug, adicionar uma funcionalidade pequena ou qualquer tarefa que não possa ser resumida como uma única edição trivial | `/gsd-quick` |
-| Corrigir um erro de digitação, atualizar um valor de configuração, adicionar uma entrada ao `.gitignore` ou qualquer alteração que toque ≤ 3 arquivos e leve menos de um minuto | `/gsd-fast` |
+| Corrigir um erro de digitação, atualizar um valor de configuração, adicionar uma entrada ao `.fossil-settings/ignore-glob` ou qualquer alteração que toque ≤ 3 arquivos e leve menos de um minuto | `/gsd-fast` |
 | A tarefa tem incógnitas, precisa de pesquisa ou vai tocar em mais do que um punhado de arquivos | `/gsd-quick` com `--research` |
 
 **A regra prática:** se você hesitar por um momento sobre se a tarefa é trivial, use `/gsd-quick`. O `/gsd-fast` redireciona automaticamente para `/gsd-quick` se o escopo parecer não trivial.
@@ -78,7 +78,7 @@ O `/gsd-fast` faz o trabalho diretamente no contexto atual. Não há subagentes,
 
 ```bash
 /gsd-fast "fix typo in README"
-/gsd-fast "add .env to .gitignore"
+/gsd-fast "add .env to .fossil-settings/ignore-glob"
 ```
 
 Se você omitir a descrição, o GSD vai solicitá-la.
@@ -104,7 +104,7 @@ Após fazer a alteração, o `/gsd-fast` faz commit atomicamente e, se uma tabel
 | Verificação de plano | Não | Opcional (`--validate`) |
 | Verificação pós-execução | Não | Opcional (`--validate`) |
 | Fase de discussão | Não | Opcional (`--discuss`) |
-| Isolamento em worktree | Não | Sim (padrão) |
+| Isolamento em checkout Fossil | Não | Sim (padrão) |
 | Commits atômicos por tarefa | Commit único | Um por tarefa do plano |
 | Rastreamento no STATE.md | Linha acrescentada se a tabela existir | Sempre atualizado |
 | Artefatos em `.planning/quick/` | Não | Sim |

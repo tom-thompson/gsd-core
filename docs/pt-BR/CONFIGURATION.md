@@ -2,7 +2,7 @@
 
 Referência completa do esquema para `.planning/config.json`. Para tutoriais de configuração e guias orientados a tarefas, consulte o [índice da documentação](README.md).
 
-> Esquema completo de configuração, controles de fluxo de trabalho, perfis de modelo e opções de ramificação git. Para contexto de funcionalidades, consulte a [Referência de Funcionalidades](FEATURES.md).
+> Esquema completo de configuração, controles de fluxo de trabalho, perfis de modelo, opções de ramificação (`vcs.*`, Fossil), armazenamento de planejamento e tickets. Para contexto de funcionalidades, consulte a [Referência de Funcionalidades](FEATURES.md).
 
 ---
 
@@ -96,7 +96,7 @@ O GSD armazena as configurações do projeto em `.planning/config.json`. Criado 
     "max_concurrent_agents": 3,
     "min_plans_for_parallel": 2
   },
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "create_tag": true,
     "repo_tagging": "single",
@@ -239,8 +239,8 @@ Todos os controles de fluxo de trabalho seguem o padrão **ausente = habilitado*
 | `workflow.max_discuss_passes` | number | `3` | Número máximo de rodadas de perguntas na fase de discussão antes que o fluxo de trabalho pare de perguntar. Útil em modo headless/automático para evitar loops de discussão infinitos. |
 | `workflow.skip_discuss` | boolean | `false` | Quando `true`, `/gsd-autonomous` ignora totalmente a fase de discussão, escrevendo um CONTEXT.md mínimo a partir do objetivo de fase do ROADMAP. Útil para projetos onde as preferências do desenvolvedor estão totalmente capturadas em PROJECT.md/REQUIREMENTS.md. Adicionado na v1.28 |
 | `workflow.text_mode` | boolean | `false` | Substitui menus TUI de AskUserQuestion por listas numeradas em texto simples. Necessário para sessões remotas do Claude Code (modo `/rc`) onde menus TUI não são renderizados. Também pode ser definido por sessão com a flag `--text` na fase de discussão. Adicionado na v1.28 |
-| `workflow.use_worktrees` | boolean | `true` | Quando `false`, desabilita o isolamento de worktree git para execução paralela. Usuários que preferem execução sequencial ou cujo ambiente não suporta worktrees podem desabilitar isso. Adicionado na v1.31 |
-| `workflow.worktree_skip_hooks` | boolean | `false` | Quando `true`, os agentes executores no modo worktree passam `--no-verify` (ignorando hooks de pré-commit) e a validação de hook pós-onda é executada contra o resultado mesclado. Válvula de escape opt-in para projetos cujos hooks não podem ser executados em worktrees de agente. Padrão `false` executa hooks em cada commit (#2924). |
+| `workflow.use_worktrees` | boolean | `true` | Quando `true`, cada executor paralelo roda em seu próprio checkout Fossil (`gsd-tools checkout create`: um `fossil open` extra do mesmo arquivo de repositório, branch `gsd/<phase>-<plan>`, em `<pai-do-principal>/.gsd-checkouts/<nome-do-principal>/<plan>`), mesclado de volta para `trunk` sob o lock de planejamento. Quando `false`, os agentes executam sequencialmente no checkout principal, sem checkouts extras. A chave mantém o nome histórico. Adicionado na v1.31 |
+| `workflow.worktree_skip_hooks` | boolean | `false` | Quando `true`, os agentes executores em checkouts isolados passam `--no-verify` (ignorando os hooks `before-commit` do Fossil) e a validação de hook pós-onda é executada contra o resultado mesclado. Válvula de escape opt-in para projetos cujos hooks não podem ser executados nos checkouts de agente. Padrão `false` executa hooks em cada commit (#2924). |
 | `workflow.code_review` | boolean | `true` | Habilita os comandos `/gsd-code-review` e `/gsd-code-review --fix`. Quando `false`, os comandos saem com uma mensagem de gate de configuração. Adicionado na v1.34 |
 | `workflow.code_review_depth` | string | `standard` | Profundidade de revisão padrão para `/gsd-code-review`: `quick` (somente correspondência de padrão), `standard` (análise por arquivo) ou `deep` (entre arquivos com grafos de importação). Pode ser substituído por execução com `--depth=`. Adicionado na v1.34 |
 | `workflow.code_review_depth_overrides` | array | `[]` | Lista ordenada de regras `{ paths: string[], depth }` que aumentam a profundidade de `/gsd-code-review` para diretórios específicos, ex.: `[{ "paths": ["src/auth"], "depth": "deep" }]`. Cada `paths` da regra é comparado com o conjunto de arquivos alterados da revisão por prefixo de diretório com segmentos completos (`src/auth` corresponde a `src/auth/token.ts`, nunca a `src/authfoo/x.ts` ou `docs/src/auth/x.ts`); a comparação diferencia maiúsculas/minúsculas, como o git. Sintaxe glob (`*`, `?`) é um erro de configuração, não um atalho para prefixo. Um único arquivo correspondido eleva a profundidade de toda a revisão — a profundidade não é aplicada por arquivo. Ordem de resolução: flag `--depth=` → regra correspondente mais forte → `workflow.code_review_depth` → `standard`; uma regra correspondente prevalece mesmo quando seu nível é mais fraco que o padrão global. Uma regra malformada (`depth` inválido, sintaxe glob, caminho absoluto, segmento `..`, caminho vazio, `overrides` que não é array, regra que não é objeto, `paths` malformado) é um erro de configuração e a revisão é interrompida em vez de usar um valor padrão silenciosamente. A profundidade resolvida e a regra correspondente são exibidas na saída da revisão. Adicionado em #2554 |
@@ -348,8 +348,9 @@ As seguintes combinações de `mode`, `granularity`, `model_profile` e controles
 
 | Configuração | Tipo | Padrão | Descrição |
 |---------|------|---------|-------------|
-| `planning.commit_docs` | boolean | `true` | Define se os arquivos de `.planning/` são commitados no git |
-| `planning.pr_strict` | boolean | `false` | Modo de filtro para `/gsd-pr-branch`. `false` mantém o estado estrutural de planejamento (STATE.md, ROADMAP.md, MILESTONES.md, PROJECT.md, REQUIREMENTS.md, milestones/) no branch de PR; `true` remove todos os caminhos de `.planning/` |
+| `planning.store` | enum | (não definido) | `"wiki"` ou `"files"`. Com `"wiki"`, o wiki do Fossil é a fonte da verdade: `.planning/<path>.md` corresponde à página `GSD/<path>` (`GSD/Index` é um sumário gerado), e `.planning/` vira um espelho local excluído via ignore-glob (glob `.planning`) — os documentos de planejamento não ficam no checkout nem são commitados. `gsd-tools planning pull` preenche o espelho; o hook `gsd-planning-wiki-sync` envia cada Write/Edit para sua página; `planning push --check` falha nos gates se espelho e wiki divergirem. Não definido: `"wiki"` quando pull/import criou `.planning/.wiki-index.json`, senão `"files"`. Projetos Fossil novos usam `"wiki"`; projetos existentes ficam em `"files"` até `gsd-tools planning import`. `config.json`, estado local da máquina e caches sempre ficam locais |
+| `planning.commit_docs` | boolean | `true` | Define se os arquivos de `.planning/` são commitados no repositório Fossil (relevante com `planning.store: "files"`) |
+| `planning.pr_strict` | boolean | `false` | **Aposentado** junto com `gsd-pr-branch` (port para Fossil); nada mais lê esta chave. Descrição histórica: `false` mantém o estado estrutural de planejamento (STATE.md, ROADMAP.md, MILESTONES.md, PROJECT.md, REQUIREMENTS.md, milestones/) no branch de PR; `true` remove todos os caminhos de `.planning/` |
 | `planning.search_gitignored` | boolean | `false` | Adiciona `--no-ignore` em buscas amplas para incluir `.planning/` |
 | `planning.sub_repos` | array de strings | `[]` | Caminhos de sub-repositórios aninhados relativos à raiz do projeto. Quando definido, as ferramentas com reconhecimento de GSD limitam a busca de fase, resolução de caminho e operações de commit por sub-repo em vez de tratar o repositório externo como um monorepo |
 
@@ -359,14 +360,14 @@ Quando `sub_repos` está definido e `gsd-tools.cjs` ou `gsd-tools query` é invo
 
 1. Se o diretório inicial já possui seu próprio `.planning/`, ele é a raiz do projeto (sem subida).
 2. O pai possui `.planning/config.json` listando o segmento de nível superior do diretório inicial em `sub_repos` (ou o formato legado `planning.sub_repos`).
-3. O pai possui `.planning/config.json` com `multiRepo: true` legado e o diretório inicial está dentro de um repositório git.
-4. O pai possui `.planning/` e um ancestral até o pai candidato contém `.git` (fallback heurístico).
+3. O pai possui `.planning/config.json` com `multiRepo: true` legado e o diretório inicial está dentro de um checkout de repositório.
+4. O pai possui `.planning/` e um ancestral até o pai candidato é a raiz de um checkout de repositório (fallback heurístico).
 
 Se nenhum corresponder, o diretório inicial é retornado sem alteração. `--project-dir /caminho/para/workspace` explícito é idempotente sob esta resolução.
 
 ### Detecção Automática
 
-Se `.planning/` estiver em `.gitignore`, `commit_docs` é automaticamente `false` independentemente do config.json. Isso evita erros do git.
+Se `.planning/` estiver no `ignore-glob` do Fossil (arquivo versionado `.fossil-settings/ignore-glob` ou a configuração não versionada `fossil settings ignore-glob`), `commit_docs` é automaticamente `false` independentemente do config.json. Um `.gitignore` não tem efeito em projetos Fossil.
 
 ---
 
@@ -383,7 +384,7 @@ O hook guardião de injeção de prompt (`gsd-prompt-guard.js`) está sempre ati
 
 ### Configuração de Planejamento Privado
 
-Quando `planning.commit_docs` é `false` e `.planning/` está listado em `.gitignore`, o GSD trata os artefatos de planejamento como locais apenas. `planning.search_gitignored: true` garante que buscas amplas ainda incluam o diretório `.planning/` nesta configuração. Consulte [Configurar planejamento privado](how-to/configure-model-profiles.md) para os passos de configuração.
+Com `planning.store: "wiki"` os documentos de planejamento nunca ficam no checkout. Com `"files"`, quando `planning.commit_docs` é `false` e `.planning/` está no `ignore-glob` do Fossil (para deixar de versionar arquivos já commitados: `fossil forget .planning`, adicionar o glob e fazer check-in), o GSD trata os artefatos de planejamento como locais apenas. `planning.search_gitignored: true` garante que buscas amplas ainda incluam o diretório `.planning/` nesta configuração. Consulte [Configurar planejamento privado](how-to/configure-model-profiles.md) para os passos de configuração.
 
 ---
 
@@ -481,7 +482,7 @@ O namespace `plan_review.*` controla o guardião de deriva de plano, que verific
 |---------|------|---------|-------------|
 | `graphify.enabled` | boolean | `false` | Habilita o grafo de conhecimento do projeto. Quando `true`, `/gsd-graphify` constrói e consulta um grafo em `.planning/graphs/`. Adicionado na v1.36 |
 | `graphify.build_timeout` | number (segundos) | `300` | Segundos máximos permitidos para uma execução de `/gsd-graphify build` antes de abortar. Adicionado na v1.36 |
-| `graphify.auto_update` | boolean | `false` | **Opt-in (issue #3347).** Quando `true` (e `graphify.enabled` também é `true`), o hook PostToolUse incluído `hooks/gsd-graphify-update.sh` reconstrói automaticamente o grafo de conhecimento do projeto em um processo em segundo plano após `git commit/merge/pull/rebase --continue/cherry-pick` no branch padrão (substituição `git.base_branch`, senão `main`/`master`/`trunk`). O hook retorna instantaneamente; a reconstrução atualiza `.planning/graphs/{graph.json,graph.html,GRAPH_REPORT.md}` e escreve `.planning/graphs/.last-build-status.json` (`{ts, status: "running"\|"ok"\|"failed", exit_code, duration_ms, head_at_build}`). Bloqueado por PID, ciente de CI (`$CI` env suprime), aborta silenciosamente se `graphify` não estiver no `PATH`. Padrão `false` para que o comportamento existente não mude após atualização. |
+| `graphify.auto_update` | boolean | `false` | **Opt-in (issue #3347).** Quando `true` (e `graphify.enabled` também é `true`), o hook PostToolUse incluído `hooks/gsd-graphify-update.sh` reconstrói automaticamente o grafo de conhecimento do projeto em um processo em segundo plano após `git commit/merge/pull/rebase --continue/cherry-pick` no branch padrão (substituição `vcs.base_branch`, senão `main`/`master`/`trunk`). O hook retorna instantaneamente; a reconstrução atualiza `.planning/graphs/{graph.json,graph.html,GRAPH_REPORT.md}` e escreve `.planning/graphs/.last-build-status.json` (`{ts, status: "running"\|"ok"\|"failed", exit_code, duration_ms, head_at_build}`). Bloqueado por PID, ciente de CI (`$CI` env suprime), aborta silenciosamente se `graphify` não estiver no `PATH`. Padrão `false` para que o comportamento existente não mude após atualização. |
 
 #### Configuração para múltiplos desenvolvedores
 
@@ -492,7 +493,7 @@ Quando vários desenvolvedores reconstroem o grafo no mesmo repositório, `graph
 `/gsd-graphify status` relata dois sinais ortogonais de obsolescência:
 
 - **`stale`** (baseado em mtime, janela de 24 horas) — quando o arquivo do grafo foi gravado pela última vez. Útil quando graphify não é executado automaticamente.
-- **`commit_stale`** (baseado em commit, requer graphify v0.7+) — se o grafo foi construído contra o `git HEAD` atual. Confiável quando presente.
+- **`commit_stale`** (baseado em commit, requer graphify v0.7+) — se o grafo foi construído contra o check-in atual do checkout Fossil. Confiável quando presente.
   Tri-estado: `true` / `false` / `null`. `null` significa que o sinal não está disponível (grafo pré-v0.7, sem git ou commit inacessível) — use o flag de mtime como fallback.
 
 Um grafo construído por CI há alguns minutos contra um checkout antigo aparecerá como atualizado pelo mtime mas `commit_stale: true`. Apresente ambos ao responder perguntas de arquitetura.
@@ -544,19 +545,24 @@ Todos os quatro campos são **opcionais e aditivos** — arquivos STATE.md sem e
 
 ## Ramificação Git
 
+> O GSD gerencia apenas projetos Fossil; o título desta seção é histórico. A antiga seção `git.*` agora se chama `vcs.*` e é migrada automaticamente na primeira carga da configuração: cada `git.<key>` passa para `vcs.<key>`, e uma chave já definida em `vcs` prevalece.
+
 | Configuração | Tipo | Padrão | Descrição |
 |---------|------|---------|-------------|
-| `git.branching_strategy` | enum | `none` | `none`, `phase` ou `milestone` |
-| `git.base_branch` | string | `main` | O branch de integração a partir do qual os branches de fase/marco são criados e nos quais são mesclados de volta. Substitua quando seu repositório usar `master` ou um branch de release |
-| `git.create_tag` | boolean | `true` | Cria uma tag git (`v[X.Y]`) na conclusão do marco. Defina como `false` para projetos com seu próprio fluxo de release |
-| `git.repo_tagging` | enum | `single` | Modo de tagging do marco (#5706): `single` ou `per_repo`. `single` é o comportamento existente. `per_repo` faz um projeto multi-repo registrar um release por repositório configurado (veja a seção "Mapeamento de release por repositório" abaixo). Independente de `git.create_tag`; `git.create_tag: false` com `per_repo` registra o mapa e não cria nenhuma tag. Um valor inválido em um `config.json` editado manualmente é lido como `single` |
-| `git.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | Template de nome de branch para estratégia de fase |
-| `git.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | Template de nome de branch para estratégia de marco |
-| `git.quick_branch_template` | string ou null | `null` | Template opcional de nome de branch para tasks `/gsd-quick` |
+| `vcs.branching_strategy` | enum | `none` | `none`, `phase` ou `milestone` |
+| `vcs.base_branch` | string ou null | `null` (detecção automática) | O branch de integração a partir do qual os branches de fase/marco são criados e nos quais são mesclados de volta. Quando `null`, usa a configuração `main-branch` do repositório Fossil, com fallback para `trunk` |
+| `vcs.protected_branches` | array de strings | (nenhum) | Branches compartilhados adicionais que disparam avisos de branch protegido no execute-phase e no ship |
+| `vcs.allow_default_branch_commits` | boolean | `false` | Permite que um executor sequencial faça check-in no branch padrão/protegido |
+| `vcs.commit_timeout_ms` | integer | `30000` | Timeout em ms (1–3600000) para cada `fossil commit`; aumente para hooks `before-commit` lentos |
+| `vcs.create_tag` | boolean | `true` | Cria uma tag Fossil (`fossil tag add`, `v[X.Y]`) na conclusão do marco. Defina como `false` para projetos com seu próprio fluxo de release |
+| `vcs.repo_tagging` | enum | `single` | Modo de tagging do marco (#5706): `single` ou `per_repo`. `single` é o comportamento existente. `per_repo` faz um projeto multi-repo registrar um release por repositório configurado (veja a seção "Mapeamento de release por repositório" abaixo). Independente de `vcs.create_tag`; `vcs.create_tag: false` com `per_repo` registra o mapa e não cria nenhuma tag. Um valor inválido em um `config.json` editado manualmente é lido como `single` |
+| `vcs.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | Template de nome de branch para estratégia de fase |
+| `vcs.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | Template de nome de branch para estratégia de marco |
+| `vcs.quick_branch_template` | string ou null | `null` | Template opcional de nome de branch para tasks `/gsd-quick` |
 
 ### Mapeamento de release por repositório
 
-Um projeto multi-repo pode registrar qual release cada repositório publicou para um marco. O registro é um mapa de release (release map): um array JSON fornecido a `milestone complete <version> --release-map <file>` e arquivado pelo valor registrado. `git.repo_tagging` seleciona o modo de tagging; `init complete-milestone` o expõe como `repo_tagging`, ao lado de `sub_repos` (os repositórios configurados, possivelmente vazio).
+Um projeto multi-repo pode registrar qual release cada repositório publicou para um marco. O registro é um mapa de release (release map): um array JSON fornecido a `milestone complete <version> --release-map <file>` e arquivado pelo valor registrado. `vcs.repo_tagging` seleciona o modo de tagging; `init complete-milestone` o expõe como `repo_tagging`, ao lado de `sub_repos` (os repositórios configurados, possivelmente vazio).
 
 Cada entrada do mapa de release tem estes campos:
 
@@ -571,7 +577,7 @@ Cada entrada do mapa de release tem estes campos:
 
 Cada campo de texto é limitado a 200 caracteres e um mapa a 256 entradas. Campos desconhecidos são rejeitados. Uma entrada é arquivada como registrada: nunca é filtrada contra `planning.sub_repos`, então um repositório que foi ignorado, não lançado ou não está mais configurado permanece no mapa. O arquivo guarda os valores brutos em `.planning/milestones/<version>-RELEASE-MAP.json` (`{ "version", "entries" }`), e a entrada de MILESTONES.md ganha uma tabela **Release mapping:** com os valores escapados para markdown. Um marco arquivado sem mapa não é afetado.
 
-A versão de marco do GSD nomeia o trabalho planejado em `.planning/`; ela pode diferir da versão de release de cada repositório, e os repositórios não precisam compartilhar uma única sequência. Com `git.repo_tagging: per_repo` e `sub_repos` não vazio, `/gsd-complete-milestone` coleta o mapa, verifica cada tag solicitada antes de criar qualquer uma, cria as tags (`milestone release-tags`), arquiva o mapa e faz uma pergunta separada por repositório, nomeando o repositório e seu remote, antes de enviar uma tag. Nada é enviado por padrão. Veja [Como marcar um marco multi-repo](../how-to/tag-a-multi-repo-milestone.md).
+A versão de marco do GSD nomeia o trabalho planejado em `.planning/`; ela pode diferir da versão de release de cada repositório, e os repositórios não precisam compartilhar uma única sequência. Com `vcs.repo_tagging: per_repo` e `sub_repos` não vazio, `/gsd-complete-milestone` coleta o mapa, verifica cada tag solicitada antes de criar qualquer uma, cria as tags (`milestone release-tags`), arquiva o mapa e faz uma pergunta separada por repositório, nomeando o repositório e seu remote, antes de enviar uma tag. Nada é enviado por padrão. Veja [Como marcar um marco multi-repo](../how-to/tag-a-multi-repo-milestone.md).
 
 ### Comparação de Estratégias
 
@@ -593,19 +599,35 @@ A versão de marco do GSD nomeia o trabalho planejado em `.planning/`; ela pode 
 Exemplo de ramificação para task rápida:
 
 ```json
-"git": {
+"vcs": {
   "quick_branch_template": "gsd/quick-{num}-{slug}"
 }
 ```
 
 ### Opções de Merge na Conclusão do Marco
 
-| Opção | Comando Git | Resultado |
+| Opção | Comando Fossil | Resultado |
 |--------|-------------|--------|
-| Squash merge (recomendado) | `git merge --squash` | Commit único e limpo por branch |
-| Merge com histórico | `git merge --no-ff` | Preserva todos os commits individuais |
-| Deletar sem merge | `git branch -D` | Descarta o trabalho do branch |
+| Mesclar e fechar (recomendado) | `fossil merge` + `fossil commit` + `fossil branch close` | Check-in de mesclagem no branch base; o branch é fechado |
+| Mesclar, manter aberto | `fossil merge` + `fossil commit` | Check-in de mesclagem; o branch continua aberto |
+| Fechar sem mesclar | `fossil branch close` | O trabalho do branch não entra no branch base (os check-ins permanecem no repositório) |
 | Manter branches | (nenhum) | Tratamento manual posterior |
+
+O Fossil não tem squash merge e nunca exclui branches: uma mesclagem é sempre registrada como check-in de mesclagem, e um branch é fechado em vez de excluído.
+
+---
+
+## Configurações de Tickets
+
+Tickets Fossil no esquema versionado do GSD (`/gsd-tickets`, diretrizes em `gsd-core/references/ticketing.md`).
+
+| Configuração | Tipo | Padrão | Descrição |
+|---------|------|---------|-------------|
+| `tickets.agent_assignee` | string | `clanker` | Usuário Fossil que é o responsável/fila de trabalho do agente (criado por `tickets apply`) |
+| `tickets.extra_assignees` | array de strings | `[]` | Responsáveis adicionais oferecidos na lista de atribuição |
+| `tickets.external_categories` | array de strings | `["bug", "chore", "ops", "support", "research"]` | Categorias para tickets externos |
+| `tickets.auto_create` | array de strings | `["phase", "plan", "uat-gap", "todo", "backlog"]` | Tipos de item para os quais os workflows criam tickets automaticamente |
+| `tickets.schema_version` | integer | (gravado) | Versão do esquema instalada; gravada por `tickets apply/migrate`, não edite manualmente |
 
 ---
 

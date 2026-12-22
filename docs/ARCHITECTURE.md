@@ -27,6 +27,8 @@ GSD Core is a **meta-prompting framework** that sits between the user and AI cod
 3. **Spec-driven development** — Requirements → research → plans → execution → verification pipeline
 4. **State management** — Persistent project memory across sessions and context resets
 
+From 2.0 on, the projects GSD manages are **Fossil** repositories ([ADR-XXXX](adr/XXXX-fossil-vcs-port.md)). Planning docs live in the repository's wiki, status and assignment live in its tickets, and parallel executors work in separate Fossil checkouts. Git support was removed; [Migrating from git to Fossil](migration/git-to-fossil.md) covers existing projects.
+
 ```
 ┌──────────────────────────────────────────────────────┐
 │                      USER                            │
@@ -58,9 +60,10 @@ GSD Core is a **meta-prompting framework** that sits between the user and AI cod
 └──────────────────────┬───────────────────────────────┘
                        │
 ┌──────────────────────▼───────────────────────────────┐
-│              FILE SYSTEM (.planning/)                 │
-│   PROJECT.md | REQUIREMENTS.md | ROADMAP.md          │
-│   STATE.md | config.json | phases/ | research/       │
+│      .planning/ (local mirror)  ⇄  FOSSIL REPOSITORY  │
+│   PROJECT.md | ROADMAP.md | STATE.md | phases/ …     │
+│     ⇄ wiki pages GSD/…   tickets   check-ins         │
+│   config.json, locks, caches: local only             │
 └──────────────────────────────────────────────────────┘
 ```
 
@@ -83,11 +86,13 @@ Workflow files (`gsd-core/workflows/*.md`) never do heavy lifting. They:
 
 ### 3. File-Based State
 
-All state lives in `.planning/` as human-readable Markdown and JSON. No database, no server, no external dependencies. This means:
+Agents read and write state in `.planning/` as human-readable Markdown and JSON. No server and no external dependencies beyond Fossil itself. This means:
 
 - State survives context resets (`/clear`)
 - State is inspectable by both humans and agents
-- State can be committed to git for team visibility
+- State is shared through the Fossil repository. With the wiki store (`planning.store: "wiki"`, the default for new projects), `.planning/` is a local mirror that Fossil ignores. Each `.planning/<path>.md` is the wiki page `GSD/<path>`: `gsd-tools planning pull` fills the mirror, the `gsd-planning-wiki-sync` hook writes every edit through, and a push is refused when the page changed since the last pull. Every checkout opens the same repository file, so every executor sees the same pages. `config.json`, machine-local state and caches stay local files.
+
+Status and assignment are owned by Fossil tickets under a versioned GSD schema (`gsd-tools tickets …`, [ticketing guidelines](../gsd-core/references/ticketing.md)). Tickets assigned to `clanker` are the agent's work queue.
 
 ### 4. Absent = Enabled
 
@@ -98,7 +103,7 @@ Workflow feature flags follow the **absent = enabled** pattern. If a key is miss
 Multiple layers prevent common failure modes:
 
 - Plans are verified before execution (plan-checker agent)
-- Execution produces atomic commits per task
+- Execution produces atomic Fossil check-ins per task (`fossil commit` with an explicit file list; Fossil has no staging index)
 - Post-execution verification checks against phase goals
 - UAT provides human verification as final gate
 
@@ -381,7 +386,7 @@ The orchestrator reads `context_window` from config (`gsd-tools.cjs config-get c
 
 #### Parallel Commit Safety
 
-Parallel executors in one wave skip pre-commit hooks (the orchestrator validates once per wave) and serialize `STATE.md` writes behind a lockfile; see [Multi-agent orchestration](explanation/multi-agent-orchestration.md).
+Each parallel executor works in its own `fossil open` checkout of the one repository file, on its own `gsd/<phase>-<plan>` branch. GSD creates these checkouts itself with `gsd-tools checkout create`, including on hosts whose harness has a worktree primitive, because that primitive only works for git. Each checkout carries a `.gsd-checkout.json` marker that names the main checkout. `gsd-tools checkout merge` and `checkout cleanup-wave` merge the branches back into trunk one at a time, and `STATE.md` writes are serialized behind a lockfile. `checkout remove` and the stale-checkout prune never discard uncommitted work (`src/checkout-safety.cts`). See [Multi-agent orchestration](explanation/multi-agent-orchestration.md).
 
 #### The STATE.md Write Path
 
@@ -463,7 +468,7 @@ state planned-phase → STATE.md (Planned/Ready to execute)
     ▼
 execute-phase (context reduction: truncated prompts, cache-friendly ordering)
     ├── Wave analysis (dependency grouping)
-    ├── Executor per plan → code + atomic commits
+    ├── Executor per plan (own Fossil checkout) → code + atomic check-ins, merged into trunk
     ├── SUMMARY.md per plan
     └── Verifier → VERIFICATION.md
         └── Decision coverage gate (CONTEXT.md decisions → shipped artifacts, NON-BLOCKING — #2492)
@@ -493,9 +498,9 @@ UI-SPEC.md (per phase) ───────────────────
 
 ### Post-Execute Codebase Drift Gate (#2003)
 
-After the last wave of `/gsd-execute-phase` commits, the workflow runs a
+After the last wave of `/gsd-execute-phase` check-ins, the workflow runs a
 non-blocking `codebase_drift_gate` step (between `schema_drift_gate` and
-`verify_phase_goal`). It compares the diff `last_mapped_commit..HEAD`
+`verify_phase_goal`). It compares the diff from `last_mapped_commit` to the current check-in
 against `.planning/codebase/STRUCTURE.md` and counts these
 structural elements:
 
@@ -534,6 +539,8 @@ The installer (`bin/install.js`, ~10,700 lines) handles:
 7. **Patch backup** — Since v1.17, backs up locally modified files to `gsd-local-patches/` for `/gsd-update --reapply`
 8. **Manifest tracking** — Writes `gsd-file-manifest.json` for clean uninstall. The manifest also records which `runtime` and which `scope` (`global`/`local`) wrote it, under a `manifestVersion` schema field, so a reader can answer "which surfaces are installed, at which scopes" without inferring it from the directory the file sits in ([ADR 2866](adr/2866-install-surface-resolution.md), #2872). Manifests written before that carry no such fields and are read without error — no reinstall is required. See [Installer Migrations → File Manifest](installer-migrations.md#file-manifest)
 9. **Uninstall mode** — `--uninstall` removes all GSD files, hooks, and settings
+
+Before installing, the installer checks that `fossil` 2.29 or later is on `PATH` and stops with a clear message if it is not. The check lives in `fossil-requirement.cjs`, and `GSD_SKIP_FOSSIL_CHECK=1` skips it for CI images that test only the installer plumbing.
 
 `installRuntimeArtifacts` (`install-engine.cjs`) returns the executed plan it ran — per kind, per
 scope, including on the combined OpenCode/Kilo family path, which previously early-returned `void` —

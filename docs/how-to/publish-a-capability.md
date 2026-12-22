@@ -4,9 +4,7 @@ This guide is for capability authors who want to distribute their work so other 
 
 Before publishing, make sure your capability works locally by following [Develop a Capability](./develop-a-capability.md).
 
-When publishing a Git SHA pin, use a complete 40- or 64-hex object ID and a server
-that permits fetching that object under its unadvertised-object policy. Typed pins
-fail without fallback when the server refuses the fetch.
+Git sources (including SHA pins) are no longer accepted: GSD manages Fossil projects only. Publish an npm package or a tarball release with its integrity hash.
 
 ---
 
@@ -41,7 +39,7 @@ If you need to offer a graceful downgrade path for users on older GSD versions, 
 }
 ```
 
-`compatVersions` is only meaningful when your distribution channel enumerates available versions (a registry or a package feed). For Git and tarball releases, the installer downloads the version you point to directly.
+`compatVersions` is only meaningful when your distribution channel enumerates available versions (a registry or a package feed). For tarball releases, the installer downloads the version you point to directly.
 
 ### Author and provenance fields (recommended)
 
@@ -93,28 +91,7 @@ Validation checks the manifest's *shape*. It does not read your skill bodies —
 
 ## Choose a distribution channel
 
-### Git repository (recommended for open-source capabilities)
-
-Push your capability to a public Git host. Tag each release:
-
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-Consumers install by pointing at the tag:
-
-```bash
-gsd capability install https://github.com/your-org/gsd-cap-example.git#v1.0.0
-```
-
-For a reproducible pin that cannot be moved, consumers can use a commit SHA instead:
-
-```bash
-gsd capability install https://github.com/your-org/gsd-cap-example.git#sha:0123456789abcdef0123456789abcdef01234567
-```
-
-Publish release notes on your Git host so users know what changed between versions.
+GSD no longer installs from a git repository URL (GSD manages Fossil projects only). Publish a tarball release, with its integrity hash, or an npm package.
 
 ### npm package
 
@@ -136,7 +113,7 @@ A version range is also accepted:
 gsd capability install npm:@your-org/gsd-cap-example@^1.0.0
 ```
 
-### Tarball release
+### Tarball release (recommended)
 
 Build a tarball of the capability directory and attach it to a GitHub release or host it on any HTTPS URL:
 

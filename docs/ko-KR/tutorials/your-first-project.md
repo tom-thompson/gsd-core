@@ -1,6 +1,6 @@
 # 첫 번째 프로젝트
 
-이 튜토리얼에서는 GSD Core를 설치하고, 간단한 커맨드라인 할 일(to-do) 앱을 처음부터 만들어봅니다 — 하나의 단계(phase), 하나의 PR, 그리고 전체 루프를 경험합니다. 튜토리얼이 끝나면 핵심 단계 루프의 모든 명령어를 최소 한 번씩 실행해보고, 각 명령어가 생성하는 계획 산출물도 확인하게 됩니다.
+이 튜토리얼에서는 GSD Core를 설치하고, 간단한 커맨드라인 할 일(to-do) 앱을 처음부터 만들어봅니다 — 하나의 단계(phase), `trunk`로의 출시 한 번, 그리고 전체 루프를 경험합니다. 튜토리얼이 끝나면 핵심 단계 루프의 모든 명령어를 최소 한 번씩 실행해보고, 각 명령어가 생성하는 계획 산출물도 확인하게 됩니다.
 
 ---
 
@@ -13,10 +13,11 @@
 ## 사전 준비
 
 - **Node.js 18 이상** — `node --version`이 `v18.x.x` 이상을 출력해야 합니다.
+- **Fossil 2.29 이상** — `fossil version`이 `2.29` 이상을 출력하고 `PATH`에 있어야 합니다.
 - **Claude Code** — 사용하려는 프로젝트 디렉터리에서 열어둡니다.
 - 초기 설치를 위한 인터넷 연결.
 
-그 외 도구는 필요하지 않습니다. GSD Core는 다음 단계에서 설치합니다.
+그 외 도구는 필요하지 않습니다. GSD Core는 다음 단계에서 설치합니다. GSD는 Fossil 프로젝트만 관리하며, 저장소를 직접 만들 필요는 없습니다: `/gsd-new-project`가 아직 체크아웃이 아닌 디렉터리에 `fossil init`과 `fossil open`을 실행하고 저장소 파일을 그 옆(상위 디렉터리의 `gsd-todo-tutorial.fossil`)에 둡니다. 이미 git 저장소가 있다면 먼저 마이그레이션하세요: [git에서 Fossil로 마이그레이션](../../migration/git-to-fossil.md).
 
 ---
 
@@ -256,17 +257,18 @@ All 3 checks passed. Phase 1 verified.
 /gsd-ship 1
 ```
 
-GSD Core가 자동 생성된 본문으로 풀 리퀘스트를 생성합니다. PR 본문에는 항상 요약(Summary), 변경 사항(Changes), 요구사항 반영(Requirements Addressed), 검증(Verification), 핵심 결정사항(Key Decisions)이 포함됩니다.
+GSD Core가 남은 파일을 커밋하고, 작업 브랜치를 `trunk`에 병합하며(병합 체크인의 코멘트는 자동 생성된 출시 노트: 요약(Summary), 변경 사항(Changes), 요구사항 반영(Requirements Addressed), 검증(Verification), 핵심 결정사항(Key Decisions)), 저장소에 원격이 있으면 `fossil sync`를 실행합니다. Fossil에는 풀 리퀘스트가 없습니다.
 
 다음과 같이 표시됩니다:
 
 ```text
-Pull request created: https://github.com/your-org/your-repo/pull/1
+## ✓ Phase 01: core-cli — Shipped
 
-Title: feat(phase-1): core CLI — add / list / done commands
+Merged: <work branch> → trunk as <check-in>   (or "committed on trunk" when you worked on trunk)
+Sync: local only — no remote
 ```
 
-이것이 하나의 단계(phase)에 대한 아이디어부터 PR 머지까지의 전체 루프입니다.
+이것이 하나의 단계(phase)에 대한 아이디어부터 `trunk` 출시까지의 전체 루프입니다.
 
 ---
 
@@ -278,7 +280,7 @@ Title: feat(phase-1): core CLI — add / list / done commands
 - `/gsd-plan-phase`가 병렬 리서처를 생성하고 원자적 태스크 계획을 만드는 방법.
 - `/gsd-execute-phase`가 해당 계획을 병렬 웨이브로 실행하고 각 태스크를 커밋하는 방법.
 - `/gsd-verify-work`가 성공 기준을 하나씩 확인하고 필요 시 수정 계획을 생성하는 방법.
-- `/gsd-ship`이 검증된 단계를 풀 리퀘스트로 전환하는 방법.
+- `/gsd-ship`이 검증된 단계를 `trunk`에 병합하고 동기화하는 방법.
 
 멀티 단계 프로젝트의 경우 각 단계마다 Step 4–8을 반복한 다음, `/gsd-progress --next`를 실행해 GSD Core가 다음 단계를 자동으로 감지하도록 합니다.
 

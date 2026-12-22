@@ -341,21 +341,20 @@ interface Disclosure {
   missingArtifacts: string[];
   /**
    * #3514 (epic #1900 F21c): what pinned the source content before staging — 'pinned' (a verified
-   * sha512 `--integrity` pin), 'commit-pinned' (a git source checked out at a `#sha:<40-hex>`
-   * commit), or 'unverified' (no pin). PROMPT-ONLY: set by evaluateInstallTrust when the caller
+   * sha512 `--integrity` pin) or 'unverified' (no pin). PROMPT-ONLY: set by evaluateInstallTrust when the caller
    * supplies `integrityPin`, rendered by summarizeDisclosure, and deliberately EXCLUDED from
    * `disclosureSignature` — consent's content binding is `bundleContentHash` (#1459), and a
    * rendered line must never read as a changed executable set (which would fire a spurious
    * re-consent on every upgrade). Mirrors the instructionSurfaces exclusion precedent (ADR-2363
    * D4) one field over.
    */
-  integrityStatus?: 'pinned' | 'commit-pinned' | 'unverified';
+  integrityStatus?: 'pinned' | 'unverified';
 }
 
 type StrictKnownRegistries = string[] | null | undefined;
 
 interface ParsedSpec {
-  kind: 'registry' | 'git' | 'npm' | 'tarball' | 'local';
+  kind: 'registry' | 'npm' | 'tarball' | 'local';
   raw: string;
   target: string;
   ref?: string;
@@ -391,12 +390,11 @@ interface InstallTrustArgs {
   resolveHost?: ReviewerHostResolver;
   /**
    * #3514 (epic #1900 F21c): what kind of pin the source content carries — 'sha512' (a supplied
-   * `--integrity` pin, verified by the resolver before the verdict runs), 'git-commit' (a git
-   * source pinned by `#sha:<40-hex-commit>`), or 'none'. Optional: absent ⇒ the disclosure
+   * `--integrity` pin, verified by the resolver before the verdict runs) or 'none'. Optional: absent ⇒ the disclosure
    * carries no `integrityStatus` and the prompt renders no integrity line (legacy callers see
    * byte-identical output).
    */
-  integrityPin?: 'sha512' | 'git-commit' | 'none';
+  integrityPin?: 'sha512' | 'none';
 }
 
 interface InstallTrustVerdict {
@@ -1026,10 +1024,8 @@ function checkReservedNamespace(id: unknown): { reserved: boolean; namespace: st
  * host can be parsed (caller treats '' as non-matching).
  */
 function specHost(parsed: ParsedSpec): string {
-  // git specs may be scp-style (git@host:path) or URL-style; tarball/registry are URLs.
+  // tarball/registry specs are URLs.
   const raw = parsed.target || parsed.raw || '';
-  const scp = /^[^@/]+@([^:]+):/.exec(raw);
-  if (scp) return scp[1].toLowerCase();
   try {
     return new URL(raw).hostname.toLowerCase();
   } catch {
@@ -1207,7 +1203,6 @@ function evaluateInstallTrust(args: InstallTrustArgs): InstallTrustVerdict {
   // surface builder (and every signature computed from it) is untouched — see the field's
   // disclosure-interface comment for why this must never reach disclosureSignature.
   if (args.integrityPin === 'sha512') disclosure.integrityStatus = 'pinned';
-  else if (args.integrityPin === 'git-commit') disclosure.integrityStatus = 'commit-pinned';
   else if (args.integrityPin === 'none') disclosure.integrityStatus = 'unverified';
 
   // A manifest that declares a hook script or command module NOT present in the staged bundle
@@ -1728,16 +1723,11 @@ function summarizeDisclosure(disclosure: Disclosure): string[] {
 /**
  * #3514 (F21c): the one-line integrity status for the consent prompt, or null when the caller
  * supplied no `integrityPin` (legacy — no line, byte-identical output). GSD-authored literals,
- * never manifest data — no escaping needed. A consent-prompt claim must be EXACT: a git
- * commit-pinned source renders its own line, never "sha512 pin" — no sha512 was supplied
- * (isolated review finding).
+ * never manifest data — no escaping needed. A consent-prompt claim must be EXACT.
  */
 function integrityStatusLine(disclosure: Disclosure): string | null {
   if (disclosure.integrityStatus === 'pinned') {
     return '  content: sha512 pin supplied and verified before staging';
-  }
-  if (disclosure.integrityStatus === 'commit-pinned') {
-    return '  content: pinned to a git commit, checked out before staging';
   }
   if (disclosure.integrityStatus === 'unverified') {
     return '  content: NO PINNED HASH — staged unverified (a computed sha512 is recorded in the ledger at install)';

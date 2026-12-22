@@ -153,7 +153,7 @@ describe('workflow.compact_content config (#4139)', () => {
     // A bare `null` is the documented "clear this key" shortcut (#2046) and is
     // short-circuited before every typed per-key validator runs — this is
     // true for every config key, not something this plan introduces or may
-    // change. Verified against the analogous git.protected_branches and
+    // change. Verified against the analogous vcs.protected_branches and
     // context-key coverage in tests/config.test.cjs ("config-set <key> null —
     // unset/clear (#2046)"). So `null` exits zero and removes the key rather
     // than being rejected like `42`/`banana`/`""`.

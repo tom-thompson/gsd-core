@@ -15,7 +15,7 @@ const fc = require('fast-check');
 const { runGsdTools, createTempProject, cleanup, TOOLS_PATH, TEST_ENV_BASE } = require('./helpers.cjs');
 const { runHook } = require('./helpers/process-seam.cjs');
 const { skipUnless } = require('./helpers/bash-probe.cjs');
-const { extractBashBlockContaining } = require('./helpers/pr-branch-filter.cjs');
+const { extractBashBlockContaining } = require('./helpers/bash-block.cjs');
 const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 
 const ROOT = path.join(__dirname, '..');

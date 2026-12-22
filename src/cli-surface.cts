@@ -65,6 +65,7 @@ export const GLOBAL_FLAGS: GlobalFlags = deepFreeze({
 const DRY_RUN = ['dry-run'];
 const JSON_FLAG = ['json'];
 const RUN_LANE_COMMON = ['run-dir', 'repo-root', 'selected'];
+const TICKET_FIELD_FLAGS = ['title', 'status', 'assign', 'kind', 'scope', 'category', 'milestone', 'phase', 'plan', 'parent', 'wiki', 'branch', 'checkin', 'type', 'priority'];
 
 export const CLI_SURFACE: Readonly<Record<string, VerbSpec>> = deepFreeze({
   // ─── resolve / config ──────────────────────────────────────────────────────
@@ -422,6 +423,61 @@ export const CLI_SURFACE: Readonly<Record<string, VerbSpec>> = deepFreeze({
     booleanFlags: ['keep-handoff'],
   },
   'state.sessions': { positionals: 2, valueFlags: ['session', 'role', 'role-id'] },
+
+  // ─── tickets (ADR-XXXX §4, Phase 7c): the GSD Fossil ticket schema (src/fossil-tickets.cts) ─
+  'tickets.check': { positionals: 2 },
+  'tickets.apply': { positionals: 2, booleanFlags: ['force'] },
+  'tickets.migrate': { positionals: 2, valueFlags: ['user'], booleanFlags: ['as-agent'] },
+  'tickets.new': { positionals: 2, valueFlags: [...TICKET_FIELD_FLAGS, 'comment', 'user', 'field'], repeatableFlags: ['field'], booleanFlags: ['as-agent'] },
+  'tickets.set': { positionals: 3, valueFlags: [...TICKET_FIELD_FLAGS, 'comment', 'user', 'field'], repeatableFlags: ['field'], booleanFlags: ['as-agent'] },
+  'tickets.list': {
+    positionals: 2,
+    valueFlags: ['status', 'assign', 'kind', 'scope', 'milestone', 'phase', 'plan', 'parent', 'limit'],
+    repeatableFlags: ['status'],
+    booleanFlags: ['open'],
+  },
+  'tickets.queue': { positionals: 2, valueFlags: ['limit'] },
+
+  // ─── vcs (ADR-XXXX Phase 5): vcs.cts operations for prompts (src/vcs-cli.cts) ─────
+  'vcs.root': { positionals: 2 },
+  'vcs.prefix': { positionals: 2 },
+  'vcs.head': { positionals: 2 },
+  'vcs.branch': { positionals: 2 },
+  'vcs.default-branch': { positionals: 2, valueFlags: ['is-protected'] },
+  'vcs.resolve': { positionals: 3 },
+  'vcs.status': { positionals: 2 },
+  'vcs.changed': { positionals: 2 },
+  'vcs.untracked': { positionals: 2 },
+  'vcs.tracked': { positionals: 2 },
+  'vcs.is-clean': { positionals: 2 },
+  'vcs.add': { positionals: 2, listFlags: ['files'] },
+  'vcs.commit': {
+    positionals: 2,
+    valueFlags: ['message', 'user', 'branch'],
+    requiredFlags: ['message'],
+    booleanFlags: ['add-new', 'allow-empty', 'no-verify'],
+    listFlags: ['files', 'remove'],
+  },
+  'vcs.commit-merge': { positionals: 2, valueFlags: ['message', 'user'], requiredFlags: ['message'], booleanFlags: ['no-verify'] },
+  'vcs.revert': { positionals: 2, booleanFlags: ['all'], listFlags: ['files'] },
+  'vcs.stash': { positionals: 2, valueFlags: ['message'], requiredFlags: ['message'] },
+  'vcs.update': { positionals: 3 },
+  'vcs.diff': { positionals: 2, valueFlags: ['from', 'to'], requiredFlags: ['from'], booleanFlags: ['name-only'], listFlags: ['files'] },
+  'vcs.log': { positionals: 2, valueFlags: ['limit', 'branch'] },
+  'vcs.range': { positionals: 2, valueFlags: ['from', 'to'], requiredFlags: ['from'] },
+  'vcs.files': { positionals: 2, freePositionals: true },
+  'vcs.merge-base': { positionals: 4 },
+  'vcs.is-ancestor': { positionals: 4 },
+  'vcs.count': { positionals: 4 },
+  'vcs.tag': { positionals: 2, freePositionals: true, valueFlags: ['message'] },
+  'vcs.ignore-local': { positionals: 3 },
+  'vcs.sync': { positionals: 2 },
+  'vcs.init-project': {
+    positionals: 2,
+    valueFlags: ['name', 'repo-dir', 'repository'],
+    booleanFlags: ['ignore-git', 'use-existing'],
+    listFlags: ['ignore'],
+  },
 });
 
 /**
@@ -439,6 +495,7 @@ export const UNDECLARED_VERBS: readonly string[] = deepFreeze([
   'check',
   'check.decision-coverage-plan',
   'check.decision-coverage-verify',
+  'checkout',
   'claude-orchestration',
   'config-get',
   'docs-init',
@@ -564,7 +621,6 @@ export const UNDECLARED_VERBS: readonly string[] = deepFreeze([
   'verify.references',
   'verify.schema-drift',
   'windows',
-  'worktree',
   'write-profile',
 ] as string[]);
 

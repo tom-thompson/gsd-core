@@ -122,7 +122,7 @@ npx shadcn diff <component>   # 公式レジストリと比較する
 
 **出力:** スコアと優先度の高い上位 3 件の修正点を含む `{padded_phase}-UI-REVIEW.md`。`gsd-browser` などのブラウザ MCP サーバーが設定されている場合、監査はビジュアルエビデンスとしてスクリーンショットも取得します。
 
-**スクリーンショットの保存先:** スクリーンショットは `.planning/ui-reviews/` に保存されます。バイナリファイルが git に含まれないよう、`.gitignore` が自動的に作成されます。スクリーンショットは `/gsd-complete-milestone` 実行時にクリーンアップされます。
+**スクリーンショットの保存先:** スクリーンショットは `.planning/ui-reviews/` に保存されます。バイナリファイルが Fossil にコミットされないよう、スクリーンショットディレクトリが Fossil の ignore-glob に自動的に追加されます。スクリーンショットは `/gsd-complete-milestone` 実行時にクリーンアップされます。
 
 ---
 

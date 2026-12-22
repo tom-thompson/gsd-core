@@ -36,7 +36,7 @@ Before adding an abstraction layer, generic type parameter, factory pattern, or 
 
 **Counters:** Removing or modifying existing code without understanding why it was written that way.
 
-Before removing, replacing, or significantly modifying existing code that the plan touches, determine WHY it exists. Check: git blame for the commit that introduced it, comments explaining the rationale, test cases that exercise it, the PLAN.md or SUMMARY.md that created it. If the purpose is unclear, keep it and add a comment noting the uncertainty -- do NOT remove code whose purpose you don't understand. If the plan explicitly says to remove it, still document what it did in the deviation notes.
+Before removing, replacing, or significantly modifying existing code that the plan touches, determine WHY it exists. Check: `fossil blame` for the check-in that introduced it, comments explaining the rationale, test cases that exercise it, the PLAN.md or SUMMARY.md that created it. If the purpose is unclear, keep it and add a comment noting the uncertainty -- do NOT remove code whose purpose you don't understand. If the plan explicitly says to remove it, still document what it did in the deviation notes.
 
 ---
 

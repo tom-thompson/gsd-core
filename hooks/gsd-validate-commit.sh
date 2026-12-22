@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 # gsd-hook-version: {{GSD_VERSION}}
 # gsd-validate-commit.sh — PreToolUse hook: enforce Conventional Commits format
-# Blocks git commit commands with non-conforming messages (exit 2).
+# Blocks fossil commit commands (`fossil commit`, `fossil ci`, any unique prefix,
+# global options, env prefixes, full paths) with non-conforming messages (exit 2).
 # Allows conforming messages and all non-commit commands (exit 0).
 # Uses Node.js for JSON parsing (always available in GSD projects, no jq dependency).
 #
 # OPT-IN: This hook is a no-op unless config.json has hooks.community: true.
 # Enable with: "hooks": { "community": true } in .planning/config.json
 set -euo pipefail
+
+# Fossil port (ADR-XXXX): the message checks below are bash string work on the
+# `-m` argument and carried over unchanged. Their review notes cite the git-era
+# measurements that shaped them (git option spellings such as --cleanup,
+# --squash/--fixup); on a fossil command line those spellings are rejected by
+# fossil itself, so the guards keyed on them can only refuse, never accept, a
+# commit fossil would take. Fossil's long form `--comment` and `-M FILE` are
+# not read, as git's `--message` and `-F` were not.
 
 # Temp files created below for subprocess stderr capture (config read, command
 # extraction, classifier). A single EXIT trap replaces three hand-rolled
@@ -164,23 +173,24 @@ if [ "$CMD_STATUS" != "0" ]; then
   exit 0
 fi
 
-# Only check git commit commands.
-# Delegates to hooks/lib/git-cmd.js isGitSubcommand() — the canonical token-walk
-# classifier that handles env-prefix, -C path, and full-path git invocations.
-# A naive `^git\s+commit` regex misses all three; this guard fixes that (#3129).
+# Only check fossil commit commands.
+# Delegates to hooks/lib/vcs-cmd.js isVcsSubcommand() — the canonical token-walk
+# classifier that handles env-prefix, global-option, alias/prefix (`ci`, `comm`)
+# and full-path fossil invocations. A naive `^fossil\s+commit` regex misses all
+# of them (the #3129 lesson from the git era).
 HOOK_DIR="$(cd "$(dirname "$0")" && pwd)"
 CLASSIFY_ERR=$(mktemp)
 # The command text goes in on STDIN, never as an argument (#6818): under Windows Git
 # Bash (MSYS2) an argument that starts with a path, or with `NAME=/path`, is rewritten
 # to a Windows path (`D:/Program Files/Git/usr/bin/git ...`) when a native executable
 # starts, the tokenizer then splits it at the space, and a full-path or env-prefixed
-# `git commit` is read as "not a commit". stdin is never converted. The script reads
+# `fossil commit` is read as "not a commit". stdin is never converted. The script reads
 # it before anything can throw, so the writer never meets a closed pipe.
-printf '%s' "$CMD" | GIT_CMD_LIB="$HOOK_DIR/lib/git-cmd.js" node -e "
+printf '%s' "$CMD" | VCS_CMD_LIB="$HOOK_DIR/lib/vcs-cmd.js" node -e "
   try {
     const cmd=require('fs').readFileSync(0,'utf8');
-    const {isGitSubcommand}=require(process.env.GIT_CMD_LIB);
-    process.exit(isGitSubcommand(cmd,'commit')?0:1);
+    const {isVcsSubcommand}=require(process.env.VCS_CMD_LIB);
+    process.exit(isVcsSubcommand(cmd,'commit')?0:1);
   } catch(e) {
     process.stderr.write('CLASSIFIER_THREW: '+(e&&e.message?e.message:String(e)));
     process.exit(3);
@@ -194,16 +204,16 @@ printf '%s' "$CMD" | GIT_CMD_LIB="$HOOK_DIR/lib/git-cmd.js" node -e "
 # silently accepting a non-conforming commit. Found by review of #4429.
 CLASSIFY_STATUS=${CLASSIFY_STATUS:-0}
 if [ "$CLASSIFY_STATUS" != "0" ] && [ "$CLASSIFY_STATUS" != "1" ]; then
-  # 0 = is a git commit (validate below); 1 = genuinely not a git commit
+  # 0 = is a fossil commit (validate below); 1 = genuinely not a fossil commit
   # (real negative, pass silently) — the ONLY intentional non-zero exit the
   # script above ever produces on success. Any other status — 127 node
-  # missing, or 3 from the try/catch above when the git-cmd.js require chain
+  # missing, or 3 from the try/catch above when the vcs-cmd.js require chain
   # throws (e.g. its built dependency, gsd-core/bin/lib/token-scanner.cjs, is
   # a gitignored build artifact and absent on a fresh checkout — run
   # `npm run build:lib`) — means the classifier could not run at all. Say so
   # on stderr and pass (#3838): PreToolUse stderr does not disturb the JSON
   # protocol.
-  echo "gsd-validate-commit.sh: could not classify the command via hooks/lib/git-cmd.js (exit $CLASSIFY_STATUS) — validator disabled for this call. If this persists, run \`npm run build:lib\`. $(cat "$CLASSIFY_ERR")" >&2
+  echo "gsd-validate-commit.sh: could not classify the command via hooks/lib/vcs-cmd.js (exit $CLASSIFY_STATUS) — validator disabled for this call. If this persists, run \`npm run build:lib\`. $(cat "$CLASSIFY_ERR")" >&2
   exit 0
 fi
 if [ "$CLASSIFY_STATUS" = "0" ]; then
@@ -604,8 +614,8 @@ if [ "$CLASSIFY_STATUS" = "0" ]; then
     fi
 
     if [ "$RESOLVE" = 1 ]; then
-      SUBJECT=$(GIT_CMD_LIB="$HOOK_DIR/lib/git-cmd.js" MSG="$MSG" node -e "
-        const {resolveCommitSubject}=require(process.env.GIT_CMD_LIB);
+      SUBJECT=$(VCS_CMD_LIB="$HOOK_DIR/lib/vcs-cmd.js" MSG="$MSG" node -e "
+        const {resolveCommitSubject}=require(process.env.VCS_CMD_LIB);
         process.stdout.write(resolveCommitSubject(process.env.MSG));
       " 2>/dev/null) || SUBJECT=$(gsd_first_line "$MSG")
     else

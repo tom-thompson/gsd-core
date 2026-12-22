@@ -20,11 +20,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const {
   createTempProject,
-  createTempGitProject,
   cleanup,
-  runGsdTools,
+  runGsdTools: runGsdToolsBase,
 } = require('./helpers.cjs');
-const { gitOrThrow, throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, headOf, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { runHook } = require('./helpers/process-seam.cjs');
 const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 
@@ -55,11 +57,48 @@ const {
   DRIFT_CATEGORIES,
 } = require(DRIFT_PATH);
 
-// Small wrapper so tests don't sprinkle shell=true calls. Routed through
-// gitOrThrow (bounded, throw-on-failure) rather than bare `runGit` — this
-// helper's 16 callers all rely on the throw-on-failure contract.
-function git(cwd, ...args) {
-  return gitOrThrow(args, { cwd }).trim();
+// Projects that need a repository are real Fossil checkouts (tests/helpers/fossil-project.cjs);
+// those suites skip without fossil. Every helper throws on a fossil failure.
+const skipNoFossil = skipUnless('fossil');
+const checkoutFixtures = new Map();
+
+function createCheckoutProject(prefix) {
+  const fixture = createFossilProject({ prefix });
+  checkoutFixtures.set(fixture.dir, fixture);
+  return fixture.dir;
+}
+
+function cleanupProject(dir) {
+  const fixture = checkoutFixtures.get(dir);
+  if (fixture === undefined) return cleanup(dir);
+  checkoutFixtures.delete(dir);
+  return cleanupFossilProject(fixture);
+}
+
+function fixtureOf(dir) {
+  const target = path.resolve(dir);
+  for (const [root, fixture] of checkoutFixtures) {
+    if (target === root || target.startsWith(root + path.sep)) return fixture;
+  }
+  return null;
+}
+
+/** Full hash of the checkout's current check-in. */
+function headIn(dir) {
+  return headOf(fixtureOf(dir));
+}
+
+/** Put every new file (dotfiles included) under management and commit the checkout. */
+function commitAllIn(dir, message) {
+  const fixture = fixtureOf(dir);
+  fossilOrThrow(fixture, ['addremove', '--dotfiles'], fixture.main);
+  fossilOrThrow(fixture, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], fixture.main);
+}
+
+/** runGsdTools with the fixture's FOSSIL_HOME when `cwd` is inside a fixture checkout. */
+function runGsdTools(args, cwd, env) {
+  const fixture = fixtureOf(cwd);
+  return fixture ? withFossilEnv(fixture, () => runGsdToolsBase(args, cwd, env)) : runGsdToolsBase(args, cwd, env);
 }
 
 // ─── Unit: classifyFile ──────────────────────────────────────────────────────
@@ -419,7 +458,7 @@ describe('last_mapped_commit frontmatter', () => {
     tmp = createTempProject('gsd-drift-');
     fs.mkdirSync(path.join(tmp, '.planning', 'codebase'), { recursive: true });
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupProject(tmp));
 
   test('writeMappedCommit creates frontmatter on fresh file', () => {
     const file = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
@@ -594,9 +633,9 @@ describe('config-schema — drift keys', () => {
 describe('config-set drift validation via CLI', () => {
   let tmp;
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-drift-cfg-');
+    tmp = createTempProject('gsd-drift-cfg-');
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupProject(tmp));
 
   test('accepts warn', () => {
     const r = runGsdTools(['config-set', 'workflow.drift_action', 'warn'], tmp);
@@ -740,13 +779,13 @@ describe('execute-phase integrates codebase_drift_gate', () => {
 
 // ─── CLI: verify codebase-drift subcommand ───────────────────────────────────
 
-describe('verify codebase-drift CLI', () => {
+describe('verify codebase-drift CLI', { skip: skipNoFossil }, () => {
   let tmp;
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-drift-cli-');
+    tmp = createCheckoutProject('gsd-drift-cli-');
     fs.mkdirSync(path.join(tmp, '.planning', 'codebase'), { recursive: true });
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupProject(tmp));
 
   test('returns skipped JSON when STRUCTURE.md missing', () => {
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
@@ -759,7 +798,7 @@ describe('verify codebase-drift CLI', () => {
   test('returns no-drift result when STRUCTURE.md is fresh', () => {
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `src/`\n');
-    const head = git(tmp, 'rev-parse', 'HEAD');
+    const head = headIn(tmp);
     writeMappedCommit(structure, head, '2026-04-22');
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -770,17 +809,15 @@ describe('verify codebase-drift CLI', () => {
   test('detects drift when new files added after last_mapped_commit', () => {
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `src/`\n');
-    const head = git(tmp, 'rev-parse', 'HEAD');
+    const head = headIn(tmp);
     writeMappedCommit(structure, head, '2026-04-22');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    commitAllIn(tmp, 'map codebase');
     for (const pkg of ['alpha', 'beta', 'gamma']) {
       const dir = path.join(tmp, 'packages', pkg, 'src');
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, 'index.ts'), 'export {};\n');
     }
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'add packages');
+    commitAllIn(tmp, 'add packages');
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
     const data = JSON.parse(r.output);
@@ -789,29 +826,24 @@ describe('verify codebase-drift CLI', () => {
     assert.ok(data.elements.length >= 3);
   });
 
-  // ─── Regression #4081 — core.quotepath C-quoted non-ASCII paths ──────────
+  // ─── Regression #4081 — non-ASCII paths ───────────────────────────────────
   //
-  // With git's default core.quotepath=true, `diff --name-status` C-quotes any
-  // path containing non-ASCII bytes: `docs/设计说明/overview.md` arrives as the
-  // literal `"docs/\350\256\276…/overview.md"`. The gate's line parser used to
-  // capture that quoted string verbatim, so (1) `isPathMapped` compared the
-  // quoted prefix `"docs` against STRUCTURE.md and misclassified DOCUMENTED
-  // directories as new_dir, and (2) the garbled string flowed into
-  // elements[].path / affected_paths. Paths must be decoded before use.
+  // A non-ASCII path (`docs/设计说明/overview.md`) must reach classification and
+  // elements[].path / affected_paths as the real UTF-8 path: a DOCUMENTED
+  // directory must not read as new_dir, and no quoted or escaped spelling may
+  // leak into the output. Fossil prints paths unquoted; the cases pin that.
 
   test('non-ASCII path under documented dir is not new_dir and paths decode (#4081)', () => {
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `docs/`\n');
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-09-04');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    writeMappedCommit(structure, headIn(tmp), '2026-09-04');
+    commitAllIn(tmp, 'map codebase');
 
     // Non-ASCII directory + file name under the documented `docs/` prefix.
     const dir = path.join(tmp, 'docs', '设计说明');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'overview.md'), '# overview\n');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'add non-ascii doc');
+    commitAllIn(tmp, 'add non-ascii doc');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -823,7 +855,7 @@ describe('verify codebase-drift CLI', () => {
       garbled.length, 0,
       `docs/ file must classify as mapped (no element); got ${JSON.stringify(data.elements)}`,
     );
-    // And nothing anywhere in the output may carry git's C-quoting artifacts
+    // And nothing anywhere in the output may carry C-quoting artifacts
     // (a literal leading quote or backslash-octal escapes).
     const serialized = JSON.stringify([data.affected_paths, data.elements]);
     assert.ok(!/\\\\3[0-9]{2}/.test(serialized) && !serialized.includes('\\"docs'),
@@ -840,18 +872,15 @@ describe('verify codebase-drift CLI', () => {
     );
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `src/`\n');
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-09-04');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    writeMappedCommit(structure, headIn(tmp), '2026-09-04');
+    commitAllIn(tmp, 'map codebase');
 
     // Undocumented non-ASCII top-level dir: legitimately drift, but the
-    // reported path must be the real repo-relative UTF-8 path — git's
-    // C-quoted form must be decoded, never passed through.
+    // reported path must be the real checkout-relative UTF-8 path.
     const dir = path.join(tmp, '设计资料');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, '文件.md'), '# doc\n');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'add non-ascii dir');
+    commitAllIn(tmp, 'add non-ascii dir');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -872,25 +901,23 @@ describe('verify codebase-drift CLI', () => {
       `expected the real UTF-8 path in output; got ${JSON.stringify(paths)}`);
   });
 
-  test('rename (R100) with non-ASCII target parses and decodes both fields (#4081)', () => {
+  test('a rename to a non-ASCII target classifies the new path verbatim (#4081)', () => {
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `docs/`\n');
     const seed = path.join(tmp, 'docs', 'old.md');
     fs.mkdirSync(path.dirname(seed), { recursive: true });
     fs.writeFileSync(seed, '# seed\n');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'seed ascii file');
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-09-04');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    commitAllIn(tmp, 'seed ascii file');
+    writeMappedCommit(structure, headIn(tmp), '2026-09-04');
+    commitAllIn(tmp, 'map codebase');
 
-    // Rename into a non-ASCII name — diff emits R100\t"docs/\350…" (quoted
-    // second field). The new path must decode and classify as mapped, and no
-    // quoted path may leak into the output.
+    // Rename into a non-ASCII name — fossil reports it as DELETED old + ADDED
+    // new. The new path must classify as mapped, and no escaped path may leak.
     const renamed = path.join(tmp, 'docs', '新名称.md');
-    fs.renameSync(seed, renamed);
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'rename to non-ascii');
+    const fixture = fixtureOf(tmp);
+    fossilOrThrow(fixture, ['mv', '--hard', 'docs/old.md', 'docs/新名称.md'], fixture.main);
+    assert.ok(fs.existsSync(renamed));
+    commitAllIn(tmp, 'rename to non-ascii');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -900,11 +927,11 @@ describe('verify codebase-drift CLI', () => {
       `quoted path leaked from rename entry: ${leaked}`);
   });
 
-  test('never exits non-zero when git repo is missing (non-blocking)', () => {
+  test('never exits non-zero outside a Fossil checkout (non-blocking)', () => {
     const nonGit = createTempProject('gsd-drift-nongit-');
     try {
       const r = runGsdTools(['verify', 'codebase-drift'], nonGit);
-      assert.strictEqual(r.success, true, 'must exit 0 even without git');
+      assert.strictEqual(r.success, true, 'must exit 0 even outside a checkout');
       const data = JSON.parse(r.output);
       assert.strictEqual(data.skipped, true);
     } finally {
@@ -919,13 +946,13 @@ describe('verify codebase-drift CLI', () => {
 // making drift_action permanently 'warn' and drift_threshold always 3 regardless
 // of .planning/config.json contents. Fix reads the raw nested JSON directly.
 
-describe('verify codebase-drift — workflow config read from nested shape (#1493)', () => {
+describe('verify codebase-drift — workflow config read from nested shape (#1493)', { skip: skipNoFossil }, () => {
   let tmp;
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-drift-1493-');
+    tmp = createCheckoutProject('gsd-drift-1493-');
     fs.mkdirSync(path.join(tmp, '.planning', 'codebase'), { recursive: true });
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupProject(tmp));
 
   test('workflow.drift_action=auto-remap in config.json is honored (not always warn) (#1493)', () => {
     // Write config with nested workflow shape — the flat loadConfig() path would
@@ -938,16 +965,14 @@ describe('verify codebase-drift — workflow config read from nested shape (#149
     // Map codebase to current HEAD so anything committed next is "new" drift.
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `src/`\n');
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-04-22');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    writeMappedCommit(structure, headIn(tmp), '2026-04-22');
+    commitAllIn(tmp, 'map codebase');
 
     // Add one structural barrel file — enough to exceed drift_threshold of 1.
     const dir = path.join(tmp, 'packages', 'ui', 'src');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'index.ts'), 'export {};\n');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'add package barrel');
+    commitAllIn(tmp, 'add package barrel');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -967,15 +992,13 @@ describe('verify codebase-drift — workflow config read from nested shape (#149
 
     const structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `src/`\n');
-    writeMappedCommit(structure, git(tmp, 'rev-parse', 'HEAD'), '2026-04-22');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    writeMappedCommit(structure, headIn(tmp), '2026-04-22');
+    commitAllIn(tmp, 'map codebase');
 
     const dir = path.join(tmp, 'packages', 'ui', 'src');
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'index.ts'), 'export {};\n');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'add one package barrel');
+    commitAllIn(tmp, 'add one package barrel');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -1163,7 +1186,7 @@ const CODEBASE_MAP_DOCS = [
   'TESTING.md', 'INTEGRATIONS.md', 'CONCERNS.md',
 ];
 
-describe('stamp-codebase-map CLI (#3418)', () => {
+describe('stamp-codebase-map CLI (#3418)', { skip: skipNoFossil }, () => {
   let tmp;
   let codebaseDir;
 
@@ -1174,15 +1197,15 @@ describe('stamp-codebase-map CLI (#3418)', () => {
   }
 
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-stamp-3418-');
+    tmp = createCheckoutProject('gsd-stamp-3418-');
     codebaseDir = path.join(tmp, '.planning', 'codebase');
     fs.mkdirSync(codebaseDir, { recursive: true });
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupProject(tmp));
 
   test('stamps every codebase-map document with the HEAD sha (#3418)', () => {
     writeMap();
-    const head = git(tmp, 'rev-parse', 'HEAD');
+    const head = headIn(tmp);
 
     const r = runGsdTools(['stamp-codebase-map'], tmp);
     assert.strictEqual(r.success, true, r.error);
@@ -1278,7 +1301,7 @@ describe('stamp-codebase-map CLI (#3418)', () => {
       'a rejected --files value must not partially stamp the map');
   });
 
-  test('skips without a git repo instead of failing the run (#3418)', () => {
+  test('skips outside a Fossil checkout instead of failing the run (#3418)', () => {
     const nonGit = createTempProject('gsd-stamp-nongit-');
     try {
       fs.mkdirSync(path.join(nonGit, '.planning', 'codebase'), { recursive: true });
@@ -1286,10 +1309,10 @@ describe('stamp-codebase-map CLI (#3418)', () => {
         path.join(nonGit, '.planning', 'codebase', 'STRUCTURE.md'), '# STRUCTURE\n',
       );
       const r = runGsdTools(['stamp-codebase-map'], nonGit);
-      assert.strictEqual(r.success, true, 'must exit 0 outside a git repo');
+      assert.strictEqual(r.success, true, 'must exit 0 outside a checkout');
       const data = JSON.parse(r.output);
       assert.strictEqual(data.skipped, true);
-      assert.strictEqual(data.reason, 'not-a-git-repo');
+      assert.strictEqual(data.reason, 'not-a-checkout');
     } finally {
       cleanup(nonGit);
     }
@@ -1311,8 +1334,7 @@ describe('stamp-codebase-map CLI (#3418)', () => {
     assert.strictEqual(r1.success, true, r1.error);
     const stampedAt = JSON.parse(r1.output).commit;
 
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    commitAllIn(tmp, 'map codebase');
 
     const r2 = runGsdTools(['verify', 'codebase-drift'], tmp);
     assert.strictEqual(r2.success, true, r2.error);
@@ -1333,8 +1355,7 @@ describe('stamp-codebase-map CLI (#3418)', () => {
     // first invocation after a clean map.
     writeMap();
     runGsdTools(['stamp-codebase-map'], tmp);
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase');
+    commitAllIn(tmp, 'map codebase');
 
     const data = JSON.parse(runGsdTools(['verify', 'codebase-drift'], tmp).output);
     assert.strictEqual(data.action_required, false,
@@ -1361,9 +1382,9 @@ describe('stamp-codebase-map CLI (#3418)', () => {
   });
 
   test('the planning-artifact filter holds when cwd is below the repo root (#4124 review)', () => {
-    // `git diff --name-status` prints repo-root-relative paths whatever the
-    // cwd, so a prefix computed against cwd would read `.planning/` while git
-    // prints `sub/.planning/` and the filter would silently match nothing.
+    // `fossil diff` prints checkout-root-relative paths whatever the cwd, so a
+    // prefix computed against cwd would read `.planning/` while fossil prints
+    // `sub/.planning/` and the filter would silently match nothing.
     const sub = path.join(tmp, 'packages', 'app');
     const subCodebase = path.join(sub, '.planning', 'codebase');
     fs.mkdirSync(subCodebase, { recursive: true });
@@ -1373,8 +1394,7 @@ describe('stamp-codebase-map CLI (#3418)', () => {
 
     const r1 = runGsdTools(['stamp-codebase-map'], sub);
     assert.strictEqual(r1.success, true, r1.error);
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase from a subdirectory');
+    commitAllIn(tmp, 'map codebase from a subdirectory');
 
     const data = JSON.parse(runGsdTools(['verify', 'codebase-drift'], sub).output);
     assert.strictEqual(data.skipped, false);
@@ -1384,12 +1404,12 @@ describe('stamp-codebase-map CLI (#3418)', () => {
   });
 });
 
-describe('verify codebase-drift: an absent baseline is not total drift (#3418)', () => {
+describe('verify codebase-drift: an absent baseline is not total drift (#3418)', { skip: skipNoFossil }, () => {
   let tmp;
   let structure;
 
   beforeEach(() => {
-    tmp = createTempGitProject('gsd-drift-3418-');
+    tmp = createCheckoutProject('gsd-drift-3418-');
     fs.mkdirSync(path.join(tmp, '.planning', 'codebase'), { recursive: true });
     structure = path.join(tmp, '.planning', 'codebase', 'STRUCTURE.md');
 
@@ -1401,10 +1421,9 @@ describe('verify codebase-drift: an absent baseline is not total drift (#3418)',
       fs.writeFileSync(path.join(dir, 'index.ts'), 'export {};\n');
     }
     fs.writeFileSync(structure, '# Codebase Structure\n\n- `packages/`\n');
-    git(tmp, 'add', '-A');
-    git(tmp, 'commit', '-m', 'map codebase without a stamp');
+    commitAllIn(tmp, 'map codebase without a stamp');
   });
-  afterEach(() => cleanup(tmp));
+  afterEach(() => cleanupProject(tmp));
 
   test('an unstamped STRUCTURE.md skips with no-mapped-commit (#3418)', () => {
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
@@ -1421,15 +1440,15 @@ describe('verify codebase-drift: an absent baseline is not total drift (#3418)',
       'no baseline means no comparison, so there is nothing to report as drift');
   });
 
-  test('a stamp git cannot resolve skips with unresolvable-mapped-commit (#3418)', () => {
-    // A history rewrite, a GC, or a shallow clone leaves a stamp pointing at a
-    // commit this repository cannot see. That is a different operator problem
+  test('a stamp fossil cannot resolve skips with unresolvable-mapped-commit (#3418)', () => {
+    // A stamp from another repository (or a shunned check-in) points at a
+    // check-in this repository cannot see. That is a different operator problem
     // from never having been mapped, and it also used to fall through to the
     // empty tree.
     writeMappedCommit(structure, 'deadbeef'.repeat(5), '2026-04-22');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
-    assert.strictEqual(r.exitCode, 69, `a baseline git cannot resolve is could-not-look: UNAVAILABLE (#5170): ${r.error}`);
+    assert.strictEqual(r.exitCode, 69, `a baseline fossil cannot resolve is could-not-look: UNAVAILABLE (#5170): ${r.error}`);
     const data = JSON.parse(r.output);
 
     assert.strictEqual(data.reason, 'unresolvable-mapped-commit');
@@ -1439,15 +1458,16 @@ describe('verify codebase-drift: an absent baseline is not total drift (#3418)',
     assert.deepStrictEqual(data.elements, []);
   });
 
-  test('a stamp that resolves to a non-commit object skips too (#3418)', () => {
-    // A tree sha resolves with exit 0, and `git diff <tree> HEAD` is valid, so
-    // an exit-code-only probe would diff against the wrong object and report
-    // that as real drift.
-    const tree = git(tmp, 'rev-parse', 'HEAD^{tree}');
+  test('a stamp that names a non-check-in artifact skips too (#3418)', () => {
+    // A file artifact's hash is a real artifact in the repository; an
+    // exists-only probe would diff against the wrong thing and report that as
+    // real drift. Only a check-in is a baseline.
+    const fixture = fixtureOf(tmp);
+    const tree = fossilOrThrow(fixture, ['sql', 'SELECT b.uuid FROM blob b JOIN mlink m ON m.fid=b.rid LIMIT 1'], fixture.main);
     writeMappedCommit(structure, tree, '2026-04-22');
 
     const r = runGsdTools(['verify', 'codebase-drift'], tmp);
-    assert.strictEqual(r.exitCode, 69, `a baseline git cannot resolve is could-not-look: UNAVAILABLE (#5170): ${r.error}`);
+    assert.strictEqual(r.exitCode, 69, `a baseline fossil cannot resolve is could-not-look: UNAVAILABLE (#5170): ${r.error}`);
     const data = JSON.parse(r.output);
 
     assert.strictEqual(data.reason, 'unresolvable-mapped-commit');

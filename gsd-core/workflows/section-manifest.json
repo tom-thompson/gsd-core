@@ -46,9 +46,9 @@
         "read": "gsd-core/workflows/complete-milestone/steps/project-md-evolution-review.md"
       },
       {
-        "id": "git-tag",
+        "id": "vcs-tag",
         "when": "state:git-create-tag",
-        "read": "gsd-core/workflows/complete-milestone/steps/git-tag.md"
+        "read": "gsd-core/workflows/complete-milestone/steps/vcs-tag.md"
       }
     ],
     "discuss-phase-assumptions": [

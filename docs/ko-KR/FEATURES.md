@@ -47,7 +47,7 @@
   - [설정 관리](#32-settings-management)
   - [테스트 생성](#33-test-generation)
 - [인프라 기능](#infrastructure-features)
-  - [Git 통합](#34-git-integration)
+  - [Git 통합 (Fossil)](#34-git-integration)
   - [CLI 도구](#35-cli-tools)
   - [멀티 런타임 지원](#36-multi-runtime-support)
   - [훅 시스템](#37-hook-system)
@@ -59,7 +59,7 @@
   - [교차 AI 동료 검토](#42-cross-ai-peer-review)
   - [백로그 주차장](#43-backlog-parking-lot)
   - [지속적 컨텍스트 스레드](#44-persistent-context-threads)
-  - [PR 브랜치 필터링](#45-pr-branch-filtering)
+  - [PR 브랜치 필터링 (폐지됨)](#45-pr-branch-filtering)
   - [보안 강화](#46-security-hardening)
   - [멀티 저장소 워크스페이스 지원](#47-multi-repo-workspace-support)
   - [논의 감사 추적](#48-discussion-audit-trail)
@@ -82,7 +82,7 @@
   - [단일 페이즈 자율 모드](#63-단일-페이즈-자율-모드)
   - [범위 축소 감지](#64-범위-축소-감지)
   - [주장 출처 태깅](#65-주장-출처-태깅)
-  - [Worktree 토글](#66-worktree-토글)
+  - [Worktree 토글 (Fossil 체크아웃 격리)](#66-worktree-토글)
   - [프로젝트 코드 접두사](#67-프로젝트-코드-접두사)
   - [Claude Code 스킬 마이그레이션](#68-claude-code-스킬-마이그레이션)
 - [v1.32 기능](#v132-기능)
@@ -273,10 +273,10 @@
 - REQ-EXEC-01: 계획 의존성을 분석하고 실행 웨이브로 그룹화해야 합니다.
 - REQ-EXEC-02: 각 웨이브 내에서 독립적인 계획을 병렬로 생성해야 합니다.
 - REQ-EXEC-03: 각 실행자에게 새로운 컨텍스트 창(200K 토큰)을 제공해야 합니다.
-- REQ-EXEC-04: 작업별로 원자적 git 커밋을 생성해야 합니다.
+- REQ-EXEC-04: 작업별로 원자적 Fossil 커밋을 생성해야 합니다.
 - REQ-EXEC-05: 완료된 각 계획에 대한 SUMMARY.md를 생성해야 합니다.
 - REQ-EXEC-06: 실행 후 검증자를 실행하여 페이즈 목표가 달성되었는지 확인해야 합니다.
-- REQ-EXEC-07: git 브랜칭 전략을 지원해야 합니다(`none`, `phase`, `milestone`).
+- REQ-EXEC-07: Fossil 브랜칭 전략을 지원해야 합니다(`none`, `phase`, `milestone`).
 - REQ-EXEC-08: 작업 검증 실패 시 노드 복구 연산자를 호출해야 합니다(활성화된 경우).
 - REQ-EXEC-09: 교차 페이즈 회귀를 감지하기 위해 검증 전에 이전 페이즈의 테스트 스위트를 실행해야 합니다.
 
@@ -285,7 +285,7 @@
 |----------|-------------|
 | `{phase}-{N}-SUMMARY.md` | 계획별 실행 결과 |
 | `{phase}-VERIFICATION.md` | 실행 후 검증 보고서 |
-| Git 커밋 | 작업별 원자적 커밋 |
+| Fossil 커밋 | 작업별 원자적 커밋 |
 
 **웨이브 실행.**
 - 의존성 없는 계획 → 웨이브 1(병렬)
@@ -327,20 +327,20 @@
 
 ### 6.5. Ship
 
-**명령어:** `/gsd-ship [N] [--draft]`
+**명령어:** `/gsd-ship [N]`
 
-**목적:** 로컬 완료에서 병합된 PR로의 전환. 검증 통과 후 브랜치를 푸시하고, 계획 산출물에서 자동 생성된 본문으로 PR을 작성하며, 선택적으로 검토를 요청하고 STATE.md에 추적합니다.
+**목적:** 로컬 완료에서 출시된 작업으로의 전환. 검증 통과 후 남은 파일을 명시적 파일 목록으로 커밋하고, 선택적으로 리뷰한 뒤(Fossil에는 PR이 없으므로 병합 전에 리뷰), 작업 브랜치를 기본 브랜치(`trunk`)에 병합하고 `fossil sync`를 실행하며, 티켓 사용 시 단계 티켓에 기록하고 STATE.md에 추적합니다.
 
 **요구사항.**
 - REQ-SHIP-01: 배포 전 페이즈가 검증을 통과했는지 확인해야 합니다.
-- REQ-SHIP-02: `gh` CLI를 통해 브랜치를 푸시하고 PR을 작성해야 합니다.
-- REQ-SHIP-03: SUMMARY.md, VERIFICATION.md, REQUIREMENTS.md에서 PR 본문을 자동 생성해야 합니다.
-- REQ-SHIP-04: 배포 상태와 PR 번호로 STATE.md를 업데이트해야 합니다.
-- REQ-SHIP-05: 초안 PR을 위한 `--draft` 플래그를 지원해야 합니다.
+- REQ-SHIP-02: 사용자가 지정한 파일만 명시적으로 커밋하고, 작업 브랜치를 `trunk`에 병합한 뒤 `fossil sync`해야 합니다.
+- REQ-SHIP-03: SUMMARY.md, VERIFICATION.md, REQUIREMENTS.md에서 출시 노트(병합 체크인 코멘트)를 자동 생성해야 합니다.
+- REQ-SHIP-04: 배포 상태와 병합 체크인으로 STATE.md를 업데이트해야 합니다.
+- REQ-SHIP-05: 단계 티켓이 있으면 병합 체크인과 출시 노트를 기록해야 합니다.
 
-**전제 조건.** 페이즈 검증 완료, `gh` CLI 설치 및 인증, 피처 브랜치에서 작업
+**전제 조건.** 페이즈 검증 완료, Fossil 체크아웃
 
-**생성 산출물.** 풍부한 본문이 있는 GitHub PR, STATE.md 업데이트
+**생성 산출물.** `trunk`의 병합 체크인(출시 노트 코멘트), 단계 티켓 기록, STATE.md 업데이트
 
 ---
 
@@ -353,7 +353,7 @@
 **요구사항.**
 - REQ-UIREVIEW-01: 6개 기둥 각각을 1-4 척도로 점수 매겨야 합니다.
 - REQ-UIREVIEW-02: Playwright CLI를 통해 `.planning/ui-reviews/`에 스크린샷을 캡처해야 합니다.
-- REQ-UIREVIEW-03: 스크린샷 디렉토리에 `.gitignore`를 작성해야 합니다.
+- REQ-UIREVIEW-03: 스크린샷 디렉토리를 Fossil ignore-glob에 추가해야 합니다.
 - REQ-UIREVIEW-04: 우선순위 수정사항 상위 3개를 식별해야 합니다.
 - REQ-UIREVIEW-05: UI-SPEC.md 없이도 추상적인 품질 기준을 사용하여 독립적으로 작동해야 합니다.
 
@@ -380,8 +380,8 @@
 - REQ-MILE-02: 감사는 스텁, 플레이스홀더 구현, 테스트되지 않은 코드를 감지해야 합니다.
 - REQ-MILE-03: 감사는 페이즈 전반에 걸친 Nyquist 유효성 검사 준수 여부를 확인해야 합니다.
 - REQ-MILE-04: 완료는 마일스톤 데이터를 MILESTONES.md에 보관해야 합니다.
-- REQ-MILE-05: 완료는 릴리스용 git 태그 생성을 제안해야 합니다.
-- REQ-MILE-06: 완료는 브랜칭 전략에 따라 스쿼시 병합 또는 히스토리 포함 병합을 제안해야 합니다.
+- REQ-MILE-05: 완료는 릴리스용 Fossil 태그(`fossil tag add`) 생성을 제안해야 합니다.
+- REQ-MILE-06: 완료는 브랜칭 전략에 따라 병합 후 브랜치 닫기 등 병합 옵션을 제안해야 합니다(Fossil에는 스쿼시 병합이 없음).
 - REQ-MILE-07: 완료는 UI 리뷰 스크린샷을 정리해야 합니다.
 - REQ-MILE-08: 새 마일스톤은 new-project와 동일한 흐름을 따라야 합니다(질문 → 연구 → 요구사항 → 로드맵).
 - REQ-MILE-09: 새 마일스톤은 기존 워크플로우 구성을 초기화해서는 안 됩니다.
@@ -646,7 +646,7 @@
 **목적:** 수행된 작업, 달성된 결과, 예상 리소스 사용량을 캡처하는 구조화된 세션 후 요약 문서를 생성합니다.
 
 **요구사항.**
-- REQ-REPORT-01: STATE.md, git log, 계획/요약 파일에서 데이터를 수집해야 합니다.
+- REQ-REPORT-01: STATE.md, Fossil 타임라인, 계획/요약 파일에서 데이터를 수집해야 합니다.
 - REQ-REPORT-02: 커밋 수, 실행된 계획, 진행된 페이즈를 포함해야 합니다.
 - REQ-REPORT-03: 세션 활동을 기반으로 토큰 사용량과 비용을 추정해야 합니다.
 - REQ-REPORT-04: 활성 블로커와 결정사항을 포함해야 합니다.
@@ -799,12 +799,12 @@
 
 **명령어:** `/gsd-stats`
 
-**목적:** 프로젝트 지표를 표시합니다 — 페이즈, 계획, 요구사항, git 히스토리, 타임라인.
+**목적:** 프로젝트 지표를 표시합니다 — 페이즈, 계획, 요구사항, Fossil 히스토리, 타임라인.
 
 **요구사항.**
 - REQ-STATS-01: 페이즈/계획 완료 수를 표시해야 합니다.
 - REQ-STATS-02: 요구사항 커버리지를 표시해야 합니다.
-- REQ-STATS-03: git 커밋 지표를 표시해야 합니다.
+- REQ-STATS-03: Fossil 커밋 지표를 표시해야 합니다.
 - REQ-STATS-04: 여러 출력 형식을 지원해야 합니다(json, table, bar).
 
 ---
@@ -850,10 +850,11 @@
 | `workflow.ui_safety_gate` | boolean | `true` | 프론트엔드 페이즈에서 ui-phase 촉구 |
 | `workflow.node_repair` | boolean | `true` | 자율적 작업 복구 |
 | `workflow.node_repair_budget` | number | `2` | 작업당 최대 복구 시도 횟수 |
-| `planning.commit_docs` | boolean | `true` | `.planning/` 파일을 git에 커밋 |
-| `planning.search_gitignored` | boolean | `false` | 검색에 gitignore된 파일 포함 |
+| `planning.commit_docs` | boolean | `true` | `.planning/` 파일을 Fossil에 커밋 (`planning.store: "files"`) |
+| `planning.search_gitignored` | boolean | `false` | 검색에 ignore된 파일(`.planning/`) 포함 |
+| `planning.store` | string | 미설정 | `"wiki"`: 계획 문서를 Fossil 위키에 저장, `.planning/`은 로컬 미러 / `"files"`: 파일이 원본 |
 | `parallelization.enabled` | boolean | `true` | 독립적인 계획을 동시에 실행 |
-| `git.branching_strategy` | enum | `none` | `none`, `phase`, 또는 `milestone` |
+| `vcs.branching_strategy` | enum | `none` | `none`, `phase`, 또는 `milestone` |
 
 ---
 
@@ -874,7 +875,9 @@
 
 ### 34. Git Integration
 
-**목적:** 원자적 커밋, 브랜칭 전략, 깔끔한 히스토리 관리.
+> 이 앵커 이름은 역사적 이름을 유지합니다. GSD는 Fossil 프로젝트만 관리합니다.
+
+**목적:** Fossil 원자적 커밋, 브랜칭 전략, 깔끔한 히스토리 관리. 스테이징 인덱스가 없으므로 각 커밋은 파일을 명시적으로 나열합니다(`fossil commit -m MSG FILE...`, 새 파일은 `fossil add`). 에이전트 커밋은 `--user-override clanker`로 기록됩니다.
 
 **요구사항.**
 - REQ-GIT-01: 각 작업은 고유한 원자적 커밋을 가져야 합니다.
@@ -882,9 +885,9 @@
 - REQ-GIT-03: 3가지 브랜칭 전략을 지원해야 합니다: `none`, `phase`, `milestone`
 - REQ-GIT-04: phase 전략은 페이즈당 하나의 브랜치를 생성해야 합니다.
 - REQ-GIT-05: milestone 전략은 마일스톤당 하나의 브랜치를 생성해야 합니다.
-- REQ-GIT-06: complete-milestone은 스쿼시 병합(권장) 또는 히스토리 포함 병합을 제공해야 합니다.
+- REQ-GIT-06: complete-milestone은 병합 후 닫기(권장), 병합 후 열어 두기, 병합 없이 닫기를 제공해야 합니다(Fossil에는 스쿼시 병합이 없고 브랜치는 삭제 대신 닫힘).
 - REQ-GIT-07: `.planning/` 파일에 대한 `commit_docs` 설정을 준수해야 합니다.
-- REQ-GIT-08: `.gitignore`에서 `.planning/`을 자동 감지하고 커밋을 건너뛰어야 합니다.
+- REQ-GIT-08: Fossil `ignore-glob`에서 `.planning/`을 자동 감지하고 커밋을 건너뛰어야 합니다.
 
 **커밋 형식.**
 ```
@@ -1056,7 +1059,7 @@ fix(03-01): correct auth token expiry
 
 **요구사항.**
 - REQ-FAST-01: 하위 에이전트 없이 현재 컨텍스트에서 직접 작업을 실행해야 합니다.
-- REQ-FAST-02: 변경사항에 대한 원자적 git 커밋을 생성해야 합니다.
+- REQ-FAST-02: 변경사항에 대한 원자적 Fossil 커밋을 생성해야 합니다.
 - REQ-FAST-03: 상태 일관성을 위해 `.planning/quick/`에 작업을 추적해야 합니다.
 - REQ-FAST-04: 연구, 다단계 계획, 또는 검증이 필요한 작업에는 사용해서는 안 됩니다.
 
@@ -1124,14 +1127,9 @@ fix(03-01): correct auth token expiry
 
 ### 45. PR Branch Filtering
 
-**명령어:** `/gsd-pr-branch [target branch]`
+**상태:** 폐지됨. `gsd-pr-branch`와 `planning.pr_strict`는 Fossil 포팅과 함께 제거되었습니다.
 
-**목적:** `.planning/` 커밋을 필터링하여 풀 리퀘스트에 적합한 깔끔한 브랜치를 생성합니다. 검토자는 GSD 계획 산출물이 아닌 코드 변경사항만 봅니다.
-
-**요구사항.**
-- REQ-PRBRANCH-01: `.planning/` 파일만 수정하는 커밋을 식별해야 합니다.
-- REQ-PRBRANCH-02: 계획 커밋이 필터링된 새 브랜치를 생성해야 합니다.
-- REQ-PRBRANCH-03: 코드 변경사항은 커밋된 그대로 정확히 보존되어야 합니다.
+Fossil에는 풀 리퀘스트가 없고, `planning.store: "wiki"`이면 계획 문서가 Fossil 위키에 있으며 `.planning/`은 커밋되지 않는 로컬 미러이므로 계획 커밋을 걸러낼 필요가 없습니다. 기존 git 프로젝트는 [git에서 Fossil로 마이그레이션](../migration/git-to-fossil.md)(`fossil import --git` + `gsd-tools planning import`)을 참조하세요.
 
 ---
 
@@ -1197,7 +1195,7 @@ Claude가 GSD 워크플로우 컨텍스트 밖에서 파일 편집을 시도하�
 **목적:** 실패하거나 막힌 GSD 워크플로우의 사후 조사.
 
 **요구사항.**
-- REQ-FORENSICS-01: git 히스토리에서 이상(막힌 루프, 긴 간격, 반복된 커밋)을 분석해야 합니다.
+- REQ-FORENSICS-01: Fossil 히스토리에서 이상(막힌 루프, 긴 간격, 반복된 커밋)을 분석해야 합니다.
 - REQ-FORENSICS-02: 산출물 무결성을 확인해야 합니다(완료된 페이즈에 예상 파일이 있는지).
 - REQ-FORENSICS-03: `.planning/forensics/`에 저장된 마크다운 보고서를 생성해야 합니다.
 - REQ-FORENSICS-04: 조사 결과로 GitHub 이슈 생성을 제안해야 합니다.
@@ -1209,7 +1207,7 @@ Claude가 GSD 워크플로우 컨텍스트 밖에서 파일 편집을 시도하�
 | `.planning/forensics/report-{timestamp}.md` | 사후 조사 보고서 |
 
 **프로세스.**
-1. **스캔** — git 히스토리에서 이상 분석: 막힌 루프, 커밋 사이의 긴 간격, 반복된 동일 커밋
+1. **스캔** — Fossil 히스토리에서 이상 분석: 막힌 루프, 커밋 사이의 긴 간격, 반복된 동일 커밋
 2. **무결성 확인** — 완료된 페이즈에 예상 산출물 파일이 있는지 확인
 3. **보고** — `.planning/forensics/`에 저장된 조사 결과가 담긴 마크다운 보고서 생성
 4. **이슈** — 팀 가시성을 위해 조사 결과로 GitHub 이슈 생성 제안
@@ -1535,17 +1533,17 @@ Claude가 GSD 워크플로우 컨텍스트 밖에서 파일 편집을 시도하�
 
 **구성:** `workflow.use_worktrees: false`
 
-**목적:** 순차적 실행을 선호하는 사용자를 위해 git worktree 격리를 비활성화합니다.
+**목적:** 순차적 실행을 선호하는 사용자를 위해 병렬 실행기의 Fossil 체크아웃 격리를 비활성화합니다. 활성화 시 각 실행기는 `gsd-tools checkout create`로 만든 별도 `fossil open` 체크아웃(브랜치 `gsd/<phase>-<plan>`)에서 작업하고, trunk로의 병합은 계획 잠금 아래에서 순차 처리됩니다. (키 이름은 역사적 이름 유지)
 
 **요구사항.**
 - REQ-WORKTREE-01: 시스템은 격리 전략 결정 시 `workflow.use_worktrees` 설정을 준수해야 합니다.
-- REQ-WORKTREE-02: 하위 호환성을 위해 기본값은 `true`(worktree 활성화)여야 합니다.
-- REQ-WORKTREE-03: worktree가 비활성화되면 순차적 실행으로 폴백해야 합니다.
+- REQ-WORKTREE-02: 하위 호환성을 위해 기본값은 `true`(체크아웃 격리 활성화)여야 합니다.
+- REQ-WORKTREE-03: 체크아웃 격리가 비활성화되면 순차적 실행으로 폴백해야 합니다.
 
 **구성:**
 | 설정 | 유형 | 기본값 | 설명 |
 |------|------|--------|------|
-| `workflow.use_worktrees` | boolean | `true` | `false`이면 git worktree 격리 비활성화 |
+| `workflow.use_worktrees` | boolean | `true` | `false`이면 병렬 실행기의 Fossil 체크아웃 격리 비활성화 |
 
 ---
 

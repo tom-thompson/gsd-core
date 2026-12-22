@@ -3,7 +3,7 @@
 > Reference. How an explicit non-object section such as `"workflow": null` interacts with the
 > config merge. The unreadable-file behavior is in [Configuration](../CONFIGURATION.md#when-your-config-file-cannot-be-read).
 
-A section that is present but is not an object (for example, `"git": null`) is an explicit
+A section that is present but is not an object (for example, `"vcs": null`) is an explicit
 inheritance barrier. GSD does not silently recreate that section's flattened values from lower
 files or built-in defaults. This applies to project and global-defaults loading. The planner
 watchdog is the fail-safe exception: `"planner": null` still leaves
@@ -17,7 +17,7 @@ absent gate flags as `false`. An explicit `review: null`
 removes the prompt-budget default, so reviewer lanes run without default prompt trimming.
 Use an object with explicit settings when those safeguards should remain enabled.
 
-An explicit `planning: null` removes planning defaults, including `commit_docs`, so planning commits are skipped unless a flat `commit_docs: true` in the effective config (the root file merged with the active workstream file) explicitly enables them. An explicit `git: null` removes inherited/default branching strategy, base branch and branch templates. Explicit flat keys in that effective config retain precedence over their blocked nested aliases, including a flat `max_prompt_tokens` under `review: null`. Only a flat key the loader actually reads keeps its value: a top-level `repo_tagging` or `tdd_mode` is not read, so it does not keep the projection that `git: null` or `workflow: null` removes.
+An explicit `planning: null` removes planning defaults, including `commit_docs`, so planning commits are skipped unless a flat `commit_docs: true` in the effective config (the root file merged with the active workstream file) explicitly enables them. An explicit `vcs: null` (a legacy `git: null` moves to `vcs` when `vcs` is unset) removes inherited/default branching strategy, base branch and branch templates. Explicit flat keys in that effective config retain precedence over their blocked nested aliases, including a flat `max_prompt_tokens` under `review: null`. Only a flat key the loader actually reads keeps its value: a top-level `repo_tagging` or `tdd_mode` is not read, so it does not keep the projection that `vcs: null` or `workflow: null` removes.
 
 A workstream section that is an object replaces a non-object section in the root file, the way the loader merges the two files. With root `"workflow": null` and workstream `"workflow": {}`, `workflow.*` defaults apply. The reverse (root object, workstream `"workflow": null`) still blocks them.
 

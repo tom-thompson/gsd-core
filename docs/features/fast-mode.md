@@ -10,7 +10,7 @@ group: v1.27 Features
 
 **Requirements:**
 - REQ-FAST-01: System MUST execute the task directly in the current context without subagents
-- REQ-FAST-02: System MUST produce an atomic git commit for the change
+- REQ-FAST-02: System MUST produce an atomic Fossil check-in for the change (an explicit file list)
 - REQ-FAST-03: System MUST track the task in `.planning/quick/` for state consistency
 - REQ-FAST-04: System MUST NOT be used for tasks requiring research, multi-step planning, or verification
 

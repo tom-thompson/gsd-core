@@ -15,9 +15,12 @@ const path = require('path');
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
 const { runGsdTools, runGsdToolsCaptured, createTempDir, createTempProject, createTempGitProject, cleanup, captureFdSync } = require('./helpers.cjs');
 const { createFixture, seedWorkstream, writeState } = require('./fixtures/index.cjs');
-// ADR-3473 §8.7 (#3872): git-fixture spawns for the state_head rows (10/11)
-// go through the throw-preserving wrapper, never a raw execFileSync.
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+// ADR-3473 §8.7 (#3872): the state_head rows (10/11/12) run in a real Fossil
+// checkout; fixture spawns go through the throw-preserving fossil-repo helpers.
+const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { commitAll: fossilCommitAll } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const fossilSkip = skipUnless('fossil');
 // #3578 AC4 (MCP dispatch parity): drives the same `state complete-phase`
 // command through the gsd_invoke_command MCP tool route instead of the CLI,
 // mirroring the gsd-mcp-server.test.cjs `tools/call gsd_invoke_command`
@@ -19956,10 +19959,10 @@ describe('#3872 / ADR-3473 §8.7: what a command reports it wrote', () => {
     // across both writes, so the provenance-exclusion set shrinks to the
     // single element `last_updated`. The companion test right after this one
     // pins the other half: `state_head` DOES change once HEAD moves.
-    test('identicalWritesDifferOnlyInLastUpdated', (t) => {
-      const { createTempGitProject: mkGit } = require('./helpers.cjs');
-      const cwd = mkGit('gsd-3872-row12-');
-      t.after(() => cleanup(cwd));
+    test('identicalWritesDifferOnlyInLastUpdated', { skip: fossilSkip }, (t) => {
+      const repo = createFossilProject({ prefix: 'gsd-3872-row12-' });
+      t.after(() => cleanupFossilProject(repo));
+      const cwd = repo.dir;
 
       const statePath = path.join(cwd, '.planning', 'STATE.md');
       fs.writeFileSync(
@@ -19982,18 +19985,15 @@ describe('#3872 / ADR-3473 §8.7: what a command reports it wrote', () => {
       );
 
       // Two content-identical `record-session` calls against the SAME
-      // git-backed fixture, with HEAD held fixed between them — `state_head`
-      // is only ever set in a git-backed tree (row 11's null-guard), so a
-      // non-git fixture cannot exercise it.
-      //
-      // Verified at the CLI (built lib), HEAD never moved between the calls:
-      //   r1 state_head: 672631f4bf5c7547b86239e83fce37b2473e83af
-      //   r2 state_head: 672631f4bf5c7547b86239e83fce37b2473e83af  (identical)
-      const result1 = runGsdTools(['state', 'record-session', '--stopped-at', 'Same stop text'], cwd);
+      // checkout-backed fixture, with the current check-in held fixed between
+      // them — `state_head` is only ever set inside a Fossil checkout (row 11's
+      // null-guard), so a plain fixture cannot exercise it.
+      const result1 = withFossilEnv(repo, () => runGsdTools(['state', 'record-session', '--stopped-at', 'Same stop text'], cwd));
       assert.ok(result1.success, `first write failed: ${result1.error}`);
       const fm1 = frontmatterLib.extractFrontmatter(fs.readFileSync(statePath, 'utf-8'));
+      assert.match(String(fm1.state_head), /^[0-9a-f]{40,64}$/, 'a checkout-backed write stamps state_head');
 
-      const result2 = runGsdTools(['state', 'record-session', '--stopped-at', 'Same stop text'], cwd);
+      const result2 = withFossilEnv(repo, () => runGsdTools(['state', 'record-session', '--stopped-at', 'Same stop text'], cwd));
       assert.ok(result2.success, `second write failed: ${result2.error}`);
       const fm2 = frontmatterLib.extractFrontmatter(fs.readFileSync(statePath, 'utf-8'));
 
@@ -20022,11 +20022,10 @@ describe('#3872 / ADR-3473 §8.7: what a command reports it wrote', () => {
     // provenance not because it is ambient, but because it is a faithful,
     // reportable projection of a real fact (git HEAD). This pins that it is
     // NOT a constant that a future reader could mistake for ambient.
-    test('stateHeadChangesWhenHeadMoves', (t) => {
-      const { createTempGitProject: mkGit } = require('./helpers.cjs');
-      const { gitOrThrow, GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/git-fixture.cjs');
-      const cwd = mkGit('gsd-3872-row12-companion-');
-      t.after(() => cleanup(cwd));
+    test('stateHeadChangesWhenHeadMoves', { skip: fossilSkip }, (t) => {
+      const repo = createFossilProject({ prefix: 'gsd-3872-row12-companion-' });
+      t.after(() => cleanupFossilProject(repo));
+      const cwd = repo.dir;
 
       const statePath = path.join(cwd, '.planning', 'STATE.md');
       fs.writeFileSync(
@@ -20048,31 +20047,19 @@ describe('#3872 / ADR-3473 §8.7: what a command reports it wrote', () => {
         ].join('\n'),
       );
 
-      const result1 = runGsdTools(['state', 'record-session', '--stopped-at', 'First stop'], cwd);
+      const result1 = withFossilEnv(repo, () => runGsdTools(['state', 'record-session', '--stopped-at', 'First stop'], cwd));
       assert.ok(result1.success, `first write failed: ${result1.error}`);
       const fm1 = frontmatterLib.extractFrontmatter(fs.readFileSync(statePath, 'utf-8'));
 
-      // Advance HEAD between the two writes.
-      const gitOpts = { cwd, timeoutMs: GIT_FIXTURE_TIMEOUT_MS };
-      fs.writeFileSync(path.join(cwd, 'NOTE.txt'), 'advance head\n');
-      gitOrThrow(['add', '-A'], gitOpts);
-      gitOrThrow(['commit', '-m', 'advance head'], gitOpts);
-      // Bounded via `gitOrThrow` (tests/helpers/git-fixture.cjs), not a raw
-      // `execFileSync` — every other git call in this fixture already goes
-      // through the timeout-bounded seam; an unbounded spawn here is the
-      // one call `local/no-unbounded-spawn` correctly flagged.
-      const newHead = gitOrThrow(['rev-parse', 'HEAD'], gitOpts).trim();
+      // Advance the current check-in between the two writes.
+      const newHead = commitFiles(repo, 'advance head', { 'NOTE.txt': 'advance head\n' });
 
-      // Verified at the CLI (built lib):
-      //   r1 state_head: 672631f4bf5c7547b86239e83fce37b2473e83af
-      //   newHead:       ed5927d76a691323ef61d0a19573bb9f75dcd852
-      //   r2 state_head: ed5927d76a691323ef61d0a19573bb9f75dcd852  (== newHead)
-      const result2 = runGsdTools(['state', 'record-session', '--stopped-at', 'Second stop'], cwd);
+      const result2 = withFossilEnv(repo, () => runGsdTools(['state', 'record-session', '--stopped-at', 'Second stop'], cwd));
       assert.ok(result2.success, `second write failed: ${result2.error}`);
       const fm2 = frontmatterLib.extractFrontmatter(fs.readFileSync(statePath, 'utf-8'));
 
-      assert.notStrictEqual(fm1.state_head, fm2.state_head, 'state_head must change once HEAD actually moved');
-      assert.strictEqual(fm2.state_head, newHead, 'state_head must track the real, current HEAD sha');
+      assert.notStrictEqual(fm1.state_head, fm2.state_head, 'state_head must change once the current check-in moved');
+      assert.strictEqual(fm2.state_head, newHead, 'state_head must track the real, current check-in hash');
     });
   });
 
@@ -20888,63 +20875,64 @@ describe('ADR-3473 §8.7 (#3872): reconcileReportedFields / the transaction diff
     );
   });
 
-  // Row 10 — state_head IS reportable: it changes only when git HEAD actually
-  // moved, so a git-backed fixture across a real commit must surface it.
-  test('reportsStateHeadWhenHeadMoved', () => {
-    const dir = createTempGitProject('gsd-3872-statehead-');
+  // Row 10 — state_head IS reportable: it changes only when the current
+  // check-in actually moved, so a checkout-backed fixture across a real commit must surface it.
+  test('reportsStateHeadWhenHeadMoved', { skip: fossilSkip }, (t) => {
+    const repo = createFossilProject({ prefix: 'gsd-3872-statehead-' });
+    t.after(() => cleanupFossilProject(repo));
+    const dir = repo.dir;
     writeState(dir, ['---', 'status: "Paused"', '---', '', '# State', '', '**Status:** Paused', ''].join('\n'));
-    gitOrThrow(['add', '-A'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'seed state'], { cwd: dir });
+    fossilCommitAll(repo, 'seed state', ['.planning/STATE.md']);
+    const run = (args) => withFossilEnv(repo, () => runGsdTools(args, dir));
 
     // Stabilizing write: the very first patch on a freshly-seeded fixture
     // also reports gsd_state_version/progress.* from bootstrap resync noise,
     // which is not this row's concern.
-    runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'In progress' })], dir);
+    run(['query', 'state.patch', JSON.stringify({ Status: 'In progress' })]);
 
-    // Advance HEAD with a real commit, unrelated to STATE.md.
-    fs.writeFileSync(path.join(dir, 'dummy.txt'), 'x');
-    gitOrThrow(['add', 'dummy.txt'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'advance head'], { cwd: dir });
+    // Advance the current check-in with a commit unrelated to STATE.md.
+    commitFiles(repo, 'advance head', { 'dummy.txt': 'x' });
 
-    const result = runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'Executing' })], dir);
+    const result = run(['query', 'state.patch', JSON.stringify({ Status: 'Executing' })]);
     assert.ok(result.success, `state.patch failed: ${result.error}`);
     const output = JSON.parse(result.output);
     assert.ok(
       output.updated.includes('state_head'),
-      `state_head must be reported when git HEAD genuinely moved between writes; got updated=${JSON.stringify(output.updated)}`,
+      `state_head must be reported when the check-in genuinely moved between writes; got updated=${JSON.stringify(output.updated)}`,
     );
   });
 
   // Row 11 — absence is not a change, in both of the matrix's named shapes:
-  // (a) HEAD did not move between two writes in a git-backed tree, and
-  // (b) the tree is not a git repo at all (state_head never appears at all).
-  test('absentStateHeadIsNotAChange', () => {
-    const gitDir = createTempGitProject('gsd-3872-statehead-unmoved-');
-    writeState(gitDir, ['---', 'status: "Paused"', '---', '', '# State', '', '**Status:** Paused', ''].join('\n'));
-    gitOrThrow(['add', '-A'], { cwd: gitDir });
-    gitOrThrow(['commit', '-m', 'seed state'], { cwd: gitDir });
+  // (a) the check-in did not move between two writes in a checkout, and
+  // (b) the tree is not a checkout at all (state_head never appears at all).
+  test('absentStateHeadIsNotAChange', { skip: fossilSkip }, (t) => {
+    const repo = createFossilProject({ prefix: 'gsd-3872-statehead-unmoved-' });
+    t.after(() => cleanupFossilProject(repo));
+    const repoDir = repo.dir;
+    writeState(repoDir, ['---', 'status: "Paused"', '---', '', '# State', '', '**Status:** Paused', ''].join('\n'));
+    fossilCommitAll(repo, 'seed state', ['.planning/STATE.md']);
+    const run = (args) => withFossilEnv(repo, () => runGsdTools(args, repoDir));
 
-    runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'In progress' })], gitDir);
-    const unmoved = runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'Executing' })], gitDir);
+    run(['query', 'state.patch', JSON.stringify({ Status: 'In progress' })]);
+    const unmoved = run(['query', 'state.patch', JSON.stringify({ Status: 'Executing' })]);
     assert.ok(unmoved.success, `state.patch failed: ${unmoved.error}`);
     const unmovedOutput = JSON.parse(unmoved.output);
     assert.ok(
       !unmovedOutput.updated.includes('state_head'),
-      `state_head must NOT be reported when HEAD did not move; got updated=${JSON.stringify(unmovedOutput.updated)}`,
+      `state_head must NOT be reported when the check-in did not move; got updated=${JSON.stringify(unmovedOutput.updated)}`,
     );
 
-    const plainDir = createTempProject('gsd-3872-statehead-nongit-');
+    const plainDir = createTempProject('gsd-3872-statehead-plain-');
+    t.after(() => cleanup(plainDir));
     writeState(plainDir, ['---', 'status: "Paused"', '---', '', '# State', '', '**Status:** Paused', ''].join('\n'));
     runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'In progress' })], plainDir);
-    const nonGit = runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'Executing' })], plainDir);
-    assert.ok(nonGit.success, `state.patch failed: ${nonGit.error}`);
-    const nonGitOutput = JSON.parse(nonGit.output);
+    const plain = runGsdTools(['query', 'state.patch', JSON.stringify({ Status: 'Executing' })], plainDir);
+    assert.ok(plain.success, `state.patch failed: ${plain.error}`);
+    const plainOutput = JSON.parse(plain.output);
     assert.ok(
-      !nonGitOutput.updated.includes('state_head'),
-      `an absent state_head (non-git tree) must not read as a deletion/change; got updated=${JSON.stringify(nonGitOutput.updated)}`,
+      !plainOutput.updated.includes('state_head'),
+      `an absent state_head (no checkout) must not read as a deletion/change; got updated=${JSON.stringify(plainOutput.updated)}`,
     );
-    cleanup(gitDir);
-    cleanup(plainDir);
   });
 
   // Row 28 — every reconcileReportedFields call site still compiles and

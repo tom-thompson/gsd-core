@@ -253,8 +253,8 @@ test('spot-check: hooks attribute to repo source, not the dist build artifact', 
     ['hooks/gsd-statusline.js'],
   );
   assert.deepEqual(
-    attributeEmittedPath('hooks/lib/git-cmd.js', 'claude').sources,
-    ['hooks/lib/git-cmd.js'],
+    attributeEmittedPath('hooks/lib/vcs-cmd.js', 'claude').sources,
+    ['hooks/lib/vcs-cmd.js'],
   );
   // Kimi installs the same bundle under its own hooks root.
   assert.deepEqual(

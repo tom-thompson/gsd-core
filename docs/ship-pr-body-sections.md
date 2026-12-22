@@ -1,12 +1,12 @@
-# Custom PR Body Sections
+# Custom Ship Note Sections
 
-`/gsd-ship` creates a pull request body from the planning artifacts for a verified phase. Projects can append extra PRD-style sections to that body with `ship.pr_body_sections` in `.planning/config.json`.
+`/gsd-ship` writes a **ship note** from the planning artifacts for a verified phase. Fossil has no pull requests, so the note becomes the comment of the merge check-in on the default branch (`trunk`), where `fossil timeline` keeps it after the work branch is closed. When tickets are in use, the note is also recorded on the phase ticket. Projects can append extra PRD-style sections to the note with `ship.pr_body_sections` in `.planning/config.json`. The key keeps its name from the git era.
 
-Use this when your project needs the PR to carry more release context than the default GSD sections, such as user stories, acceptance criteria, risks, release criteria, or stakeholder approval notes.
+Use this when your project needs the ship record to carry more release context than the default GSD sections, such as user stories, acceptance criteria, risks, release criteria, or stakeholder approval notes.
 
 ## What GSD Always Includes
 
-Every generated `/gsd-ship` PR body keeps the required core sections:
+Every generated `/gsd-ship` ship note keeps the required core sections:
 
 - `Summary`
 - `Changes`
@@ -19,9 +19,9 @@ Custom sections are append-only. They render after `Key Decisions` (and before t
 
 ### TDD Audit section
 
-The `TDD Audit` section is always appended last. It walks the commits in the `merge-base..HEAD` range (merges excluded), reads each commit's `gate-status:` Git trailer (`skill` | `fallback` | `exempt`), and pairs each `test:` commit with its following `feat:`/`fix:` implementation commit in a table. Commits that carry no recognized trailer are counted as `missing`.
+The `TDD Audit` section is always appended last. Before the merge, it walks the work branch's own check-ins from the fork point (`gsd-tools vcs merge-base`, then `vcs range`), leaving out merge check-ins. It reads the `gate-status:` trailer (`skill` | `fallback` | `exempt`) from each check-in comment's final paragraph and pairs each `test:` check-in with its following `feat:`/`fix:` implementation check-in in a table. Check-ins that carry no recognized trailer are counted as `missing`. When every check-in is `missing`, which happens when TDD mode is off, the section is left out.
 
-The section closes with a single aggregate trailer line that a GitHub squash-merge carries into the base branch:
+The section closes with a single aggregate trailer line, which the merge check-in comment carries into the default branch:
 
 ```
 gate-status: skill=3, fallback=1, exempt=0, missing=0
@@ -84,7 +84,7 @@ Each section is an object with these fields:
 |-------|----------|-------------|
 | `heading` | Yes | Markdown heading text rendered as `## {heading}`. Must be one line. |
 | `enabled` | No | Defaults to `true`. Set `false` to keep a section in config without rendering it. |
-| `source` | No | Fallback chain of planning artifact headings to copy into the PR body. |
+| `source` | No | Fallback chain of planning artifact headings to copy into the ship note. |
 | `template` | No | Literal Markdown with a small set of supported tokens. |
 | `fallback` | No | Literal Markdown used when `source` finds no content and no `template` is present. |
 
@@ -120,7 +120,7 @@ If the first selector has no content, GSD tries the next selector. If no selecto
 - `{base_branch}`
 - `{padded_phase}`
 
-Unknown tokens are rejected by config validation. This keeps PR body generation predictable and avoids accidental prompt or shell expansion.
+Unknown tokens are rejected by config validation. This keeps ship note generation predictable and avoids accidental prompt or shell expansion.
 
 Example:
 
@@ -154,7 +154,7 @@ For a lightweight agile PRD trail, use sections that map to the increment being 
 }
 ```
 
-These sections make the PR body useful as a release artifact: concise enough for review, but traceable back to requirements and verification.
+These sections make the ship note useful as a release artifact: concise enough for review, but traceable back to requirements and verification.
 
 ## Troubleshooting
 
@@ -167,7 +167,7 @@ Check that the value is a JSON array and each entry has:
 - at least one of `source`, `template`, or `fallback`
 - only supported fields
 
-### A section does not appear in the PR body
+### A section does not appear in the ship note
 
 Check these conditions:
 

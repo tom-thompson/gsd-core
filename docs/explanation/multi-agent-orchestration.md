@@ -109,14 +109,19 @@ Each executor within a wave:
 - receives the specific `PLAN.md` it is responsible for
 - receives project context (`PROJECT.md`, `STATE.md`)
 - receives phase context (`CONTEXT.md`, `RESEARCH.md` if available)
-- produces atomic git commits on completion
+- runs in its own Fossil checkout (created by `gsd-tools checkout create`, on
+  a `gsd/<phase>-<plan>` branch) when parallel execution is on
+- produces atomic per-task commits (`fossil commit` with an explicit file
+  list, as the `clanker` user) on completion
 - writes a `SUMMARY.md` describing what was built
 
-After all executors in a wave finish, the orchestrator runs the pre-commit
-hook once for the wave as a whole. Executors commit with `--no-verify` to
-prevent build-lock contention (for example, Cargo lock fights in Rust
-projects) when multiple agents commit in parallel. The hook therefore runs
-once per wave rather than once per commit.
+After a wave, the orchestrator merges each checkout's branch back into trunk
+one at a time under the planning lock (`gsd-tools checkout merge`) and removes
+the checkouts. By default the repository's before-commit hooks run on every
+executor commit. With `workflow.worktree_skip_hooks: true`, executors commit
+with `--no-verify` to prevent build-lock contention (for example, Cargo lock
+fights in Rust projects) when multiple agents commit in parallel, and the
+orchestrator runs the hooks once for the wave as a whole instead.
 
 ### Parallel commit safety
 
@@ -129,10 +134,11 @@ simultaneously:
    different fields, and the later writer overwrites the earlier one's
    changes. Stale locks (older than 10 seconds) are automatically cleared.
 
-2. **Per-wave hook run** — Rather than each executor running pre-commit hooks
-   independently (which can cause file-level contention on shared build
-   artefacts), the orchestrator runs `git hook run pre-commit` once after
-   every wave completes.
+2. **Per-wave hook run** (opt-in, `workflow.worktree_skip_hooks`) — Rather
+   than each executor running before-commit hooks independently (which can
+   cause file-level contention on shared build artefacts), the orchestrator
+   runs each of the repository's `before-commit` hooks once with
+   `fossil hook test` in the main checkout after every wave is merged.
 
 ---
 
@@ -222,7 +228,7 @@ input rather than conversation history.
 
 ## Isolated-run recovery (fail-safe)
 
-When a worktree-isolated run is rejected — the user declines to merge it, or the run over-reached the requested scope, or the orchestrator surfaces recovery guidance for a blocked plan — GSD halts safely and offers two options: (a) re-attempt in a fresh, narrowly-scoped worktree, or (b) inspect or discard the rejected worktree without merging. GSD never defaults recovery to editing the primary checkout (`main`). Any path that edits the primary checkout requires explicit, clearly-labeled confirmation from the user first. This behavior is unconditional and applies to both `/gsd-execute-phase` (worktree executor waves) and `/gsd-quick` (quick-mode isolated runs).
+When a checkout-isolated run is rejected — the user declines to merge it, or the run over-reached the requested scope, or the orchestrator surfaces recovery guidance for a blocked plan — GSD halts safely and offers two options: (a) re-attempt in a fresh, narrowly-scoped executor checkout, or (b) inspect or discard the rejected checkout without merging (`gsd-tools checkout remove --force`, only after the user confirms). GSD never defaults recovery to editing the main checkout (trunk). Any path that edits the main checkout requires explicit, clearly-labeled confirmation from the user first. This behavior is unconditional and applies to both `/gsd-execute-phase` (executor checkout waves) and `/gsd-quick` (quick-mode isolated runs).
 
 ## Related
 

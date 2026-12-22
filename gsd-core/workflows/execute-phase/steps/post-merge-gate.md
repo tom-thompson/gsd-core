@@ -1,15 +1,15 @@
 # Step: post_merge_gate
 
-Post-merge build & test gate. Runs after all worktrees in a wave are merged
+Post-merge build & test gate. Runs after all executor checkouts in a wave are merged
 (parallel mode), or after the last plan completes (serial mode). Catches
-cross-plan integration failures that individual worktree self-checks cannot
+cross-plan integration failures that individual executor self-checks cannot
 detect.
 
 **Cadence — `workflow.post_merge_gate` (#5822):** `always` (the default) runs
 both gates after every wave. `on_merge` skips the whole gate (the #6511 dependency
 install and both gates) when `workflow.use_worktrees`
 reads `false` (serial mode, where executors run on the main working tree and
-step 5.5 merges no worktree branch) and `HEAD^2` does not resolve. The check
+step 5.5 merges no executor branch) and the current check-in is not a merge (`fossil info current` has no `merged-from:` line). The check
 reads `workflow.use_worktrees`, not `ISOLATION`, so with that key on, both
 gates run even where `ISOLATION` is `none`. Both keys are read when the gate
 runs, so change `workflow.use_worktrees` between phases, not during one. The decision never
@@ -19,27 +19,27 @@ skip line naming the reason, so run both blocks as written.
 **Step A — Build gate:**
 
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 # #5822: workflow.post_merge_gate=on_merge skips the whole gate, #6511's dependency install included, when
-# workflow.use_worktrees reads false (read the way execute-phase reads it) and HEAD^2 does not resolve.
+# workflow.use_worktrees reads false (read the way execute-phase reads it) and the current check-in is not a merge.
 # post_merge_gate is read as JSON (no --raw), so a hand-edited array or a value with a trailing newline is not "on_merge".
 POST_MERGE_GATE_JSON=$(gsd_run query config-get workflow.post_merge_gate --default always 2>/dev/null || echo '"always"')
 GATE_USE_WORKTREES=$(gsd_run query config-get workflow.use_worktrees --raw 2>/dev/null || echo "true")
-if [ "$POST_MERGE_GATE_JSON" = '"on_merge"' ] && [ "$GATE_USE_WORKTREES" = "false" ] && ! git rev-parse -q --verify HEAD^2 >/dev/null 2>&1; then
+if [ "$POST_MERGE_GATE_JSON" = '"on_merge"' ] && [ "$GATE_USE_WORKTREES" = "false" ] && ! fossil info current 2>/dev/null | grep -q '^merged-from:'; then
   BUILD_EXIT=0
-  echo "○ Post-merge build gate skipped (workflow.post_merge_gate=on_merge): workflow.use_worktrees=false (serial mode) and HEAD^2 does not resolve"
+  echo "○ Post-merge build gate skipped (workflow.post_merge_gate=on_merge): workflow.use_worktrees=false (serial mode) and the current check-in is not a merge"
 else
 # #6511: the build and tests must see the merged dependencies, not the checkout's pre-merge install. When a lockfile
-# changed between the pre-merge HEAD recorded by step 5.5 and HEAD, install from it first; a failed install is its own
+# changed between the pre-merge check-in recorded by step 5.5 and the current check-in, install from it first; a failed install is its own
 # failure and the build and test gates are skipped, since their results would describe the environment, not the merge.
 # gsd-handoff:begin dependency-reconcile
-_GSD_HANDOFF="$( { git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/gsd-$(pwd | cksum | cut -d' ' -f1)"; } )/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
+_GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
 rm -f "$_GSD_HANDOFF/install-failed"
 PRE_MERGE_HEAD=$(cat "$_GSD_HANDOFF/pre-merge-head" 2>/dev/null || true)
 : > "$_GSD_HANDOFF/pre-merge-head"   # consumed: a later wave records its own, a retry must not reinstall from a stale one
 case "$PRE_MERGE_HEAD" in -*) PRE_MERGE_HEAD="";; esac
-if [ -n "$PRE_MERGE_HEAD" ] && [ -f package.json ] && git rev-parse --verify --quiet "${PRE_MERGE_HEAD}^{commit}" >/dev/null 2>&1; then
-  LOCK_CHANGED=$(git diff --name-only "$PRE_MERGE_HEAD" HEAD -- package-lock.json npm-shrinkwrap.json pnpm-lock.yaml yarn.lock bun.lock bun.lockb 2>/dev/null | tr '\n' ' ' || true)
+if [ -n "$PRE_MERGE_HEAD" ] && [ -f package.json ] && gsd_run vcs resolve "$PRE_MERGE_HEAD" --raw >/dev/null 2>&1; then
+  LOCK_CHANGED=$(gsd_run vcs diff --from "$PRE_MERGE_HEAD" --to current --name-only --raw 2>/dev/null | LC_ALL=C grep -E '^(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lock|bun\.lockb)$' | tr '\n' ' ' || true)
   if [ -n "$LOCK_CHANGED" ]; then
     INSTALL_CMD=$(gsd_run query resolve-package-manager install --cwd . 2>/dev/null || true)
     if [ -n "$INSTALL_CMD" ]; then
@@ -125,7 +125,7 @@ elif [ -n "$BUILD_CMD" ]; then
   else
     echo "✗ Post-merge build gate failed (exit code ${BUILD_EXIT})"
     # gsd-handoff:begin wave-failure-record
-    _GSD_HANDOFF="$( { git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/gsd-$(pwd | cksum | cut -d' ' -f1)"; } )/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
+    _GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
     printf '.\n' >> "$_GSD_HANDOFF/wave-failures"  # one line per failed gate; a variable would not survive the next block (#4915)
     # gsd-handoff:end wave-failure-record
   fi
@@ -149,9 +149,9 @@ fi # #5822 post_merge_gate
 # #5822: Step A's check, made again here on a fresh read of both keys rather than read from a variable Step A set.
 POST_MERGE_GATE_JSON=$(gsd_run query config-get workflow.post_merge_gate --default always 2>/dev/null || echo '"always"')
 GATE_USE_WORKTREES=$(gsd_run query config-get workflow.use_worktrees --raw 2>/dev/null || echo "true")
-if [ "$POST_MERGE_GATE_JSON" = '"on_merge"' ] && [ "$GATE_USE_WORKTREES" = "false" ] && ! git rev-parse -q --verify HEAD^2 >/dev/null 2>&1; then
+if [ "$POST_MERGE_GATE_JSON" = '"on_merge"' ] && [ "$GATE_USE_WORKTREES" = "false" ] && ! fossil info current 2>/dev/null | grep -q '^merged-from:'; then
   TEST_EXIT=0
-  echo "○ Post-merge test gate skipped (workflow.post_merge_gate=on_merge): workflow.use_worktrees=false (serial mode) and HEAD^2 does not resolve"
+  echo "○ Post-merge test gate skipped (workflow.post_merge_gate=on_merge): workflow.use_worktrees=false (serial mode) and the current check-in is not a merge"
 else
 # Resolve test command: project config > Xcode > Makefile > language sniff
 TEST_CMD=$(gsd_run query config-get workflow.test_command --default "" --raw 2>/dev/null || true)
@@ -206,7 +206,7 @@ fi
 TEST_CMD=$(gsd_run query normalize-test-command "$TEST_CMD" --cwd . 2>/dev/null || echo "$TEST_CMD")
 TEST_GATE_TIMEOUT=$(gsd_run query config-get workflow.test_gate_timeout --raw 2>/dev/null || echo "600")
 # gsd-handoff:begin test-gate-run
-_GSD_HANDOFF="$( { git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/gsd-$(pwd | cksum | cut -d' ' -f1)"; } )/gsd-handoff"
+_GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"
 TEST_EXIT=0
 if [ -f "$_GSD_HANDOFF/install-failed" ]; then
   # The dependency install failed (already tallied): running the tests would only describe the environment (#6511).
@@ -221,7 +221,7 @@ else
   else
     echo "✗ Post-merge test gate failed (exit code ${TEST_EXIT})"
     # gsd-handoff:begin wave-failure-record
-    _GSD_HANDOFF="$( { git rev-parse --absolute-git-dir 2>/dev/null || echo "${TMPDIR:-/tmp}/gsd-$(pwd | cksum | cut -d' ' -f1)"; } )/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
+    _GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p' | grep . || pwd; } | cksum | cut -d' ' -f1)/gsd-handoff"; mkdir -p "$_GSD_HANDOFF"
     printf '.\n' >> "$_GSD_HANDOFF/wave-failures"  # one line per failed gate; a variable would not survive the next block (#4915)
     # gsd-handoff:end wave-failure-record
   fi

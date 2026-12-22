@@ -14,8 +14,9 @@ const path = require('path');
 const os = require('node:os');
 const fc = require('fast-check');
 const { createTempProject, cleanup, runGsdTools, delay } = require('./helpers.cjs');
-const { runGit, runHook: seamRunHook } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { runHook: seamRunHook } = require('./helpers/process-seam.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 const {
@@ -205,20 +206,26 @@ describe('auto-update', () => {
   // ─── hook tests ─────────────────────────────────────────────────────────────
 
   const isWindows = process.platform === 'win32';
+  // POSIX-only (bash hook, kill -0, sleep), and every hook suite needs a real fossil.
+  const fossilSkip = isWindows ? false : skipUnless('fossil');
   const HOOK = path.join(__dirname, '..', 'hooks', 'gsd-graphify-update.sh');
 
-  function createTempGitRepo(opts = {}) {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3347-'));
-    // Original discarded the result unchecked (stdio: 'ignore', never a
-    // throw-native execFileSync) — bare runGit preserves that never-throws,
-    // ignored-result shape.
-    runGit(['init', '-b', opts.defaultBranch || 'main'], { cwd: tmpDir });
-    gitOrThrow(['config', 'user.email', 'test@example.com'], { cwd: tmpDir });
-    gitOrThrow(['config', 'user.name', 'Test'], { cwd: tmpDir });
-    fs.writeFileSync(path.join(tmpDir, 'README.md'), '# test\n');
-    gitOrThrow(['add', 'README.md'], { cwd: tmpDir });
-    gitOrThrow(['commit', '-m', 'init'], { cwd: tmpDir });
+  // Fixture checkout dir -> its fossil-repo fixture, so runHook can hand the hook
+  // the fixture's FOSSIL_HOME/FOSSIL_USER and cleanup can remove the whole root.
+  const fixtures = new Map();
 
+  /** Leave the default (trunk) branch for a new one, as an agent checkout would. */
+  function switchToNewBranch(tmpDir, name) {
+    const fx = fixtures.get(tmpDir);
+    fossilOrThrow(fx, ['branch', 'new', name, 'current'], tmpDir);
+    fossilOrThrow(fx, ['update', name], tmpDir);
+  }
+
+  /** A Fossil checkout on trunk (the repository's default branch) holding one check-in and .planning/. */
+  function createTempFossilRepo(opts = {}) {
+    const fx = createFossilRepo({ prefix: 'gsd-3347-' });
+    const tmpDir = fx.main;
+    fixtures.set(tmpDir, fx);
     fs.mkdirSync(path.join(tmpDir, '.planning'), { recursive: true });
     if (opts.config !== undefined) {
       fs.writeFileSync(
@@ -253,8 +260,9 @@ describe('auto-update', () => {
     const PATH = pathPrepend
       ? `${pathPrepend}${path.delimiter}${process.env.PATH || ''}`
       : process.env.PATH || '';
+    const fx = fixtures.get(tmpDir);
     // Bash FAN-OUT: `gsd-graphify-update.sh` is a real hook shelling out to
-    // `git` and `graphify` (mocked here) under one `bash` interpreter — the
+    // `fossil` and `graphify` (mocked here) under one `bash` interpreter — the
     // wrong class for a plumbing-sized bound, even though the hook's own
     // synchronous return (gate checks + status-file write) is fast. Same
     // class as the observed CI failures in tests/quick-branching.test.cjs
@@ -270,6 +278,8 @@ describe('auto-update', () => {
       input: JSON.stringify(toolPayload),
       env: {
         ...process.env,
+        FOSSIL_HOME: fx.home,
+        FOSSIL_USER: fx.user,
         PATH,
         CI: '',
         ...env,
@@ -328,17 +338,19 @@ describe('auto-update', () => {
       }
       await delay(50); // yield 50 ms, then re-check
     }
+    // The fixture root holds the repository file, FOSSIL_HOME and this checkout.
+    const fx = fixtures.get(tmpDir);
+    fixtures.delete(tmpDir);
     try {
-      // eslint-disable-next-line local/no-raw-rmsync-in-tests -- best-effort teardown: error is swallowed so cleanup() (which propagates) cannot be used here; a residual temp dir after a detached-subprocess race is harmless (#382)
-      fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+      cleanupFossilRepo(fx);
     } catch { /* best-effort teardown: a residual temp dir is harmless; never fail the test (#382) */ }
   }
 
   describe('hook — bail paths (no side effects)',
-    { skip: isWindows ? 'POSIX-only: harness spawns bash + kill -0 + sleep; the hook itself is a bash script under test' : false },
+    { skip: isWindows ? 'POSIX-only: harness spawns bash + kill -0 + sleep; the hook itself is a bash script under test' : fossilSkip },
     () => {
     test('non-Bash tool call exits 0 with no status file', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -351,7 +363,7 @@ describe('auto-update', () => {
     });
 
     test('Bash but non-HEAD-advancing command exits 0 with no status file', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -360,22 +372,22 @@ describe('auto-update', () => {
       assert.ok(!fs.existsSync(path.join(tmpDir, '.planning/graphs/.last-build-status.json')));
     });
 
-    test('git commit but graphify.enabled=false → no dispatch', (t) => {
-      const tmpDir = createTempGitRepo({
+    test('fossil commit but graphify.enabled=false → no dispatch', (t) => {
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: false, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
-      const r = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } });
+      const r = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } });
       assert.strictEqual(r.status, 0);
       assert.ok(!fs.existsSync(path.join(tmpDir, '.planning/graphs/.last-build-status.json')));
     });
 
-    test('git commit but graphify.auto_update=false → no dispatch (opt-in)', (t) => {
-      const tmpDir = createTempGitRepo({
+    test('fossil commit but graphify.auto_update=false → no dispatch (opt-in)', (t) => {
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: false } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
-      const r = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } });
+      const r = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } });
       assert.strictEqual(r.status, 0);
       assert.ok(
         !fs.existsSync(path.join(tmpDir, '.planning/graphs/.last-build-status.json')),
@@ -384,14 +396,14 @@ describe('auto-update', () => {
     });
 
     test('CI=true → no dispatch even with both gates true', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
       const mockBin = makeMockGraphifyBin(tmpDir);
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { env: { CI: 'true' }, pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
@@ -399,15 +411,15 @@ describe('auto-update', () => {
     });
 
     test('on non-default branch → no dispatch', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
-      gitOrThrow(['checkout', '-b', 'worktree-agent-abc'], { cwd: tmpDir });
+      switchToNewBranch(tmpDir, 'worktree-agent-abc');
       const mockBin = makeMockGraphifyBin(tmpDir);
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
@@ -418,14 +430,14 @@ describe('auto-update', () => {
     });
 
     test('graphify binary not on PATH → silent exit 0', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
       // Note: do NOT prepend mock bin; rely on real PATH not having graphify
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { env: { PATH: '/usr/bin:/bin' } },
       );
       assert.strictEqual(r.status, 0, 'must not break commits when graphify missing');
@@ -451,7 +463,7 @@ describe('auto-update', () => {
     }
 
     test('non-GSD repo bails at Gate 0 with zero node spawns (#3729)', (t) => {
-      const tmpDir = createTempGitRepo({ config: undefined });
+      const tmpDir = createTempFossilRepo({ config: undefined });
       const sentinel = makeSentinelNodeBin(path.join(tmpDir, '.node-spawned'));
       t.after(() => {
         cleanupHookRepo(tmpDir);
@@ -459,7 +471,7 @@ describe('auto-update', () => {
       });
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: sentinel.binDir },
       );
       assert.strictEqual(r.status, 0, 'hook must exit 0 in a non-GSD repo');
@@ -474,7 +486,7 @@ describe('auto-update', () => {
     });
 
     test('CI set bails before the node parse in a GSD project (#3729)', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       const sentinel = makeSentinelNodeBin(path.join(tmpDir, '.node-spawned'));
@@ -484,7 +496,7 @@ describe('auto-update', () => {
       });
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { env: { CI: 'true' }, pathPrepend: sentinel.binDir },
       );
       assert.strictEqual(r.status, 0);
@@ -500,10 +512,10 @@ describe('auto-update', () => {
   });
 
   describe('hook — dispatch path (all gates pass)',
-    { skip: isWindows ? 'POSIX-only: harness spawns bash + kill -0 + sleep; the hook itself is a bash script under test' : false },
+    { skip: isWindows ? 'POSIX-only: harness spawns bash + kill -0 + sleep; the hook itself is a bash script under test' : fossilSkip },
     () => {
     test('writes status file with status=running synchronously before returning', async (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -512,7 +524,7 @@ describe('auto-update', () => {
 
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0, 'hook must return 0');
@@ -521,7 +533,7 @@ describe('auto-update', () => {
       assert.ok(fs.existsSync(statusPath), 'status file must be written synchronously');
       const status = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
       assert.strictEqual(status.status, 'running', 'initial status must be "running"');
-      assert.ok(/^[0-9a-f]{7,40}$/.test(status.head_at_build), 'head_at_build must be a commit sha');
+      assert.ok(/^[0-9a-f]{40,64}$/.test(status.head_at_build), 'head_at_build must be a commit sha');
       // Await the detached rebuild's terminal status so the subprocess has exited
       // before the test returns. A dangling detached rebuild can outlive the chunk
       // under `node --test --test-force-exit` and surface as a non-zero chunk exit.
@@ -531,7 +543,7 @@ describe('auto-update', () => {
     });
 
     test('completes to status=ok after detached graphify run succeeds', async (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -539,7 +551,7 @@ describe('auto-update', () => {
 
       runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
 
@@ -556,7 +568,7 @@ describe('auto-update', () => {
     });
 
     test('completes to status=failed when graphify exits non-zero', async (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -564,7 +576,7 @@ describe('auto-update', () => {
 
       runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
 
@@ -580,7 +592,7 @@ describe('auto-update', () => {
     });
 
     test('lock file with a live PID prevents concurrent dispatch', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -591,7 +603,7 @@ describe('auto-update', () => {
       const mockBin = makeMockGraphifyBin(tmpDir);
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
@@ -603,7 +615,7 @@ describe('auto-update', () => {
     });
 
     test('stale lock file (dead PID) is treated as absent', async (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -615,7 +627,7 @@ describe('auto-update', () => {
       const mockBin = makeMockGraphifyBin(tmpDir, { sleepMs: 500 });
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
@@ -627,26 +639,27 @@ describe('auto-update', () => {
         'detached rebuild must reach a terminal status before the test returns');
     });
 
-    test('respects git.base_branch config override (default branch != main)', async (t) => {
-      const tmpDir = createTempGitRepo({
-        defaultBranch: 'trunk',
+    test('respects vcs.base_branch config override (default branch != trunk)', async (t) => {
+      const tmpDir = createTempFossilRepo({
         config: {
           graphify: { enabled: true, auto_update: true },
-          git: { base_branch: 'trunk' },
+          vcs: { base_branch: 'develop' },
         },
       });
       t.after(() => cleanupHookRepo(tmpDir));
+      // On `develop`, not trunk: only the config override makes this the default branch.
+      switchToNewBranch(tmpDir, 'develop');
       const mockBin = makeMockGraphifyBin(tmpDir, { sleepMs: 100 });
       const r = runHook(
         tmpDir,
-        { tool_name: 'Bash', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Bash', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
       const statusPath = path.join(tmpDir, '.planning/graphs/.last-build-status.json');
       assert.ok(
         fs.existsSync(statusPath),
-        'hook must honor git.base_branch when default branch is not main',
+        'hook must honor vcs.base_branch when the checkout is on it instead of trunk',
       );
       // Await terminal status so the detached rebuild is gone before returning (see above).
       const done = await waitForBuildStatus(statusPath, new Set(['ok', 'failed']));
@@ -662,17 +675,17 @@ describe('auto-update', () => {
   // the tool name needs normalization. Pre-fix, the Gate 1 `== "Bash"` check
   // never matched on Kimi and the auto-rebuild was silently dormant.
   describe('hook — Kimi tool vocabulary (#2304)',
-    { skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : false },
+    { skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : fossilSkip },
     () => {
     test('dispatches on Kimi tool_name Shell (all gates pass)', async (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
       const mockBin = makeMockGraphifyBin(tmpDir);
       const r = runHook(
         tmpDir,
-        { tool_name: 'Shell', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'Shell', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0, 'hook must return 0');
@@ -687,14 +700,14 @@ describe('auto-update', () => {
     });
 
     test('dispatches on module-qualified kimi_cli.tools.shell:Shell', async (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
       const mockBin = makeMockGraphifyBin(tmpDir);
       const r = runHook(
         tmpDir,
-        { tool_name: 'kimi_cli.tools.shell:Shell', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'kimi_cli.tools.shell:Shell', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
@@ -707,7 +720,7 @@ describe('auto-update', () => {
     });
 
     test('negative control: Kimi WriteFile does NOT dispatch', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -716,7 +729,7 @@ describe('auto-update', () => {
         tmpDir,
         // A command-shaped payload under a non-Shell Kimi tool: the name
         // normalization must not widen Gate 1 beyond Shell→Bash.
-        { tool_name: 'kimi_cli.tools.file:WriteFile', tool_input: { command: 'git commit -m x' } },
+        { tool_name: 'kimi_cli.tools.file:WriteFile', tool_input: { command: 'fossil commit -m x' } },
         { pathPrepend: mockBin },
       );
       assert.strictEqual(r.status, 0);
@@ -728,7 +741,7 @@ describe('auto-update', () => {
   });
 
   describe('hook — the onboarding commit as the workflow issues it (#5935)', {
-    skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : false,
+    skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : fossilSkip,
   }, () => {
     // The onboarding workflow's commit step is runtime-loaded text: the command the orchestrator runs is
     // read from it, so the test follows the workflow instead of restating the command (#5935).
@@ -753,7 +766,7 @@ describe('auto-update', () => {
     });
 
     test('dispatches the gated rebuild for the commit run from the onboarding root', async (t) => {
-      const tmpDir = createTempGitRepo({ config: { graphify: { enabled: true, auto_update: true } } });
+      const tmpDir = createTempFossilRepo({ config: { graphify: { enabled: true, auto_update: true } } });
       t.after(() => cleanupHookRepo(tmpDir));
       const mockBin = makeMockGraphifyBin(tmpDir);
       const result = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command: onboardingCommit(tmpDir) } }, { pathPrepend: mockBin });
@@ -766,7 +779,7 @@ describe('auto-update', () => {
 
     for (const gate of ['auto_update=false', 'enabled=false', 'non-default branch', 'live lock', 'CI set', 'graphify binary absent']) {
       test(`the onboarding commit respects ${gate}`, async (t) => {
-        const tmpDir = createTempGitRepo({
+        const tmpDir = createTempFossilRepo({
           config: { graphify: { enabled: gate !== 'enabled=false', auto_update: gate !== 'auto_update=false' } },
         });
         const lockPath = path.join(tmpDir, '.planning/graphs/.rebuild.lock');
@@ -774,7 +787,7 @@ describe('auto-update', () => {
           if (gate === 'live lock') fs.unlinkSync(lockPath);
           await cleanupHookRepo(tmpDir);
         });
-        if (gate === 'non-default branch') gitOrThrow(['checkout', '-b', 'worktree-agent-probe'], { cwd: tmpDir });
+        if (gate === 'non-default branch') switchToNewBranch(tmpDir, 'worktree-agent-probe');
         if (gate === 'live lock') {
           fs.mkdirSync(path.dirname(lockPath), { recursive: true });
           fs.writeFileSync(lockPath, String(process.pid));
@@ -793,7 +806,7 @@ describe('auto-update', () => {
   });
 
   describe('hook — runtime query commit recognition (#5332)', {
-    skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : false,
+    skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : fossilSkip,
   }, () => {
     const runtimeCommands = [
       ['gsd_run', () => 'gsd_run query commit "docs: complete plan" --files .planning/STATE.md'],
@@ -815,7 +828,7 @@ describe('auto-update', () => {
 
     for (const [name, command] of runtimeCommands) {
       test(`dispatches for ${name}`, async (t) => {
-        const tmpDir = createTempGitRepo({ config: { graphify: { enabled: true, auto_update: true } } });
+        const tmpDir = createTempFossilRepo({ config: { graphify: { enabled: true, auto_update: true } } });
         t.after(() => cleanupHookRepo(tmpDir));
         const mockBin = makeMockGraphifyBin(tmpDir);
         const result = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command: command() } }, { pathPrepend: mockBin });
@@ -835,7 +848,7 @@ describe('auto-update', () => {
     for (const [name, command] of runtimeCommands.slice(0, 4)) {
       for (const gate of ['auto_update=false', 'enabled=false', 'non-default branch', 'live lock']) {
         test(`${name} respects ${gate}`, async (t) => {
-          const tmpDir = createTempGitRepo({
+          const tmpDir = createTempFossilRepo({
             config: { graphify: { enabled: gate !== 'enabled=false', auto_update: gate !== 'auto_update=false' } },
           });
           const lockPath = path.join(tmpDir, '.planning/graphs/.rebuild.lock');
@@ -845,7 +858,7 @@ describe('auto-update', () => {
             if (gate === 'live lock') fs.unlinkSync(lockPath);
             await cleanupHookRepo(tmpDir);
           });
-          if (gate === 'non-default branch') gitOrThrow(['checkout', '-b', 'worktree-agent-probe'], { cwd: tmpDir });
+          if (gate === 'non-default branch') switchToNewBranch(tmpDir, 'worktree-agent-probe');
           if (gate === 'live lock') {
             fs.mkdirSync(path.dirname(lockPath), { recursive: true });
             fs.writeFileSync(lockPath, String(process.pid));
@@ -867,7 +880,7 @@ describe('auto-update', () => {
       'gsd_run --cwd /tmp/other --raw query commit "docs: plan" --files .planning/STATE.md',
     ]) {
       test(`does not dispatch a global-flag command whose target context the hook cannot resolve: ${command}`, (t) => {
-        const tmpDir = createTempGitRepo({ config: { graphify: { enabled: true, auto_update: true } } });
+        const tmpDir = createTempFossilRepo({ config: { graphify: { enabled: true, auto_update: true } } });
         t.after(() => cleanupHookRepo(tmpDir));
         const mockBin = makeMockGraphifyBin(tmpDir);
         const result = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command } }, { pathPrepend: mockBin });
@@ -880,7 +893,7 @@ describe('auto-update', () => {
     for (const launcher of ['gsd_run', 'gsd-tools', 'node "$HOME/.claude/gsd-core/bin/gsd-tools.cjs"']) {
       for (const verb of ['commi', 'commits', 'config-get graphify.enabled', 'phase.complete 1', 'commit-to-subrepo "docs: plan" --files packages/foo']) {
         test(`does not dispatch for ${launcher} query ${verb}`, (t) => {
-          const tmpDir = createTempGitRepo({ config: { graphify: { enabled: true, auto_update: true } } });
+          const tmpDir = createTempFossilRepo({ config: { graphify: { enabled: true, auto_update: true } } });
           t.after(() => cleanupHookRepo(tmpDir));
           const mockBin = makeMockGraphifyBin(tmpDir);
           const result = runHook(tmpDir, {
@@ -901,7 +914,7 @@ describe('auto-update', () => {
       'gsd-toolsXcjs query commit "docs: plan" --files .planning/STATE.md',
     ]) {
       test(`does not dispatch for a split command or different executable: ${JSON.stringify(command)}`, (t) => {
-        const tmpDir = createTempGitRepo({ config: { graphify: { enabled: true, auto_update: true } } });
+        const tmpDir = createTempFossilRepo({ config: { graphify: { enabled: true, auto_update: true } } });
         t.after(() => cleanupHookRepo(tmpDir));
         const mockBin = makeMockGraphifyBin(tmpDir);
         const result = runHook(tmpDir, { tool_name: 'Bash', tool_input: { command } }, { pathPrepend: mockBin });
@@ -912,7 +925,7 @@ describe('auto-update', () => {
     }
 
     test('commit-like suffixes never dispatch across runtime spellings (property)', async (t) => {
-      const tmpDir = createTempGitRepo({ config: { graphify: { enabled: true, auto_update: true } } });
+      const tmpDir = createTempFossilRepo({ config: { graphify: { enabled: true, auto_update: true } } });
       t.after(() => cleanupHookRepo(tmpDir));
       const mockBin = makeMockGraphifyBin(tmpDir);
       const suffix = fc.array(fc.constantFrom(...'abcdefghijklmnopqrstuvwxyz0123456789_-.'), { minLength: 1, maxLength: 16 })
@@ -933,22 +946,22 @@ describe('auto-update', () => {
   });
 
   describe('hook — HEAD-advancing command matchers',
-    { skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : false },
+    { skip: isWindows ? 'POSIX-only: harness spawns bash to invoke the .sh hook under test' : fossilSkip },
     () => {
     for (const cmd of [
-      'git commit -m fix',
-      'git merge feature',
-      'git pull --ff-only',
-      'git rebase --continue',
-      'git cherry-pick abc123',
-      // #3653 — `gsd-tools query commit` invokes git via spawnSync('git', [...]),
-      // so the substring "git commit" never appears in tool_input.command.
+      'fossil commit -m fix',
+      'fossil ci -m fix',
+      'fossil update',
+      'fossil up trunk',
+      'fossil checkout trunk',
+      // #3653 — `gsd-tools query commit` runs fossil itself, so the
+      // substring "fossil commit" never appears in tool_input.command.
       // The hook must match the user-facing SDK invocation directly.
       'gsd-tools query commit "docs: probe" --files .planning/STATE.md',
       'npx gsd-tools query commit "docs: probe" --files .planning/STATE.md',
     ]) {
       test(`dispatches on: ${cmd}`, async (t) => {
-        const tmpDir = createTempGitRepo({
+        const tmpDir = createTempFossilRepo({
           config: { graphify: { enabled: true, auto_update: true } },
         });
         t.after(() => cleanupHookRepo(tmpDir));
@@ -970,7 +983,7 @@ describe('auto-update', () => {
     }
 
     test('does NOT dispatch on SDK commit-to-subrepo prefix collision', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -994,17 +1007,17 @@ describe('auto-update', () => {
 
     // #1772 — agent runtimes (Claude Code's Bash tool among them) routinely
     // emit HEAD-advancing commits as multi-line scripts (`cd /path` then
-    // `git add` then `git commit …`). The hook joins tool_name + "\n" +
+    // `fossil add` then `fossil commit …`). The hook joins tool_name + "\n" +
     // tool_input.command and must match the command across ALL its lines
-    // (line 2 through EOF), not just line 2 — otherwise a `git commit` that
+    // (line 2 through EOF), not just line 2 — otherwise a `fossil commit` that
     // is not on the first command line silently no-ops the rebuild.
     for (const cmd of [
-      "cd /tmp/repo\ngit add .\ngit commit -m 'multi-line commit'",
-      "cd /tmp/repo\ngit merge feature-branch",
-      "git fetch origin\ngit pull --ff-only",
+      "cd /tmp/repo\nfossil add .\nfossil commit -m 'multi-line commit'",
+      "cd /tmp/repo\nfossil update feature-branch",
+      "fossil pull\nfossil update",
     ]) {
       test(`dispatches on multi-line command (#1772): ${cmd.split('\n').slice(0, 2).join(' ⏎ ')}…`, async (t) => {
-        const tmpDir = createTempGitRepo({
+        const tmpDir = createTempFossilRepo({
           config: { graphify: { enabled: true, auto_update: true } },
         });
         t.after(() => cleanupHookRepo(tmpDir));
@@ -1024,7 +1037,7 @@ describe('auto-update', () => {
     }
 
     test('multi-line command with NO HEAD-advancing op still no-ops (#1772 no-regression)', (t) => {
-      const tmpDir = createTempGitRepo({
+      const tmpDir = createTempFossilRepo({
         config: { graphify: { enabled: true, auto_update: true } },
       });
       t.after(() => cleanupHookRepo(tmpDir));
@@ -1044,11 +1057,11 @@ describe('auto-update', () => {
       assert.strictEqual(r.status, 0);
       assert.ok(
         !fs.existsSync(path.join(tmpDir, '.planning/graphs/.last-build-status.json')),
-        'multi-line command without a HEAD-advancing git op must still no-op (#1772)',
+        'multi-line command without a checkout-advancing fossil op must still no-op (#1772)',
       );
     });
 
-    // #3653 — only the SDK `commit` verb invokes git internally. Other
+    // #3653 — only the SDK `commit` verb runs fossil internally. Other
     // `gsd-tools query` verbs (phase.complete, roadmap.update-plan-progress,
     // state.begin-phase) mutate .md files but do NOT advance HEAD; matching
     // them would cause a spurious rebuild per state mutation.
@@ -1058,7 +1071,7 @@ describe('auto-update', () => {
       'gsd-tools query state.begin-phase 110',
     ]) {
       test(`does NOT dispatch on non-HEAD-advancing SDK verb: ${cmd}`, (t) => {
-        const tmpDir = createTempGitRepo({
+        const tmpDir = createTempFossilRepo({
           config: { graphify: { enabled: true, auto_update: true } },
         });
         t.after(() => cleanupHookRepo(tmpDir));

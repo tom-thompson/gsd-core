@@ -107,9 +107,6 @@
   "eslint-rules/require-full-tmpdir-triad.cjs": {
     "block": 1
   },
-  "eslint-rules/require-read-only-git-env.cjs": {
-    "block": 1
-  },
   "eslint-rules/require-registered-exit.cjs": {
     "block": 1
   },
@@ -229,15 +226,6 @@
   "hooks/lib/filename-classification.js": {
     "block": 1
   },
-  "hooks/lib/git-cmd.js": {
-    "block": 3
-  },
-  "hooks/lib/git-head-tree.js": {
-    "block": 1
-  },
-  "hooks/lib/git-probe.js": {
-    "block": 1
-  },
   "hooks/lib/hook-exit.js": {
     "block": 1
   },
@@ -252,6 +240,9 @@
   },
   "hooks/lib/secret-read-exemptions.js": {
     "block": 1
+  },
+  "hooks/lib/vcs-cmd.js": {
+    "block": 2
   },
   "pi/gsd.cjs": {
     "block": 3,
@@ -514,9 +505,6 @@
     "block": 1
   },
   "scripts/lint-portable-timeout.cjs": {
-    "block": 1
-  },
-  "scripts/lint-pr-branch-pattern-drift.cjs": {
     "block": 1
   },
   "scripts/lint-regression-test-names.cjs": {
@@ -948,10 +936,6 @@
   "src/gate-verify-failure-directions.cts": {
     "directive": 1
   },
-  "src/git-base-branch.cts": {
-    "block": 4,
-    "directive": 2
-  },
   "src/graphify-command-router.cts": {
     "block": 1,
     "directive": 4
@@ -1264,9 +1248,6 @@
     "directive": 3,
     "block": 4
   },
-  "src/pr-branch-patterns.cts": {
-    "block": 1
-  },
   "src/pristine-baseline.cts": {
     "block": 2
   },
@@ -1302,9 +1283,6 @@
   "src/quick-batch.cts": {
     "block": 3,
     "directive": 2
-  },
-  "src/read-only-git-env.cts": {
-    "block": 1
   },
   "src/real-home-guard.cts": {
     "block": 6
@@ -1527,12 +1505,6 @@
   },
   "src/workstream.cts": {
     "directive": 5
-  },
-  "src/worktree-base-ref.cts": {
-    "block": 5
-  },
-  "src/worktree-safety.cts": {
-    "block": 18
   },
   "src/write-set.cts": {
     "block": 1
@@ -1846,13 +1818,6 @@
   },
   "tests/commit-docs-bypass.test.cjs": {
     "block": 2
-  },
-  "tests/commit-files-deletion.test.cjs": {
-    "block": 1
-  },
-  "tests/commit-files-pathspec.test.cjs": {
-    "block": 10,
-    "directive": 2
   },
   "tests/commonjs-marker.test.cjs": {
     "block": 2
@@ -2192,16 +2157,8 @@
   "tests/getdirname-registry-derivation.test.cjs": {
     "block": 1
   },
-  "tests/git-base-branch.test.cjs": {
-    "block": 4,
-    "directive": 2
-  },
   "tests/git-fixture.test.cjs": {
     "block": 1
-  },
-  "tests/git-optional-locks-parity.test.cjs": {
-    "block": 4,
-    "directive": 2
   },
   "tests/global-config-home-fragment.test.cjs": {
     "block": 1
@@ -2245,9 +2202,6 @@
   "tests/gsd-settings-advanced.test.cjs": {
     "directive": 2,
     "block": 3
-  },
-  "tests/gsd-statusline-git.property.test.cjs": {
-    "block": 1
   },
   "tests/gsd-statusline.test.cjs": {
     "directive": 6,
@@ -2371,9 +2325,6 @@
   "tests/helpers/git-fixture.cjs": {
     "block": 4
   },
-  "tests/helpers/git-optional-locks-probe.cjs": {
-    "block": 1
-  },
   "tests/helpers/hooks-dist.cjs": {
     "block": 2
   },
@@ -2405,9 +2356,6 @@
   "tests/helpers/planning-add-guard.cjs": {
     "block": 2
   },
-  "tests/helpers/pr-branch-filter.cjs": {
-    "block": 2
-  },
   "tests/helpers/process-seam.cjs": {
     "block": 4
   },
@@ -2420,9 +2368,6 @@
   },
   "tests/helpers/shipped-command-scan.cjs": {
     "block": 4
-  },
-  "tests/helpers/spawn-timeout-recorder.cjs": {
-    "block": 1
   },
   "tests/helpers/timeout-evidence.cjs": {
     "block": 1
@@ -2951,9 +2896,6 @@
   "tests/post-planning-gaps-2493.test.cjs": {
     "block": 1
   },
-  "tests/pr-branch-planning-filter.test.cjs": {
-    "block": 2
-  },
   "tests/probe-core.property.test.cjs": {
     "block": 1
   },
@@ -2977,9 +2919,6 @@
   },
   "tests/prompt-injection-scan.security.test.cjs": {
     "block": 2
-  },
-  "tests/prune-orphaned-worktrees.test.cjs": {
-    "directive": 1
   },
   "tests/qa/loop-walk.cjs": {
     "block": 3
@@ -3469,22 +3408,9 @@
   "tests/workstream.test.cjs": {
     "directive": 2
   },
-  "tests/worktree-base-ref.test.cjs": {
-    "block": 1
-  },
   "tests/worktree-cleanup.test.cjs": {
     "directive": 2,
     "block": 4
-  },
-  "tests/worktree-safety-reap.test.cjs": {
-    "block": 1
-  },
-  "tests/worktree-safety.test.cjs": {
-    "block": 10,
-    "directive": 1
-  },
-  "tests/worktree-worker-log.test.cjs": {
-    "block": 1
   },
   "tests/worktree.test.cjs": {
     "directive": 9

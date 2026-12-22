@@ -17,9 +17,10 @@ const fc = require('fast-check');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
-const { runGsdTools, createTempGitProject, cleanup } = require('./helpers.cjs');
-const { runGit, OUTCOME } = require('./helpers/process-seam.cjs');
-const { GIT_TIMEOUT_MS, PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { runGsdTools, cleanup } = require('./helpers.cjs');
+const { PROBE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
 
 const LIB = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib');
 const replay = require(path.join(LIB, 'criterion-replay.cjs'));
@@ -115,15 +116,15 @@ describe('#4310 module surface', () => {
 
 describe('#4310 command extraction', () => {
   test('[R3] one backtick span on an acceptance line is the command', () => {
-    const line = '  - `git rev-list --count HEAD` -ge 1 [HEAD=1 EXPECT>=2]';
+    const line = '  - `fossil grep -c x f` -ge 1 [HEAD=1 EXPECT>=2]';
     const r = extractCriterionCommand(line, line.indexOf('[HEAD='));
-    assert.deepStrictEqual(r, { command: 'git rev-list --count HEAD' });
+    assert.deepStrictEqual(r, { command: 'fossil grep -c x f' });
   });
 
   test('[R4] a trailing shell comment on an automated line; zone tags are stripped', () => {
-    const line = '  <verify><automated>git rev-list --count HEAD   # [HEAD=1 EXPECT>=2]';
+    const line = '  <verify><automated>fossil grep -c x f   # [HEAD=1 EXPECT>=2]';
     const r = extractCriterionCommand(line, line.indexOf('[HEAD='));
-    assert.deepStrictEqual(r, { command: 'git rev-list --count HEAD' });
+    assert.deepStrictEqual(r, { command: 'fossil grep -c x f' });
     const bare = 'grep -c x f # [HEAD=1 EXPECT>=2]';
     assert.deepStrictEqual(extractCriterionCommand(bare, bare.indexOf('[HEAD=')), { command: 'grep -c x f' });
   });
@@ -236,27 +237,29 @@ describe('#4310 tokenizer (a recognizer, not a shell)', () => {
 });
 
 describe('#4310 quarantine', () => {
-  test('[R15] only the bare names grep and git may run', () => {
+  test('[R15] only the bare names grep and fossil may run', () => {
     for (const prog of ['./grep', '/usr/bin/grep', 'grep.exe', 'GREP', 'rg', 'wc', 'sh', 'node', 'bash']) {
       assert.strictEqual(checkReplayQuarantine([prog, '-c', 'x', 'f']).status, REPLAY_STATUS.DISALLOWED, prog);
     }
     assert.strictEqual(checkReplayQuarantine(['grep', '-c', 'x', 'f']), null);
   });
 
-  test('[R16] git needs an allowed subcommand directly, with no global option', () => {
-    for (const argv of [['git', '-C', 'x', 'grep', 'y'], ['git', '--git-dir=x', 'ls-files'], ['git', 'log'], ['git', 'diff'], ['git', 'config', 'x'], ['git']]) {
+  test('[R16] fossil needs an allowed subcommand directly, with no global option', () => {
+    for (const argv of [['fossil', '-R', 'x', 'ls'], ['fossil', '--chdir=x', 'ls'], ['fossil', 'sql', 'x'], ['fossil', 'timeline'], ['fossil', 'settings', 'x'], ['git', 'grep', 'x'], ['fossil']]) {
       assert.strictEqual(checkReplayQuarantine(argv).status, REPLAY_STATUS.DISALLOWED, argv.join(' '));
     }
-    for (const sub of ['grep', 'ls-files', 'rev-parse', 'rev-list']) {
-      assert.strictEqual(checkReplayQuarantine(['git', sub, 'HEAD']), null, sub);
+    for (const sub of ['grep', 'ls']) {
+      assert.strictEqual(checkReplayQuarantine(['fossil', sub, 'f']), null, sub);
     }
   });
 
-  test('[R17] git flags that run a program or write a file are disallowed', () => {
-    for (const flag of ['--output=f', '--output', '-O', '-Ovim', '--open-files-in-pager', '--open-files-in-pager=less', '--textconv', '--ext-diff', '-iO']) {
-      assert.strictEqual(checkReplayQuarantine(['git', 'grep', flag, 'x']).status, REPLAY_STATUS.DISALLOWED, flag);
+  test('[R17] fossil global options that read or write a file or another repository are disallowed', () => {
+    for (const flag of ['-R', '--repository=x', '--args=f', '-args', '--errorlog=f', '-errorlog', '--chdir=x', '--sqltrace', '--httptrace', '--user=x']) {
+      assert.strictEqual(checkReplayQuarantine(['fossil', 'ls', flag, 'x']).status, REPLAY_STATUS.DISALLOWED, flag);
     }
-    assert.strictEqual(checkReplayQuarantine(['git', 'grep', '-c', '-i', 'x']), null);
+    // Fossil reads `-ci` as the long option `ci`: clusters are refused, single flags pass.
+    assert.strictEqual(checkReplayQuarantine(['fossil', 'grep', '-ci', 'x', 'f']).status, REPLAY_STATUS.DISALLOWED);
+    assert.strictEqual(checkReplayQuarantine(['fossil', 'grep', '-c', '-i', 'x', 'f']), null);
   });
 
   test('[R18] arguments that leave the project are disallowed', () => {
@@ -271,18 +274,17 @@ describe('#4310 quarantine', () => {
     }
   });
 
-  test('[R50] git option abbreviations are not allowed (F1)', () => {
+  test('[R50] option abbreviations are not allowed (F1)', () => {
     for (const argv of [
-      ['git', 'grep', '--open-files=sh', '-e', 'x'],
-      ['git', 'grep', '--open-files-in-p=true', '-e', 'x'],
-      ['git', 'grep', '--out=f', 'x'],
-      ['git', 'grep', '--text', 'x'],
-      ['git', 'grep', '--ext', 'x'],
-      ['git', 'grep', '--cou', 'x'],
+      ['grep', '--fil=x', '-e', 'x', 'f'],
+      ['fossil', 'grep', '--cou', 'x', 'f'],
+      ['fossil', 'grep', '--verbose', 'x', 'f'],
+      ['fossil', 'ls', '--verb', 'f'],
+      ['fossil', 'ls', '--repo=x'],
     ]) {
       assert.strictEqual(checkReplayQuarantine(argv).status, REPLAY_STATUS.DISALLOWED, argv.join(' '));
     }
-    assert.strictEqual(checkReplayQuarantine(['git', 'grep', '--count', '-e', 'x']), null);
+    assert.strictEqual(checkReplayQuarantine(['fossil', 'grep', '--count', 'x', 'f']), null);
   });
 
   test('[R51] a short-option cluster cannot smuggle a file option (F2)', () => {
@@ -310,9 +312,8 @@ describe('#4310 quarantine', () => {
     }
     for (const argv of [
       ['grep', '--include=src/a.ts', '-c', 'x', '.'],
-      ['git', 'rev-parse', '--short=7', 'HEAD'],
-      ['git', 'rev-list', '-n', '3', 'HEAD'],
-      ['git', 'rev-list', '--max-count=3', 'HEAD'],
+      ['fossil', 'ls', '-r', 'current', 'src'],
+      ['fossil', 'ls', '--age', '-v', 'src'],
     ]) {
       assert.strictEqual(checkReplayQuarantine(argv), null, argv.join(' '));
     }
@@ -397,8 +398,8 @@ describe('#4310 replayBaselineCriteria', () => {
 
   test('[R30] a printed value equal to HEAD matches', () => {
     const { run, calls } = recordingRunner(() => exited(0, '1'));
-    const r = replayBaselineCriteria(critLine('git rev-list --count HEAD', '[HEAD=1 EXPECT>=2]'), { run, now: () => 0, headSha: null });
-    assert.deepStrictEqual(calls.map((c) => c.argv), [['git', 'rev-list', '--count', 'HEAD']]);
+    const r = replayBaselineCriteria(critLine('fossil grep -c x f', '[HEAD=1 EXPECT>=2]'), { run, now: () => 0, headSha: null });
+    assert.deepStrictEqual(calls.map((c) => c.argv), [['fossil', 'grep', '-c', 'x', 'f']]);
     assert.strictEqual(r.results.length, 1);
     assert.strictEqual(r.results[0].outcome, 'match');
     assert.deepStrictEqual(r.results[0].observed, { kind: 'integer', value: 1 });
@@ -609,21 +610,30 @@ describe('#4310 execArgvQuarantined seam', () => {
   });
 });
 
-describe('#4310 e2e: verify plan-structure --replay', () => {
+describe('#4310 e2e: verify plan-structure --replay', { skip: skipUnless('fossil') }, () => {
   const PLAN = '.planning/phases/01-test/01-01-PLAN.md';
+  // `fossil grep -c` counts the committed versions of PROJECT.md that match: one.
+  const COUNT_CMD = 'fossil grep -c project .planning/PROJECT.md';
+  const commitCount = 1;
+  let fixture;
   let tmpDir;
-  let commitCount;
+  let savedEnv;
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    fixture = createFossilProject({ prefix: 'gsd-replay-' });
+    tmpDir = fixture.dir;
+    savedEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+    process.env.FOSSIL_HOME = fixture.home;
+    process.env.FOSSIL_USER = fixture.user;
     fs.mkdirSync(path.join(tmpDir, '.planning', 'phases', '01-test'), { recursive: true });
-    const r = runGit(['rev-list', '--count', 'HEAD'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS });
-    assert.strictEqual(r.outcome, OUTCOME.EXITED);
-    commitCount = Number(r.stdout.trim());
   });
 
   afterEach(() => {
-    cleanup(tmpDir);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    cleanupFossilProject(fixture);
   });
 
   function run(content, args) {
@@ -633,25 +643,25 @@ describe('#4310 e2e: verify plan-structure --replay', () => {
   }
 
   test('[R1] without --replay the payload has no replay key', () => {
-    const { result, out } = run(critLine('git rev-list --count HEAD', `[HEAD=${commitCount} EXPECT>=${commitCount + 1}]`));
+    const { result, out } = run(critLine(COUNT_CMD, `[HEAD=${commitCount} EXPECT>=${commitCount + 1}]`));
     assert.strictEqual(result.exitCode, 0);
     assert.strictEqual('replay' in out, false);
   });
 
   test('[R40] a recorded baseline that matches HEAD replays as a match', () => {
-    const { result, out } = run(critLine('git rev-list --count HEAD', `[HEAD=${commitCount} EXPECT>=${commitCount + 1}]`), [PLAN, '--replay']);
+    const { result, out } = run(critLine(COUNT_CMD, `[HEAD=${commitCount} EXPECT>=${commitCount + 1}]`), [PLAN, '--replay']);
     assert.strictEqual(result.exitCode, 0);
     assert.strictEqual(out.valid, true);
     assert.strictEqual(out.replay.results.length, 1);
     assert.strictEqual(out.replay.results[0].outcome, 'match');
     assert.strictEqual(out.replay.mismatch_count, 0);
     assert.strictEqual(typeof out.replay.head_sha, 'string');
-    assert.strictEqual(out.replay.head_sha.length, 40);
+    assert.match(out.replay.head_sha, /^[0-9a-f]{40,64}$/);
   });
 
   test('[R41] a recorded baseline the command contradicts is a warning, never a failure', () => {
     const wrong = commitCount + 4;
-    const { result, out } = run(critLine('git rev-list --count HEAD', `[HEAD=${wrong} EXPECT>=${wrong + 1}]`), [PLAN, '--replay']);
+    const { result, out } = run(critLine(COUNT_CMD, `[HEAD=${wrong} EXPECT>=${wrong + 1}]`), [PLAN, '--replay']);
     assert.strictEqual(result.exitCode, 0);
     assert.strictEqual(out.valid, true);
     assert.strictEqual(out.replay.mismatch_count, 1);
@@ -660,20 +670,20 @@ describe('#4310 e2e: verify plan-structure --replay', () => {
   });
 
   test('[R42] --replay may come before the file', () => {
-    const { result, out } = run(critLine('git rev-parse --is-inside-work-tree', '[HEAD=present EXPECT==absent]'), ['--replay', PLAN]);
+    const { result, out } = run(critLine('fossil ls .planning/PROJECT.md', '[HEAD=present EXPECT==absent]'), ['--replay', PLAN]);
     assert.strictEqual(result.exitCode, 0);
     assert.strictEqual(out.replay.results[0].outcome, 'match');
   });
 
   test('[R43] B1 still decides validity; replay rides alongside', () => {
-    const { result, out } = run(critLine('git rev-list --count HEAD', `[HEAD=${commitCount} EXPECT>=${commitCount}]`), [PLAN, '--replay']);
+    const { result, out } = run(critLine(COUNT_CMD, `[HEAD=${commitCount} EXPECT>=${commitCount}]`), [PLAN, '--replay']);
     assert.strictEqual(result.exitCode, 1);
     assert.deepStrictEqual(out.baseline_findings.map((f) => f.rule), ['B1']);
     assert.strictEqual(out.replay.results[0].outcome, 'match');
   });
 
   test('[R44] a hostile command is disallowed and has no effect', () => {
-    const { result, out } = run(critLine('git grep x; touch PWNED', '[HEAD=1 EXPECT>=2]'), [PLAN, '--replay']);
+    const { result, out } = run(critLine('fossil grep x f; touch PWNED', '[HEAD=1 EXPECT>=2]'), [PLAN, '--replay']);
     assert.strictEqual(result.exitCode, 0);
     assert.deepStrictEqual(out.replay.statuses.map((s) => s.code), ['disallowed']);
     assert.strictEqual(fs.existsSync(path.join(tmpDir, 'PWNED')), false);
@@ -686,7 +696,7 @@ describe('#4310 e2e: verify plan-structure --replay', () => {
       t.skip('symlinks unavailable');
       return;
     }
-    const { result, out } = run(critLine('git grep -c x -- out', '[HEAD=1 EXPECT>=2]'), [PLAN, '--replay']);
+    const { result, out } = run(critLine('fossil grep -c x -- out', '[HEAD=1 EXPECT>=2]'), [PLAN, '--replay']);
     assert.strictEqual(result.exitCode, 0);
     assert.deepStrictEqual(out.replay.statuses.map((s) => s.code), ['disallowed']);
   });

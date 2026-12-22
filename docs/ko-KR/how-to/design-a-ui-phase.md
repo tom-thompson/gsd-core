@@ -122,7 +122,7 @@ npx shadcn diff <component>   # 공식 레지스트리와 비교
 
 **출력:** 점수와 우선순위 상위 세 가지 수정 사항이 포함된 `{padded_phase}-UI-REVIEW.md`. `gsd-browser`와 같은 브라우저 MCP 서버가 구성된 경우 감사는 시각적 증거와 함께 스크린샷도 캡처합니다.
 
-**스크린샷 저장:** 스크린샷은 `.planning/ui-reviews/`에 저장됩니다. 바이너리 파일이 git에 올라가지 않도록 `.gitignore`가 자동으로 생성됩니다. 스크린샷은 `/gsd-complete-milestone` 중에 정리됩니다.
+**스크린샷 저장:** 스크린샷은 `.planning/ui-reviews/`에 저장됩니다. 바이너리 파일이 Fossil 저장소에 커밋되지 않도록 이 디렉터리가 Fossil ignore-glob에 자동으로 추가됩니다. 스크린샷은 `/gsd-complete-milestone` 중에 정리됩니다.
 
 ---
 

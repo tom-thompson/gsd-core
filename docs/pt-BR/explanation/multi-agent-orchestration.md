@@ -109,7 +109,7 @@ Cada executor dentro de uma onda:
 - recebe o `PLAN.md` específico pelo qual é responsável
 - recebe o contexto do projeto (`PROJECT.md`, `STATE.md`)
 - recebe o contexto da fase (`CONTEXT.md`, `RESEARCH.md` se disponível)
-- produz commits git atômicos ao concluir
+- produz check-ins atômicos no Fossil ao concluir
 - escreve um `SUMMARY.md` descrevendo o que foi construído
 
 Após a conclusão de todos os executores em uma onda, o orquestrador executa o hook
@@ -131,7 +131,7 @@ simultaneamente:
 
 2. **Execução de hook por onda** — Em vez de cada executor executar hooks de pré-commit
    de forma independente (o que pode causar contenção em nível de arquivo em artefatos
-   de build compartilhados), o orquestrador executa `git hook run pre-commit` uma vez após
+   de build compartilhados), o orquestrador executa os hooks `before-commit` do Fossil (`fossil hook test`) uma vez após
    a conclusão de cada onda.
 
 ---

@@ -24,10 +24,10 @@ GSD 在分派执行器之前会检查 `SUMMARY.md` 文件。已有该文件的�
 
 ### 如果执行在某个 wave 中途停止并显示错误信息
 
-检查 git 历史记录，查看哪些计划已成功提交：
+检查 Fossil 时间线，查看哪些计划已成功提交：
 
 ```bash
-git log --oneline -20
+fossil timeline -n 20
 ```
 
 已提交工作的计划会有类似 `feat(01-02): …` 的条目。没有提交的计划是不完整的，重新运行时会被重新执行。
@@ -84,7 +84,7 @@ GSD 收集症状，使用科学方法进行结构化调查，并提出修复方�
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-GSD 分析 git 历史记录、`.planning/` 制品完整性、STATE.md 一致性、未提交的工作和孤立的 worktree。它将结构化报告写入 `.planning/forensics/report-<timestamp>.md`，并给出推荐的修复步骤。
+GSD 分析 Fossil 时间线、`.planning/` 制品完整性、STATE.md 一致性、未提交的工作和孤立的执行器 checkout。它将结构化报告写入 `.planning/forensics/report-<timestamp>.md`，并给出推荐的修复步骤。
 
 `/gsd-forensics` 是只读的——它不会修改您的项目文件。
 
@@ -93,7 +93,7 @@ GSD 分析 git 历史记录、`.planning/` 制品完整性、STATE.md 一致性�
 - **卡死循环** — 同一文件在短时间内出现在三个或更多连续提交中（如果提交消息相似，则置信度为 HIGH）
 - **缺失制品** — 某阶段有提交但没有 `SUMMARY.md` 或 `VERIFICATION.md`
 - **遗弃的工作** — 存在未提交的更改，且 STATE.md 显示执行进行到一半，最后一次提交超过两小时前
-- **崩溃或中断** — 未提交的更改结合活动的执行状态和孤立的 worktree
+- **崩溃或中断** — 未提交的更改结合活动的执行状态和孤立的执行器 checkout
 - **范围漂移** — 最近的提交触及了当前阶段预期文件集之外的文件
 
 ---
@@ -118,7 +118,7 @@ GSD 会跳过 `SUMMARY.md` 已存在的计划，仅为剩余计划分派执行�
 
 ## 使用 `/gsd-undo` 回滚
 
-如果执行产生了您想完全丢弃的代码，请使用计划清单进行回滚，而不是手动 `git revert`：
+如果执行产生了您想完全丢弃的代码，请使用计划清单进行回滚，而不是手动 `fossil merge --backout`：
 
 ### 回滚单个计划
 

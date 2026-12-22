@@ -5,32 +5,27 @@
  * #3981 / #4175).
  *
  * Claude Code documents that a timed-out hook does NOT block the tool call, so
- * a blocking guard registered with a small host budget, or one whose own git
+ * a blocking guard registered with a small host budget, or one whose own
  * probe budget is sized to the happy path, silently allows the call it exists
  * to deny. #4175 raised the installer's budget for the blocking guards; this
  * file pins that every other registration surface agrees with the installer
  * (read from the REAL installer output, not a second hand-kept number) and that
- * the guards' internal probe budget x probe count fits inside both the host
- * budget and the test helper's bound.
+ * the OpenCode / Kilo adapters spawn the blocking guards with a bound that holds
+ * the shared probe budget x probe count (hooks/lib/vcs-probe.js).
  */
 
-const { test, describe, before, after } = require('node:test');
+const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
-const fc = require('./helpers/fast-check-setup.cjs');
 const { copyRuntimeFixture } = require('./helpers/install-shared.cjs');
 const { cleanup } = require('./helpers.cjs');
-const { runNode } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-const { STAGED_HOOK_SCRIPT_TIMEOUT_MS, GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const {
   BLOCKING_GUARD_PROBE_TIMEOUT_MS,
   BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES,
-} = require('../hooks/lib/git-probe.js');
+} = require('../hooks/lib/vcs-probe.js');
 
 // The blocking-guard name lists and host budget come from the installer's own
 // module (the single source every registration surface shares), not from
@@ -45,9 +40,6 @@ const {
 // Advisory hook: negative control (must NOT be raised to the blocking budget).
 const ADVISORY_PRETOOL = ['gsd-read-guard'];
 
-const HOOKS_DIR = path.join(__dirname, '..', 'hooks');
-// `node --require` preload that records the `timeout` each git spawn receives.
-const RECORDER = path.join(__dirname, 'helpers', 'spawn-timeout-recorder.cjs');
 
 function hookName(command) {
   const m = /gsd-[a-z-]+(?=\.(?:js|sh))/.exec(command || '');
@@ -141,196 +133,23 @@ describe('blocking guard host budgets agree with the installer (#5180)', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Behavioral binding of each guard to the shared probe budget. The guards run as
-// REAL subprocesses with tests/helpers/spawn-timeout-recorder.cjs preloaded, which
-// records the `timeout` every `git` spawn actually receives. Nothing here reads
-// a guard's source: a guard that stops using BLOCKING_GUARD_PROBE_TIMEOUT_MS (a
-// revert to a literal 2000, a new probe on a different option object) fails.
-// ---------------------------------------------------------------------------
-
-describe('guard git probes receive the shared budget at runtime (#5180)', () => {
-  let root;
-  let main;
-  let other;
-  let wt;
-  let runCount = 0;
-
-  before(() => {
-    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5180-')));
-    main = path.join(root, 'main');
-    other = path.join(root, 'other');
-    wt = path.join(root, 'agent-wt');
-    const git = (args, cwd) => gitOrThrow(args, { cwd, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-    for (const dir of [main, other]) {
-      fs.mkdirSync(dir);
-      git(['init', '-q'], dir);
-      git(['-c', 'user.name=gsd', '-c', 'user.email=gsd@example.com', '-c', 'commit.gpgsign=false',
-        'commit', '-q', '--allow-empty', '-m', 'seed'], dir);
-    }
-    // A linked worktree on an agent-* branch: the only context where the
-    // worktree-path guard enforces and the workflow guard's force-add block fires.
-    git(['worktree', 'add', '-q', '-b', 'agent-5180', wt], main);
-    fs.mkdirSync(path.join(wt, '.planning'));
-    fs.writeFileSync(path.join(wt, '.planning', 'config.json'), JSON.stringify({ hooks: { workflow_guard: true } }));
-  });
-
-  after(() => cleanup(root));
-
-  /** Run a hook as a real subprocess with the recorder preloaded; return its result and recorded git probes. */
-  function runRecorded(hookFile, payload, { cwd, env = {} }) {
-    const recordFile = path.join(root, `probes-${runCount++}.jsonl`);
-    const result = runNode(['--require', RECORDER, path.join(HOOKS_DIR, hookFile)], {
-      cwd,
-      input: JSON.stringify(payload),
-      env: { ...process.env, GSD_SPAWN_RECORD_FILE: recordFile, ...env },
-      timeoutMs: STAGED_HOOK_SCRIPT_TIMEOUT_MS,
-    });
-    const probes = fs.existsSync(recordFile)
-      ? splitLines(fs.readFileSync(recordFile, 'utf8')).filter(Boolean).map((line) => JSON.parse(line))
-      : [];
-    return { result, probes };
-  }
-
-  const pathGuard = (filePath, tool = 'Write') =>
-    runRecorded('gsd-worktree-path-guard.js', { tool_name: tool, cwd: wt, tool_input: { file_path: filePath } }, { cwd: wt });
-  const windsurfGuard = (filePath) =>
-    runRecorded('gsd-windsurf-pre-write.js', { agent_action_name: 'pre_write_code', tool_info: { file_path: filePath } }, { cwd: wt });
-  const workflowGuard = (command, env) =>
-    runRecorded('gsd-workflow-guard.js', { tool_name: 'Bash', cwd: wt, tool_input: { command } }, { cwd: wt, env });
-
-  function assertProbesUseSharedBudget(probes, label) {
-    assert.ok(probes.length > 0, `${label}: the scenario must reach at least one git probe`);
-    assert.ok(probes.length <= BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES,
-      `${label}: ${probes.length} sequential probes exceeds BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES (${BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES})`);
-    for (const probe of probes) {
-      assert.strictEqual(probe.timeout, BLOCKING_GUARD_PROBE_TIMEOUT_MS,
-        `${label}: git ${probe.args.join(' ')} was spawned with timeout=${probe.timeout}, expected ${BLOCKING_GUARD_PROBE_TIMEOUT_MS}`);
-    }
-  }
-
-  test('exported probe constants are the agreed values', () => {
-    assert.strictEqual(BLOCKING_GUARD_PROBE_TIMEOUT_MS, 5000);
-    assert.strictEqual(BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES, 3);
-  });
-
-  test('gsd-worktree-path-guard: deny after 2 probes (file in another repo) uses the shared budget', () => {
-    const { result, probes } = pathGuard(path.join(main, 'file.txt'));
-    assert.strictEqual(result.exitCode, 2, `expected a deny; stderr=${result.stderr}`);
-    assert.strictEqual(probes.length, 2);
-    assertProbesUseSharedBudget(probes, 'path-guard other-repo deny');
-  });
-
-  test('gsd-worktree-path-guard: deny after 3 probes (file inside .git internals) uses the shared budget', () => {
-    const { result, probes } = pathGuard(path.join(main, '.git', 'config'));
-    assert.strictEqual(result.exitCode, 2, `expected a deny; stderr=${result.stderr}`);
-    assert.strictEqual(probes.length, 3);
-    assertProbesUseSharedBudget(probes, 'path-guard .git deny');
-  });
-
-  test('gsd-windsurf-pre-write: deny after 2 probes (file in another repo) uses the shared budget', () => {
-    const { result, probes } = windsurfGuard(path.join(other, 'file.txt'));
-    assert.strictEqual(result.exitCode, 2, `expected a deny; stderr=${result.stderr}`);
-    assert.strictEqual(probes.length, 2);
-    assertProbesUseSharedBudget(probes, 'windsurf other-repo deny');
-  });
-
-  test('gsd-windsurf-pre-write: deny after 3 probes (file inside .git internals) uses the shared budget', () => {
-    const { result, probes } = windsurfGuard(path.join(other, '.git', 'config'));
-    assert.strictEqual(result.exitCode, 2, `expected a deny; stderr=${result.stderr}`);
-    assert.strictEqual(probes.length, 3);
-    assertProbesUseSharedBudget(probes, 'windsurf .git deny');
-  });
-
-  test('gsd-workflow-guard: force-add block on an agent branch probes the branch with the shared budget', () => {
-    const { result, probes } = workflowGuard('git add -f ignored.txt');
-    assert.strictEqual(result.exitCode, 2, `expected a deny; stderr=${result.stderr}`);
-    assert.strictEqual(probes.length, 1);
-    assertProbesUseSharedBudget(probes, 'workflow-guard force-add block');
-  });
-
-  test('gsd-workflow-guard: the fail-closed re-check probes the branch with the shared budget', () => {
-    // GSD_TEST_MODE + the fault flag drive the guard's own test-only fault seam,
-    // which throws after parsing so the outer catch's fail-closed branch (which
-    // calls currentBranch itself) is the code under observation.
-    const { result, probes } = workflowGuard('git status', { GSD_TEST_MODE: '1', GSD_TEST_WORKFLOW_GUARD_FAULT: '1' });
-    assert.strictEqual(result.exitCode, 2, `expected a fail-closed deny; stderr=${result.stderr}`);
-    assert.strictEqual(probes.length, 1);
-    assertProbesUseSharedBudget(probes, 'workflow-guard fail-closed re-check');
-  });
-
-  test('negative control: a non-guarded tool spawns no git probe at all', () => {
-    const { result, probes } = pathGuard(path.join(main, 'file.txt'), 'Read');
-    assert.strictEqual(result.exitCode, 0);
-    assert.strictEqual(probes.length, 0, 'the recorder must not invent probes; otherwise the assertions above are vacuous');
-  });
-
-  test('the recorder reports a deviant budget (the assertion can fail)', () => {
-    const deviant = [{ args: ['rev-parse'], timeout: BLOCKING_GUARD_PROBE_TIMEOUT_MS - 1 }];
-    assert.throws(() => assertProbesUseSharedBudget(deviant, 'deviant'), /expected/);
-  });
-
-  test('property: any generated hook payload keeps every recorded git probe on the shared budget', () => {
-    const totals = { probes: 0 };
-    const targets = {
-      inside: (name) => path.join(wt, name),
-      mainRepo: (name) => path.join(main, name),
-      mainGit: (name) => path.join(main, '.git', name),
-      sibling: (name) => path.join(other, name),
-      missing: (name) => path.join(root, `absent-${name}`, 'nested', name),
-      relative: (name) => name,
-    };
-    const scenario = fc.record({
-      guard: fc.constantFrom('path-guard', 'windsurf'),
-      tool: fc.constantFrom('Write', 'Edit', 'MultiEdit', 'Read', 'Bash', 'Glob'),
-      target: fc.constantFrom(...Object.keys(targets)),
-      name: fc.string({ unit: fc.constantFrom(...'abcdefgh'), minLength: 1, maxLength: 6 }),
-    });
-    fc.assert(
-      fc.property(scenario, ({ guard, tool, target, name }) => {
-        const filePath = targets[target](name);
-        const { probes } = guard === 'path-guard' ? pathGuard(filePath, tool) : windsurfGuard(filePath);
-        totals.probes += probes.length;
-        for (const probe of probes) assert.strictEqual(probe.timeout, BLOCKING_GUARD_PROBE_TIMEOUT_MS);
-        assert.ok(probes.length <= BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES);
-      }),
-      { numRuns: 20 },
-    );
-    assert.ok(totals.probes > 0, 'the generated scenarios must reach real git probes; zero would make the property vacuous');
-  });
-
-  test('boundary: worst recorded probe count x shared budget fits the staged-hook bound at limit-1 / limit and not at limit+1', () => {
-    // The worst case is MEASURED from a real run (the 3-probe .git deny above),
-    // not restated, and priced with the real constants.
-    const { probes } = pathGuard(path.join(main, '.git', 'config'));
-    const worst = probes.length;
-    assert.strictEqual(worst, BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES,
-      'the documented worst case must be the count a real guard actually reaches');
-
-    // node start + fs work + kill/reap observed on a starved Windows runner (~0.46 s).
-    const overheadMs = 500;
-    const priced = (probeCount) => probeCount * BLOCKING_GUARD_PROBE_TIMEOUT_MS + overheadMs;
-    assert.ok(priced(worst - 1) < STAGED_HOOK_SCRIPT_TIMEOUT_MS, 'limit-1 probes fits the staged-hook bound');
-    assert.ok(priced(worst) < STAGED_HOOK_SCRIPT_TIMEOUT_MS, 'limit probes fits the staged-hook bound');
-    // limit+1 is priced from the measured worst case, one more probe, and checked
-    // against the host budget only: it is deliberately NOT tied to the numeric
-    // value of the staged-hook helper bound, so retuning that class norm cannot
-    // break this test while the real guards still fit it (limit-1 / limit above).
-    assert.strictEqual(priced(worst + 1) - priced(worst), BLOCKING_GUARD_PROBE_TIMEOUT_MS);
-    assert.ok(priced(worst + 1) < HOST_BUDGET_SECONDS * 1000, 'limit+1 probes still sits inside the host budget');
-  });
-});
+// The runtime per-probe binding (#5180) that used to live here recorded the
+// `timeout` each guard's git spawn received. After the Fossil port
+// (ADR-XXXX) the write guards and the workflow guard start no process: the
+// checkout and executor checks read the checkout database and the
+// .gsd-checkout.json marker from disk, so there is no probe budget to bind.
+// The adapters below still size their spawn bound from the shared constants.
 
 // ---------------------------------------------------------------------------
 // The OpenCode / Kilo plugin adapters spawn the same guards through their own
 // runHook, and a hook they kill on timeout is reported as exit 0 — an ALLOW. So
-// the bound they spawn the git-probing guards with must hold the guards' worst
+// the bound they spawn the blocking guards with must hold the guards' worst
 // case, or the gate is silently off. The plugin is driven in-process with
 // child_process.spawnSync replaced by a recorder (no real hook runs), so what is
 // asserted is the `timeout` the adapter actually hands to spawnSync.
 // ---------------------------------------------------------------------------
 
-describe('OpenCode / Kilo plugin bound for the git-probing guards holds their worst case (#5180)', () => {
+describe('OpenCode / Kilo plugin bound for the blocking guards holds their worst case (#5180)', () => {
   const childProcess = require('node:child_process');
   const PLUGINS = [
     path.join(__dirname, '..', '.opencode', 'plugins', 'gsd-core.js'),
@@ -340,19 +159,19 @@ describe('OpenCode / Kilo plugin bound for the git-probing guards holds their wo
 
   const Module = require('node:module');
 
-  // `gitProbeLibMissing` makes hooks/lib/git-probe.js unresolvable for the plugin
+  // `probeLibMissing` makes hooks/lib/vcs-probe.js unresolvable for the plugin
   // (a partial install), so the adapter's own fallback bound is what is observed.
-  async function recordedHookTimeouts(pluginPath, { gitProbeLibMissing = false } = {}) {
+  async function recordedHookTimeouts(pluginPath, { probeLibMissing = false } = {}) {
     const original = childProcess.spawnSync;
     const originalLoad = Module._load;
     const seen = new Map();
-    // How many times the plugin's require of git-probe.js was intercepted and made
+    // How many times the plugin's require of vcs-probe.js was intercepted and made
     // to fail: > 0 proves the adapter's fallback branch (not the real lib) ran.
-    seen.interceptedGitProbeLoads = 0;
-    if (gitProbeLibMissing) {
+    seen.interceptedProbeLoads = 0;
+    if (probeLibMissing) {
       Module._load = function load(request, ...rest) {
-        if (typeof request === 'string' && /git-probe\.js$/.test(request)) {
-          seen.interceptedGitProbeLoads += 1;
+        if (typeof request === 'string' && /vcs-probe\.js$/.test(request)) {
+          seen.interceptedProbeLoads += 1;
           throw Object.assign(new Error(`Cannot find module '${request}'`), { code: 'MODULE_NOT_FOUND' });
         }
         return originalLoad.call(this, request, ...rest);
@@ -368,7 +187,7 @@ describe('OpenCode / Kilo plugin bound for the git-probing guards holds their wo
       const plugin = require(pluginPath);
       const hooks = await plugin.server({ directory: os.tmpdir() });
       await hooks['tool.execute.before']({ tool: 'write' }, { args: { filePath: path.join(os.tmpdir(), 'x.txt') } });
-      await hooks['tool.execute.before']({ tool: 'bash' }, { args: { command: 'git status' } });
+      await hooks['tool.execute.before']({ tool: 'bash' }, { args: { command: 'fossil status' } });
     } finally {
       childProcess.spawnSync = original;
       Module._load = originalLoad;
@@ -378,10 +197,10 @@ describe('OpenCode / Kilo plugin bound for the git-probing guards holds their wo
   }
 
   for (const pluginPath of PLUGINS) {
-    test(`${path.relative(path.join(__dirname, '..'), pluginPath)}: the fallback bound (git-probe lib unresolvable) also holds the worst case plus overhead`, async () => {
-      const seen = await recordedHookTimeouts(pluginPath, { gitProbeLibMissing: true });
-      assert.ok(seen.interceptedGitProbeLoads > 0,
-        'the plugin must have tried to load hooks/lib/git-probe.js and hit the injected failure, else the fallback branch was not exercised');
+    test(`${path.relative(path.join(__dirname, '..'), pluginPath)}: the fallback bound (vcs-probe lib unresolvable) also holds the worst case plus overhead`, async () => {
+      const seen = await recordedHookTimeouts(pluginPath, { probeLibMissing: true });
+      assert.ok(seen.interceptedProbeLoads > 0,
+        'the plugin must have tried to load hooks/lib/vcs-probe.js and hit the injected failure, else the fallback branch was not exercised');
       // node start + fs work + kill/reap observed on a starved Windows runner (~0.46 s).
       const overheadMs = 500;
       const required = BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES * BLOCKING_GUARD_PROBE_TIMEOUT_MS + overheadMs;

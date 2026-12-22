@@ -3,11 +3,11 @@
 /**
  * #7028 (Phase 3 of #4846, ADR-7025 Decisions 2, 3, 4, 5; ADR-4962 Decision 3): the autopause SessionStart(clear) hook.
  * `decide(input, deps)` is the hook's whole behavior with the host seams injected (`host`, `runCommand`, `runTool`,
- * `gitState`, `now`); the end-to-end rows run the real scripts under a launcher executable named `claude`. Time is a
+ * `checkoutState`, `now`); the end-to-end rows run the real scripts under a launcher executable named `claude`. Time is a
  * seam and no test sleeps.
  */
 
-const { test, describe, afterEach } = require('node:test');
+const { test, describe, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,7 +15,18 @@ const path = require('node:path');
 const fc = require('./helpers/fast-check-setup.cjs');
 const { cleanup, waitFor } = require('./helpers.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { runNode, runGit, runHook, requireExited, assertSeamExit, toSeamResult } = require('./helpers/process-seam.cjs');
+const { runNode, runHook, requireExited, assertSeamExit, toSeamResult } = require('./helpers/process-seam.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile: fossilWrite, commitAll, fossilOrThrow, withFossilEnv } = require('./helpers/fossil-repo.cjs');
+
+const FOSSIL_SKIP = skipUnless('fossil');
+const fossilFixtures = [];
+after(() => { while (fossilFixtures.length > 0) cleanupFossilRepo(fossilFixtures.pop()); });
+function fossilProject(prefix) {
+  const fx = createFossilRepo({ prefix, commit: false });
+  fossilFixtures.push(fx);
+  return fx;
+}
 
 const ROOT = path.join(__dirname, '..');
 const HOOK = path.join(ROOT, 'hooks', 'gsd-resume-hook.js');
@@ -39,13 +50,6 @@ afterEach(() => {
   while (scratch.length > 0) cleanup(scratch.pop());
 });
 
-// git rejects os.devNull as a config path on win32 (`\\.\nul`): an empty file in a scratch dir is the portable "no config".
-function emptyGitConfig() {
-  const file = path.join(tmp(), 'gitconfig-empty');
-  fs.writeFileSync(file, '');
-  return file;
-}
-
 function write(file, body) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body));
@@ -68,7 +72,7 @@ const text = (result) => (result.output === null ? null : result.output.hookSpec
 /**
  * A scratch project with a role's handoff pair, a STATE.md and a fresh pending record for host pid 4242, plus the seams.
  * Options: role, autopause (project config), defaults (user defaults `autopause`), env, host, pending (null: none;
- * object: merged over the standard record), pendingAgeMs, md, state (null: no STATE.md), git, resumeStatus, commands,
+ * object: merged over the standard record), pendingAgeMs, md, state (null: no STATE.md), vcs, resumeStatus, commands,
  * commitStatus and commitStdout (what `query commit` exits with and prints).
  */
 function world(opts = {}) {
@@ -115,7 +119,7 @@ function world(opts = {}) {
       }
       return { status: opts.commitStatus || 0, stdout: opts.commitStdout === undefined ? JSON.stringify({ committed: true }) : opts.commitStdout };
     },
-    gitState: (dir2, rels) => Object.fromEntries(rels.map((rel) => [rel, (opts.git && opts.git[rel]) || { tracked: true, clean: true }])),
+    checkoutState: (dir2, rels) => Object.fromEntries(rels.map((rel) => [rel, (opts.vcs && opts.vcs[rel]) || { tracked: true, clean: true }])),
   };
   const input = { session_id: NEW_SID, cwd, hook_event_name: 'SessionStart', source: 'clear', ...(opts.input || {}) };
   return { cwd, home, dir, names, host, events, deps, input, run: () => hook.decide(input, deps) };
@@ -440,14 +444,14 @@ describe('commit of the consumed paths', () => {
 
   test('commitOnlyWhenTrackedAndClean: only the tracked and clean path is declared', () => {
     const w = world();
-    w.deps.gitState = (dir, rels) => Object.fromEntries(rels.map((rel) => [rel, { tracked: rel === slot(w), clean: true }]));
+    w.deps.checkoutState = (dir, rels) => Object.fromEntries(rels.map((rel) => [rel, { tracked: rel === slot(w), clean: true }]));
     w.run();
     assert.deepEqual(commitCall(w).args.slice(3), ['--files', slot(w), '.planning/STATE.md', '--files-removed', slot(w)]);
   });
 
   for (const [label, state] of [['untracked', { tracked: false, clean: true }], ['dirty', { tracked: true, clean: false }]]) {
     test(`commitOnlyWhenTrackedAndClean: ${label} paths are removed without a commit`, () => {
-      const w = world({ git: { [`.planning/${alphaNames.json}`]: state, [`.planning/${alphaNames.md}`]: state } });
+      const w = world({ vcs: { [`.planning/${alphaNames.json}`]: state, [`.planning/${alphaNames.md}`]: state } });
       w.run();
       assert.equal(commitCall(w), undefined);
       assert.equal(fs.existsSync(planning(w, w.names.md)), false);
@@ -519,13 +523,10 @@ describe('commit of the consumed paths', () => {
     });
   }
 
-  test('commitSkipIsReported: the real query commit output for commit_docs false is read as skipped', () => {
-    const cwd = tmp();
-    const emptyConfig = emptyGitConfig();
-    const env = isolatedEnv({ home: tmp(), override: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig } });
-    const init = runGit(['init', '-q', '-b', 'main'], { cwd, env });
-    requireExited(init, 'git init');
-    assert.equal(init.exitCode, 0, init.stderr);
+  test('commitSkipIsReported: the real query commit output for commit_docs false is read as skipped', { skip: FOSSIL_SKIP }, () => {
+    const fx = fossilProject('gsd-resume-commitdocs-');
+    const cwd = fx.main;
+    const env = isolatedEnv({ home: tmp(), override: { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } });
     write(path.join(cwd, '.planning', 'config.json'), { commit_docs: false });
     write(path.join(cwd, '.planning', 'STATE.md'), '---\nstatus: executing\n---\n# State\n');
     const tools = path.join(ROOT, 'gsd-core', 'bin', 'gsd-tools.cjs');
@@ -1046,10 +1047,34 @@ describe('the end-to-end support probe (#7081)', () => {
   });
 });
 
+describe('checkoutState reads a real fossil checkout', { skip: FOSSIL_SKIP }, () => {
+  test('trackedAndCleanFromFossil: managed+unchanged, managed+edited, unmanaged, and a subdirectory cwd', () => {
+    const fx = fossilProject('gsd-resume-checkout-state-');
+    fossilWrite(fx, '.planning/clean.json', '{}');
+    fossilWrite(fx, '.planning/edited.md', 'a');
+    commitAll(fx, 'seed', ['.planning/clean.json', '.planning/edited.md']);
+    fossilWrite(fx, '.planning/edited.md', 'b');
+    fossilWrite(fx, '.planning/new.md', 'n');
+    const rels = ['.planning/clean.json', '.planning/edited.md', '.planning/new.md'];
+    const state = withFossilEnv(fx, () => hook.checkoutState(fx.main, rels));
+    assert.deepEqual(state, {
+      '.planning/clean.json': { tracked: true, clean: true },
+      '.planning/edited.md': { tracked: true, clean: false },
+      '.planning/new.md': { tracked: false, clean: false },
+    });
+    const sub = withFossilEnv(fx, () => hook.checkoutState(path.join(fx.main, '.planning'), ['clean.json']));
+    assert.deepEqual(sub, { 'clean.json': { tracked: true, clean: true } });
+  });
+
+  test('outsideACheckoutIsEmpty: nothing is tracked, so nothing is committed', () => {
+    assert.deepEqual(hook.checkoutState(tmp(), ['.planning/x.json']), {});
+  });
+});
+
 // A skipped describe registers none of its children, so the skip is announced as a named skipped test (TESTING-STANDARDS.md).
 if (e2eSkip) test(`end-to-end resume-hook tests skipped on this host: ${e2eSkip}`, { skip: e2eSkip }, () => {});
 
-describe('end to end: pause, clear, resume on a scratch git project', { skip: e2eSkip }, () => {
+describe('end to end: pause, clear, resume on a scratch fossil project', { skip: e2eSkip || FOSSIL_SKIP }, () => {
   /** The detached clear stub appends its line after the pause hook returns; read until it has, in bounded attempts. */
   async function clearedRoles(log, count) {
     const read = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split(/\r?\n/).filter(Boolean).sort() : []);
@@ -1057,19 +1082,13 @@ describe('end to end: pause, clear, resume on a scratch git project', { skip: e2
     return read();
   }
 
-  const git = (cwd, ...args) => {
-    const emptyConfig = emptyGitConfig();
-    const r = runGit(args, { cwd, env: isolatedEnv({ home: tmp(), override: { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_GLOBAL: emptyConfig, GIT_CONFIG_SYSTEM: emptyConfig } }) });
-    assertSeamExit(assert, r, 0, `git ${args.join(' ')}`);
-    return r.stdout;
-  };
+  const fixtureOf = new Map();
 
-  /** A project with committed handoff slots for `roles`, commit_docs on, and a STATE.md. */
+  /** A fossil checkout with committed handoff slots for `roles`, commit_docs on, and a STATE.md. */
   function project(roles) {
-    const cwd = tmp();
-    git(cwd, 'init', '-q', '-b', 'main');
-    git(cwd, 'config', 'user.email', 't@example.invalid');
-    git(cwd, 'config', 'user.name', 't');
+    const fx = fossilProject('gsd-resume-e2e-');
+    const cwd = fx.main;
+    fixtureOf.set(cwd, fx);
     write(path.join(cwd, '.planning', 'config.json'), { commit_docs: true, autopause: { enabled: true } });
     write(path.join(cwd, '.planning', 'STATE.md'), '---\nstatus: executing\n---\n# State\nPhase 3 of 5\n');
     for (const role of roles) {
@@ -1077,8 +1096,12 @@ describe('end to end: pause, clear, resume on a scratch git project', { skip: e2
       write(path.join(cwd, '.planning', names.json), { role_id: role });
       write(path.join(cwd, '.planning', names.md), `# Continue here\nrole ${role}: next is plan 03\n`);
     }
-    git(cwd, 'add', '-A');
-    git(cwd, 'commit', '-q', '-m', 'init');
+    const files = ['.planning/config.json', '.planning/STATE.md'];
+    for (const role of roles) {
+      const names = shared.handoffPairNames(role);
+      files.push(`.planning/${names.json}`, `.planning/${names.md}`);
+    }
+    commitAll(fx, 'init', files);
     return cwd;
   }
 
@@ -1109,7 +1132,8 @@ describe('end to end: pause, clear, resume on a scratch git project', { skip: e2
   function cycle(cwd, home, role, oldSid, newSid) {
     const names = shared.handoffPairNames(role);
     write(path.join(cwd, '.planning', 'sessions', `${oldSid}.json`), { session_id: oldSid, role_id: role });
-    const env = isolatedEnv({ home, claudeConfigDir: path.join(home, '.claude'), override: { GSD_HOME: home } });
+    const fx = fixtureOf.get(cwd);
+    const env = isolatedEnv({ home, claudeConfigDir: path.join(home, '.claude'), override: { GSD_HOME: home, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } });
     return underClaude([
       {
         script: PAUSE_HOOK, cwd, env,
@@ -1145,8 +1169,9 @@ describe('end to end: pause, clear, resume on a scratch git project', { skip: e2
     assert.match(body, /Phase 3 of 5/);
     for (const name of [names.json, names.md, 'HANDOFF.claimed.alpha.new-9.json']) assert.equal(fs.existsSync(planningFile(cwd, name)), false, name);
     assert.match(fs.readFileSync(planningFile(cwd, 'STATE.md'), 'utf8'), /Session resumed/);
-    assert.match(git(cwd, 'log', '-1', '--format=%s'), /consume the pause handoff/);
-    assert.equal(git(cwd, 'status', '--porcelain', '--', `.planning/${names.json}`), '');
+    const fx = fixtureOf.get(cwd);
+    assert.match(fossilOrThrow(fx, ['timeline', '-n', '1', '-t', 'ci', '-W', '0']), /consume the pause handoff/);
+    assert.equal(fossilOrThrow(fx, ['changes', `.planning/${names.json}`]), '');
     const record = JSON.parse(fs.readFileSync(planningFile(cwd, `autopause/resumed.${result.pid}.json`), 'utf8'));
     assert.equal(record.role_id, 'alpha');
     assert.equal(record.session_id, 'new-9');

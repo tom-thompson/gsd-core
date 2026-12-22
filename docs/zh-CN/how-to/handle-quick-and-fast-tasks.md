@@ -11,7 +11,7 @@
 | 场景 | 命令 |
 |-----------|---------|
 | 修复 Bug、添加小功能，或任何无法概括为单一琐碎编辑的任务 | `/gsd-quick` |
-| 修复错别字、更新配置值、添加 `.gitignore` 条目，或任何涉及 ≤ 3 个文件且耗时不到一分钟的更改 | `/gsd-fast` |
+| 修复错别字、更新配置值、添加 Fossil ignore-glob 条目，或任何涉及 ≤ 3 个文件且耗时不到一分钟的更改 | `/gsd-fast` |
 | 任务有未知因素、需要调研，或将涉及超过几个文件 | `/gsd-quick` 加 `--research` |
 
 **经验法则：** 如果你哪怕有一刻犹豫该任务是否属于琐碎操作，就使用 `/gsd-quick`。当范围看起来不够简单时，`/gsd-fast` 会自动将你重定向到 `/gsd-quick`。
@@ -78,7 +78,7 @@ GSD 会提示你输入任务描述，然后进行规划和执行。产出物保�
 
 ```bash
 /gsd-fast "fix typo in README"
-/gsd-fast "add .env to .gitignore"
+/gsd-fast "add .env to the fossil ignore-glob"
 ```
 
 如果你省略描述，GSD 会提示你输入。
@@ -104,7 +104,7 @@ This looks like it needs planning. Use /gsd-quick instead:
 | 计划检查 | 否 | 可选（`--validate`） |
 | 执行后验证 | 否 | 可选（`--validate`） |
 | 讨论阶段 | 否 | 可选（`--discuss`） |
-| 工作树隔离 | 否 | 是（默认） |
+| Fossil checkout 隔离 | 否 | 是（默认） |
 | 每任务原子提交 | 单次提交 | 每个计划任务一次 |
 | STATE.md 跟踪 | 若表格存在则追加行 | 始终更新 |
 | `.planning/quick/` 产出物 | 否 | 是 |

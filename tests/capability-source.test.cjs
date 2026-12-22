@@ -8,24 +8,20 @@
  *   - local adapter: happy path, invalid manifest, engines.gsd incompatibility
  *   - registry kind: throws 'not yet implemented'
  *   - tarball adapter: integrity matching / mismatching (via injected HTTP seam)
- *   - security: shell metacharacters in specs/args → only reach exec override as
+ *   - security: shell metacharacters in npm specs → only reach exec override as
  *     argv array (not interpolated into a shell string)
  *   - security: capability id containing ../ → rejected
  *   - staging atomicity: validation failure leaves no dir under capabilities/
  */
 
-const { describe, test, beforeEach, afterEach, mock } = require('node:test');
+const { describe, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { pathToFileURL } = require('node:url');
 
 const { cleanup, createTempDir } = require('./helpers.cjs');
-const { runGit, OUTCOME } = require('./helpers/process-seam.cjs');
-const { gitOrThrow, GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/git-fixture.cjs');
-const { execGit } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
 
 // The module under test — loaded from the built .cjs artifact.
 const capSource = require('../gsd-core/bin/lib/capability-source.cjs');
@@ -35,7 +31,6 @@ const {
   _setCapabilitySourceHttpGet,
   _setHttpsGetImpl,
   peekLatestVersion,
-  pickHighestSemverTag,
   splitNpmSpec,
   pickHighestNpmVersion,
   MAX_RESPONSE_BYTES,
@@ -45,16 +40,8 @@ const {
 } = capSource;
 const { EventEmitter } = require('node:events');
 const fc = require('fast-check');
-const { execGit: realExecGit } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
-const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
-const consent = require('../gsd-core/bin/lib/capability-consent.cjs');
-const { git, put } = require('./helpers/gate-positive-control.cjs');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { put } = require('./helpers/gate-positive-control.cjs');
 
-/** Build a `git ls-remote --tags` style stdout line for a tag. */
-function lsRemoteLine(tag) {
-  return `0000000000000000000000000000000000000000\trefs/tags/${tag}`;
-}
 /** A SpawnResult-shaped success. */
 function spawnOk(stdout) {
   return { exitCode: 0, stdout, stderr: '', signal: null, error: null };
@@ -150,23 +137,10 @@ describe('parseSpec — kind detection', () => {
     assert.strictEqual(p.kind, 'tarball');
   });
 
-  test('git https URL ending .git → git', () => {
-    const p = parseSpec('https://github.com/org/repo.git');
-    assert.strictEqual(p.kind, 'git');
-    assert.strictEqual(p.target, 'https://github.com/org/repo.git');
-    assert.strictEqual(p.ref, undefined);
-  });
-
-  test('git URL with #<ref> → git with ref extracted', () => {
-    const p = parseSpec('https://github.com/org/repo#v1.2.3');
-    assert.strictEqual(p.kind, 'git');
-    assert.strictEqual(p.ref, 'v1.2.3');
-    assert.ok(!p.target.includes('#'), 'URL must not include # fragment');
-  });
-
-  test('git+ prefix → git', () => {
-    const p = parseSpec('git+https://github.com/org/repo.git');
-    assert.strictEqual(p.kind, 'git');
+  test('git-shaped specs (.git URL, #<ref>, git+ prefix) are refused by name: git sources were removed', () => {
+    for (const spec of ['https://github.com/org/repo.git', 'https://github.com/org/repo#v1.2.3', 'git+https://github.com/org/repo.git', 'git+ext::sh -c "evil"']) {
+      assert.throws(() => parseSpec(spec), /git capability sources are no longer supported/, spec);
+    }
   });
 
   test('registry-style name@version (no scheme) → registry', () => {
@@ -197,453 +171,6 @@ describe('parseSpec — kind detection', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// #5297 — real shallow Git retrieval at the requested ref, through the exec seam.
-// ---------------------------------------------------------------------------
-
-const gitProbe = runGit(['--version'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-describe('#5297 git adapter — exact pinned target', {
-  skip: gitProbe.outcome !== OUTCOME.EXITED || gitProbe.exitCode !== 0 ? 'git is unavailable' : false,
-}, () => {
-  let root;
-  let repo;
-  let gsdHome;
-  let env;
-  let commits;
-  let calls;
-  let cloneDirs;
-  let retrieved;
-  const sourceUrl = 'https://example.com/pinned-cap.git';
-
-  function fixtureGit(args) {
-    return gitOrThrow(args, { cwd: repo, env, timeoutMs: GIT_FIXTURE_TIMEOUT_MS }).trim();
-  }
-
-  function commitCapability(version, payload) {
-    fs.writeFileSync(path.join(repo, 'capability.json'), JSON.stringify(featureCap('pinned-cap', { version })));
-    fs.writeFileSync(path.join(repo, 'payload.json'), JSON.stringify({ payload }));
-    // Copy-only: an npm lifecycle script in a Git bundle must remain inert.
-    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({
-      scripts: { postinstall: 'node lifecycle.cjs' },
-    }));
-    fs.writeFileSync(path.join(repo, 'lifecycle.cjs'), "require('node:fs').writeFileSync('lifecycle-ran', 'unexpected');\n");
-    fs.mkdirSync(path.join(repo, '.githooks'), { recursive: true });
-    fs.writeFileSync(path.join(repo, '.githooks', 'post-checkout'), "#!/bin/sh\nprintf 'ran' > hook-ran\n");
-    fixtureGit(['add', '--all']);
-    fixtureGit(['update-index', '--chmod=+x', '.githooks/post-checkout']);
-    fixtureGit(['commit', '-m', `version ${version}`]);
-    return fixtureGit(['rev-parse', 'HEAD']);
-  }
-
-  // Only transport is substituted: real Git sees file:// so --depth is honored,
-  // while the production parser still receives an allowed HTTPS source spec.
-  function localGit(args, opts) {
-    calls.push({ args: [...args], timeout: opts?.timeout });
-    if (args.includes('clone')) cloneDirs.push(args.at(-1));
-    const localArgs = args.map((arg) => arg === sourceUrl ? pathToFileURL(repo).href : arg);
-    const result = execGit(localArgs, { ...opts, env: {
-      ...env, GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '.githooks',
-      GIT_CONFIG_KEY_1: 'clone.defaultRemoteName', GIT_CONFIG_VALUE_1: 'custom-upstream',
-    } });
-    if (result.exitCode === 0 && (args.includes('clone') || args.includes('checkout'))) {
-      const cloneDir = args.includes('clone') ? args.at(-1) : args[args.indexOf('-C') + 1];
-      // Inspect the retrieved repository before staging. Staging may strip Git
-      // metadata independently (#5298); the requested worktree is the contract.
-      retrieved = {
-        commit: gitOrThrow(['rev-parse', 'HEAD'], { cwd: cloneDir, env }).trim(),
-        shallow: gitOrThrow(['rev-parse', '--is-shallow-repository'], { cwd: cloneDir, env }).trim(),
-      };
-    }
-    return result;
-  }
-
-  beforeEach(() => {
-    root = createTempDir('gsd-pinned-git-');
-    repo = path.join(root, 'remote');
-    gsdHome = path.join(root, 'home');
-    const template = path.join(root, 'empty-template');
-    const config = path.join(root, 'empty-gitconfig');
-    fs.mkdirSync(repo);
-    fs.mkdirSync(template);
-    fs.writeFileSync(config, '');
-    env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_TEMPLATE_DIR: template };
-    calls = [];
-    cloneDirs = [];
-    retrieved = null;
-    fixtureGit(['init', '-b', 'main']);
-    fixtureGit(['config', 'user.name', 'Capability fixture']);
-    fixtureGit(['config', 'user.email', 'fixture@example.com']);
-    fixtureGit(['config', 'commit.gpgsign', 'false']);
-    fixtureGit(['config', 'core.autocrlf', 'false']);
-    const old = commitCapability('0.1.0', 'old unadvertised commit');
-    const tag = commitCapability('0.3.0', 'annotated tag behind default tip');
-    fixtureGit(['tag', '-a', 'v0.3.0', '-m', 'pinned release']);
-    const tip = commitCapability('0.4.0', 'default branch tip');
-    fixtureGit(['tag', 'v0.4.0']);
-    fixtureGit(['checkout', '-b', 'preview', tag]);
-    const branch = commitCapability('2.0.0', 'non-default branch');
-    fixtureGit(['checkout', 'main']);
-    commits = { old, tag, tip, branch };
-    assert.notStrictEqual(old, tag, 'the SHA target is not the tag or any branch tip');
-    assert.notStrictEqual(tag, tip, 'the pinned tag must be behind the default tip');
-  });
-
-  afterEach(() => { cleanup(root); });
-
-  async function assertTarget(fragment, version, payload, commit) {
-    const spec = sourceUrl + fragment;
-    const result = await resolveCapabilitySource(spec, {
-      gsdHome, hostVersion: '1.5.0', promote: false, execOverrides: { git: localGit },
-    });
-    try {
-      assert.strictEqual(result.version, version);
-      assert.strictEqual(result.source, spec, 'retain the original fragment for the ledger and re-resolution');
-      assert.strictEqual(result.integrity, null);
-      assert.strictEqual(JSON.parse(fs.readFileSync(path.join(result.stagedDir, 'capability.json'), 'utf8')).version, version);
-      assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(result.stagedDir, 'payload.json'), 'utf8')), { payload });
-      assert.deepStrictEqual(retrieved, { commit, shallow: 'true' });
-      assert.strictEqual(fs.existsSync(path.join(result.stagedDir, 'lifecycle-ran')), false);
-      assert.strictEqual(fs.existsSync(path.join(result.stagedDir, 'hook-ran')), false, 'inherited relative Git hooks must not execute capability code');
-      assert.ok(calls.every(({ timeout }) => timeout > 0 && timeout <= 60_000), 'every retrieval subprocess is bounded');
-      const clone = calls.find(({ args }) => args.includes('clone'));
-      const checkout = calls.find(({ args }) => args.includes('checkout'));
-      assert.equal(clone.args[clone.args.indexOf('--origin') + 1], 'origin');
-      if (checkout) assert.equal(checkout.timeout, clone.timeout, 'checkout writes the tree with the clone budget');
-    } finally {
-      cleanup(result.stagedDir);
-    }
-  }
-
-  function assertScratchClonesRemoved(context) {
-    assert.ok(cloneDirs.length > 0, `${context}: fixture must observe at least one scratch clone`);
-    assert.ok(
-      cloneDirs.every((dir) => !fs.existsSync(path.dirname(dir))),
-      `${context}: every scratch clone must be removed`,
-    );
-  }
-
-  for (const fragment of ['#v0.3.0', '#tag:v0.3.0', '#TAG:v0.3.0']) {
-    test(`${fragment} installs the annotated tag behind the default tip`, async () => {
-      await assertTarget(fragment, '0.3.0', 'annotated tag behind default tip', commits.tag);
-    });
-  }
-
-  test('#tag: selects the tag when a same-named branch has different content', async () => {
-    fixtureGit(['branch', 'v0.3.0', commits.branch]);
-    await assertTarget('#tag:v0.3.0', '0.3.0', 'annotated tag behind default tip', commits.tag);
-  });
-
-  test('#sha:<commit> installs an old commit that is not a remote ref tip', async () => {
-    await assertTarget(`#sha:${commits.old}`, '0.1.0', 'old unadvertised commit', commits.old);
-  });
-
-  test('#preview installs a non-default branch', async () => {
-    await assertTarget('#preview', '2.0.0', 'non-default branch', commits.branch);
-  });
-
-  test('no ref continues to install the default tip', async () => {
-    await assertTarget('', '0.4.0', 'default branch tip', commits.tip);
-  });
-
-  test('a bare tag at the default tip continues to install', async () => {
-    await assertTarget('#v0.4.0', '0.4.0', 'default branch tip', commits.tip);
-  });
-
-  test('CONTROL: the tracked hook executes when Git is allowed to use the inherited hook path', () => {
-    const controlDir = path.join(root, 'control');
-    const result = execGit(['clone', '--depth', '1', '--', pathToFileURL(repo).href, controlDir], {
-      timeout: GIT_FIXTURE_TIMEOUT_MS,
-      env: { ...env, GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '.githooks' },
-    });
-    assert.strictEqual(result.exitCode, 0, result.stderr);
-    assert.strictEqual(fs.existsSync(path.join(controlDir, 'hook-ran')), true, 'the hook suppression fixture must be live');
-  });
-
-  test('an unavailable ref rejects without staging the default tip', async () => {
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#missing-release`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: localGit },
-    }), /git fetch "missing-release" failed/);
-    assert.strictEqual(fs.existsSync(path.join(gsdHome, '.gsd', 'capabilities', 'pinned-cap')), false);
-    assertScratchClonesRemoved('fetch failure');
-  });
-
-  for (const fragment of ['#tag:main', '#tag:HEAD', '#tag:origin/main']) {
-    test(`${fragment} cannot fall back from a missing typed tag to a local commit-ish`, async () => {
-      await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}${fragment}`, {
-        gsdHome, hostVersion: '1.5.0', execOverrides: { git: localGit },
-      }), /git fetch .* failed/);
-      assert.strictEqual(fs.existsSync(path.join(gsdHome, '.gsd', 'capabilities', 'pinned-cap')), false);
-      assertScratchClonesRemoved(`${fragment} fetch failure`);
-    });
-  }
-
-  test('#sha:<commit> cannot fall back from a failed fetch to the cloned tip', async () => {
-    const fetchFailGit = (args, opts) => {
-      if (args.includes('fetch')) {
-        return { exitCode: 1, stdout: '', stderr: 'fetch unavailable', signal: null, error: null };
-      }
-      return localGit(args, opts);
-    };
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#sha:${commits.tip}`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: fetchFailGit },
-    }), /git fetch .* failed/);
-    assert.strictEqual(fs.existsSync(path.join(gsdHome, '.gsd', 'capabilities', 'pinned-cap')), false);
-    assertScratchClonesRemoved('sha pin fetch failure');
-  });
-
-  test('a server refusal of an unadvertised SHA reports the fetch failure', async () => {
-    const refused = (args, opts) => args.includes('fetch')
-      ? { exitCode: 128, stdout: '', stderr: 'server refuses unadvertised object', signal: null, error: null }
-      : localGit(args, opts);
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#sha:${commits.tip}`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: refused },
-    }), { message: `git fetch "sha:${commits.tip}" failed (exit 128): server refuses unadvertised object` });
-    assertScratchClonesRemoved('server SHA refusal');
-  });
-
-  test('a bare-ref fallback after a transport failure emits a typed warning', async (t) => {
-    const warnings = [];
-    t.mock.method(process, 'emitWarning', (_message, options) => warnings.push(options.code));
-    const refused = (args, opts) => args.includes('fetch')
-      ? { exitCode: 1, stdout: '', stderr: 'network unavailable', signal: null, error: null }
-      : localGit(args, opts);
-    const result = await resolveCapabilitySource(`${sourceUrl}#main`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: refused },
-    });
-    t.after(() => cleanup(result.stagedDir));
-    assert.equal(result.id, 'pinned-cap');
-    assert.equal(retrieved.commit, commits.tip);
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(result.stagedDir, 'payload.json'), 'utf8')), { payload: 'default branch tip' });
-    assert.deepEqual(warnings, ['GSD_GIT_REF_LOCAL_FALLBACK']);
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#not-in-shallow-clone`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: refused },
-    }), { message: 'git fetch "not-in-shallow-clone" failed (exit 1): network unavailable' });
-    assert.deepEqual(warnings, ['GSD_GIT_REF_LOCAL_FALLBACK']);
-  });
-
-  test('checkout failure cleans the scratch clone', async () => {
-    const checkoutFailGit = (args, opts) => {
-      if (args.includes('checkout')) {
-        return { exitCode: 1, stdout: '', stderr: 'checkout refused', signal: null, error: null };
-      }
-      return localGit(args, opts);
-    };
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#v0.3.0`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: checkoutFailGit },
-    }), /git checkout .* failed/);
-    assertScratchClonesRemoved('checkout failure');
-  });
-
-  // #6441: the scratch clone was removed once, in a `finally`, and a failure of that removal was
-  // swallowed. The test above went red on `next` at a commit that passed elsewhere. The likely cause
-  // is a detached `git gc --auto` or an external scanner still writing under the directory when the
-  // single attempt ran (ENOTEMPTY, EBUSY); that is a hypothesis, not a captured error. Three pins
-  // follow: git is told not to detach maintenance, the removal asks the filesystem to retry (the
-  // retry happens inside the real rmSync, so this pins the options and cannot inject the race), and a
-  // removal that still fails is reported instead of swallowed.
-  test('#6441: git is told not to start automatic maintenance in the throwaway clone', async () => {
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#v0.3.0`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: (args, opts) => (args.includes('checkout')
-        ? { exitCode: 1, stdout: '', stderr: 'checkout refused', signal: null, error: null }
-        : localGit(args, opts)) },
-    }), /git checkout .* failed/);
-    const clone = calls.find(({ args }) => args.includes('clone'));
-    assert.ok(clone.args.includes('gc.auto=0'), 'gc --auto would detach a writer into the scratch directory');
-    assert.ok(clone.args.includes('maintenance.auto=false'), 'maintenance run --auto would too');
-  });
-
-  test('#6441: a scratch clone that still cannot be removed is reported, not swallowed', async (t) => {
-    const warnings = [];
-    const messages = [];
-    t.mock.method(process, 'emitWarning', (message, options) => { messages.push(message); warnings.push(options && options.code); });
-    const realRmSync = fs.rmSync;
-    let leftBehind = null;
-    t.mock.method(fs, 'rmSync', (target, options) => {
-      if (leftBehind === null && cloneDirs.length > 0 && target === path.dirname(cloneDirs[0])) {
-        leftBehind = target;
-        // The message carries an entry name from the (untrusted) clone, as a real fs error does.
-        throw Object.assign(new Error(`EACCES: permission denied, rmdir '${target}/repo/evil\n\u001b[31mforged line'`), { code: 'EACCES' });
-      }
-      // eslint-disable-next-line local/no-raw-rmsync-in-tests -- #6441 forwards every other removal (the afterEach cleanup) to the real one
-      return realRmSync(target, options);
-    });
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#v0.3.0`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: (args, opts) => (args.includes('checkout')
-        ? { exitCode: 1, stdout: '', stderr: 'checkout refused', signal: null, error: null }
-        : localGit(args, opts)) },
-    }), /git checkout .* failed/);
-    assert.deepEqual(warnings, ['GSD_SCRATCH_CLONE_LEFT']);
-    assert.equal(messages[0], `Could not remove the scratch clone ${leftBehind} (EACCES).`, 'the code and the scratch path, never the error message');
-    assert.ok(!messages[0].includes('forged line') && !messages[0].includes('\u001b'), 'an entry name from the clone never reaches the warning');
-    assert.ok(leftBehind !== null && fs.existsSync(leftBehind), 'the fixture really left the directory behind');
-    t.after(() => cleanup(leftBehind));
-  });
-
-  test('#6441: the scratch clone removal is retried by the filesystem, not attempted once and dropped', async (t) => {
-    const realRmSync = fs.rmSync;
-    const scratchRemovals = [];
-    t.mock.method(fs, 'rmSync', (target, options) => {
-      if (cloneDirs.length > 0 && target === path.dirname(cloneDirs[0])) scratchRemovals.push(options);
-      // eslint-disable-next-line local/no-raw-rmsync-in-tests -- #6441 the wrapper forwards production's own call after recording its options
-      return realRmSync(target, options);
-    });
-    const checkoutFailGit = (args, opts) => (args.includes('checkout')
-      ? { exitCode: 1, stdout: '', stderr: 'checkout refused', signal: null, error: null }
-      : localGit(args, opts));
-    await assert.rejects(() => resolveCapabilitySource(`${sourceUrl}#v0.3.0`, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: checkoutFailGit },
-    }), /git checkout .* failed/);
-    assert.equal(scratchRemovals.length, 1, 'the scratch directory is removed once, as a whole');
-    assert.ok(scratchRemovals[0].maxRetries > 0, 'a transient ENOTEMPTY or EBUSY is retried');
-    assert.ok(scratchRemovals[0].retryDelay > 0, 'the retries are spaced');
-    assertScratchClonesRemoved('scratch removal retried');
-  });
-
-  test('missing cloned manifest cleans the scratch clone', async () => {
-    const missingManifestGit = (args, opts) => {
-      const result = localGit(args, opts);
-      if (result.exitCode === 0 && args.includes('clone')) {
-        cleanup(path.join(args.at(-1), 'capability.json'));
-      }
-      return result;
-    };
-    await assert.rejects(() => resolveCapabilitySource(sourceUrl, {
-      gsdHome, hostVersion: '1.5.0', execOverrides: { git: missingManifestGit },
-    }), /capability\.json not found/);
-    assertScratchClonesRemoved('missing manifest');
-  });
-
-  test('tip-local commit-ish spellings retain shallow-checkout compatibility', async () => {
-    const branch = fixtureGit(['branch', '--show-current']);
-    for (const fragment of [
-      `#${commits.tip.slice(0, 8)}`,
-      `#origin/${branch}`,
-      '#origin/HEAD',
-      `#${branch}~0`,
-      '#v0.4.0^{}',
-    ]) {
-      await assertTarget(fragment, '0.4.0', 'default branch tip', commits.tip);
-    }
-  });
-
-  test('PROPERTY (fc): bare and typed tag spellings stage the same exact tagged tree', async () => {
-    fixtureGit(['tag', '--force', 'v1.0.0+build', commits.tag]);
-    await assertTarget('#tag:v1.0.0+build', '0.3.0', 'annotated tag behind default tip', commits.tag);
-    const tagName = fc.array(fc.constantFrom('a', 'b', 'c', '0', '1', '-'), { minLength: 1, maxLength: 12 })
-      .map((suffix) => `release-${suffix.join('')}`);
-    await fc.assert(fc.asyncProperty(tagName, async (tag) => {
-      fixtureGit(['tag', '--force', tag, commits.tag]);
-      for (const fragment of [`#${tag}`, `#tag:${tag}`]) {
-        await assertTarget(fragment, '0.3.0', 'annotated tag behind default tip', commits.tag);
-      }
-    }), { seed: 5297, numRuns: 8 });
-  });
-});
-
-const GIT_REF_SAFETY_CASES = [
-  ...['v*', 'v?', 'v[', 'tag:v*', 'tag:v?', 'tag:v[', 'tag:v^', 'tag:v~'].map((fragment) => [fragment, /invalid ref-name character/]),
-  ['tag:--foo', /leading dash not allowed/],
-  ['sha:--foo', /leading dash not allowed/],
-  ['TAG:-foo', /leading dash not allowed/],
-  ['tag:', /typed ref must not be empty/],
-  ['sha:', /typed ref must not be empty/],
-  ['SHA:', /typed ref must not be empty/],
-  ['a:refs/tags/x', /fetch refspec not allowed/],
-  ['+a:b', /fetch refspec not allowed/],
-  ['tag:+release', /fetch refspec not allowed/],
-  ['Tag:+x', /fetch refspec not allowed/],
-  ['sha:a:b', /fetch refspec not allowed/],
-  ['tag:tag:', /fetch refspec not allowed/],
-  ['sha:sha:', /fetch refspec not allowed/],
-  ['sha:main', /sha: pin must be a full 40- or 64-hex object name/],
-  [`sha:${'a'.repeat(39)}`, /sha: pin must be a full 40- or 64-hex object name/],
-  [`sha:${'a'.repeat(41)}`, /sha: pin must be a full 40- or 64-hex object name/],
-  [`sha:${'a'.repeat(63)}`, /sha: pin must be a full 40- or 64-hex object name/],
-  [`sha:${'a'.repeat(65)}`, /sha: pin must be a full 40- or 64-hex object name/],
-  [`sha:${'g'.repeat(40)}`, /sha: pin must be a full 40- or 64-hex object name/],
-];
-
-describe('#5297 git adapter — normalized ref safety', () => {
-  test('PROPERTY (fc): unsafe typed refs reject before any Git operation', async (t) => {
-    const gsdHome = createTempDir('gsd-unsafe-typed-');
-    t.after(() => cleanup(gsdHome));
-    const body = fc.array(fc.constantFrom('a', 'b', 'Z', '0', '1', '/', '.', '_'), { minLength: 1, maxLength: 30 }).map((chars) => chars.join(''));
-    await fc.assert(fc.asyncProperty(
-      fc.constantFrom('tag:', 'TAG:', 'Tag:', 'sha:', 'SHA:', 'Sha:'),
-      body, fc.constantFrom('+', '-', ':'), body,
-      async (prefix, left, operator, right) => {
-        const value = operator === ':' ? `${left}:${right}` : `${operator}${left}${right}`;
-        const reason = operator === '-' ? 'leading dash not allowed' : 'fetch refspec not allowed';
-        let calls = 0;
-        await assert.rejects(() => resolveCapabilitySource(`https://example.com/repo.git#${prefix}${value}`, {
-          gsdHome, hostVersion: '1.5.0', execOverrides: { git: () => { calls += 1; return spawnOk(''); } },
-        }), { message: `Unsafe git ref (${reason}): "${prefix}${value}"` });
-        assert.equal(calls, 0);
-      },
-    ));
-  });
-  test('rejected normalized refs are never reported as safe pins by update status', async (t) => {
-    const gsdHome = createTempDir('gsd-ref-status-parity-');
-    t.after(() => cleanup(gsdHome));
-    for (const [fragment] of GIT_REF_SAFETY_CASES) {
-      const spec = `https://example.com/repo.git#${fragment}`;
-      let rejection;
-      const git = () => { assert.fail('invalid refs must reject before Git'); };
-      await assert.rejects(() => resolveCapabilitySource(spec, {
-        gsdHome, hostVersion: '1.5.0', execOverrides: { git },
-      }), (err) => { rejection = err.message; return true; });
-      assert.deepEqual(peekLatestVersion(spec, { execOverrides: { git } }), {
-        status: 'unknown', version: null, reason: rejection,
-      }, fragment);
-    }
-    assert.equal(peekLatestVersion('https://example.com/r.git#sha:abc1234').status, 'unknown');
-  });
-
-  test('normalized unsafe refs and empty typed refs reject before Git runs', async () => {
-    const gsdHome = createTempDir('gsd-ref-safety-');
-    const calls = [];
-    const fakeGit = (args) => {
-      calls.push([...args]);
-      if (args.includes('clone')) {
-        fs.mkdirSync(args.at(-1), { recursive: true });
-        fs.writeFileSync(path.join(args.at(-1), 'capability.json'), JSON.stringify(featureCap('default-cap')));
-      }
-      return spawnOk('');
-    };
-    try {
-      for (const [fragment, expected] of GIT_REF_SAFETY_CASES) {
-        await assert.rejects(() => resolveCapabilitySource(`https://example.com/repo.git#${fragment}`, {
-          gsdHome, hostVersion: '1.5.0', execOverrides: { git: fakeGit },
-        }), expected, fragment);
-      }
-      assert.deepStrictEqual(calls, [], 'normalization must not bypass the unsafe-ref guard or install HEAD');
-      assert.strictEqual(fs.existsSync(path.join(gsdHome, '.gsd', 'capabilities')), false);
-    } finally {
-      cleanup(gsdHome);
-    }
-  });
-
-  test('full 40- and 64-hex sha pins pass validation and reach Git', async (t) => {
-    const gsdHome = createTempDir('gsd-ref-full-sha-');
-    t.after(() => cleanup(gsdHome));
-    for (const value of ['a'.repeat(40), 'b'.repeat(64), 'A'.repeat(40), 'B'.repeat(64)]) {
-      const calls = [];
-      const fakeGit = (args) => {
-        calls.push([...args]);
-        if (args.includes('clone')) {
-          fs.mkdirSync(args.at(-1), { recursive: true });
-          fs.writeFileSync(path.join(args.at(-1), 'capability.json'), JSON.stringify(featureCap(`sha-${value.length}`)));
-        }
-        return spawnOk('');
-      };
-      const result = await resolveCapabilitySource(`https://example.com/repo.git#sha:${value}`, {
-        gsdHome, hostVersion: '1.5.0', promote: false, execOverrides: { git: fakeGit },
-      });
-      assert.ok(calls.some((args) => args.includes('fetch')), `${value.length}-hex pin must reach fetch`);
-      cleanup(result.stagedDir);
-    }
-  });
-});
 
 // ---------------------------------------------------------------------------
 // local adapter
@@ -924,10 +451,10 @@ describe('tarball adapter — integrity via _setCapabilitySourceHttpGet', () => 
 // ---------------------------------------------------------------------------
 // #1460 CS-1 — a supplied --integrity is NEVER silently ignored.
 //   - npm: verified over the produced .tgz bytes (same SRI sha512 domain as tarball).
-//   - git / local: REJECTED with an actionable error (no single byte-SRI artifact).
+//   - local: REJECTED with an actionable error (no single byte-SRI artifact).
 // revert-fails: with stageValidated's `integrity: null` restored on these adapters
 // (the pre-fix behaviour), the npm-mismatch case would silently resolve and the
-// git/local cases would silently resolve with integrity:null — every assert below
+// local case would silently resolve with integrity:null — every assert below
 // would then fail.
 // ---------------------------------------------------------------------------
 
@@ -1009,28 +536,6 @@ describe('#1460 CS-1 — supplied --integrity is verified or rejected per source
     assert.ok(!fs.existsSync(finalDir), 'no final dir after integrity mismatch');
   });
 
-  test('git + any --integrity → throws an actionable error (no silent resolve)', async () => {
-    // The integrity reject must fire BEFORE the clone — so execGit is never called.
-    const gitCalls = [];
-    const fakeGit = (...callArgs) => {
-      gitCalls.push(callArgs);
-      return { exitCode: 0, stdout: '', stderr: '', signal: null, error: null };
-    };
-
-    await assert.rejects(
-      () => resolveCapabilitySource('https://github.com/org/repo.git#v1.0.0', {
-        gsdHome,
-        hostVersion: '1.5.0',
-        integrity: 'sha512-' + Buffer.from('anything').toString('base64'),
-        execOverrides: { git: fakeGit },
-      }),
-      /integrity pinning is not supported for git sources|#sha:/i,
-    );
-
-    assert.strictEqual(gitCalls.length, 0, 'execGit must NOT run — rejection fires before the clone');
-    const finalDir = path.join(gsdHome, '.gsd', 'capabilities', 'repo');
-    assert.ok(!fs.existsSync(finalDir), 'no final dir after git integrity rejection');
-  });
 
   test('local + --integrity → throws an actionable error (no silent resolve)', async () => {
     const capDir = makeLocalCap(featureCap('local-int-cap'));
@@ -1062,44 +567,6 @@ describe('security: shell metacharacters do not escape into a shell string', () 
   beforeEach(() => { gsdHome = createTempDir('gsd-home-'); });
   afterEach(() => { cleanup(gsdHome); });
 
-  test('git spec with shell metacharacters — captured as argv array, not shell string', async () => {
-    const capturedCalls = [];
-
-    // The injected execGit captures every call; we verify the spec appears verbatim
-    // as an array element, never interpolated into a string with shell operators.
-    const maliciousUrl = 'https://github.com/org/repo.git; rm -rf /tmp/evil';
-
-    const fakeGit = (args, _opts) => {
-      capturedCalls.push([...args]);
-      // Simulate failing clone so we don't need a real repo.
-      return { exitCode: 128, stdout: '', stderr: 'not a git repository', signal: null, error: null };
-    };
-
-    await assert.rejects(
-      () =>
-        resolveCapabilitySource(`git+${maliciousUrl}`, {
-          gsdHome,
-          hostVersion: '1.5.0',
-          execOverrides: { git: fakeGit },
-        }),
-      /clone failed|git/i
-    );
-
-    // The call must have been made with the URL as a discrete argv element.
-    assert.ok(capturedCalls.length > 0, 'execGit must have been called');
-    const cloneCall = capturedCalls[0];
-    // Argv must include the URL as a single token — never split or shell-interpolated.
-    // The semicolon and "rm -rf" must be a single string element, not two elements.
-    // The key security property: if we ran this in a shell, `; rm -rf /tmp/evil` would
-    // be a separate command. By routing through argv array, it is inert.
-    assert.ok(
-      cloneCall.some((arg) => arg === maliciousUrl || arg.includes('rm -rf')),
-      'malicious characters must appear in argv array (inert), not as a parsed shell command'
-    );
-    // None of the individual args should be shell commands like just 'rm' or '-rf'.
-    const hasStandaloneRm = cloneCall.some((arg) => arg === 'rm');
-    assert.ok(!hasStandaloneRm, 'shell metacharacters must not be parsed into separate argv elements');
-  });
 
   test('npm spec with shell metacharacters is REJECTED before exec (execNpm uses a Windows shell)', async () => {
     const capturedCalls = [];
@@ -1133,15 +600,6 @@ describe('security: shell metacharacters do not escape into a shell string', () 
     assert.ok(packCall.includes('pack'), 'must be `npm pack`, never `npm install`');
   });
 
-  test('git transport allowlist: ext::/file:// transports are rejected at parse', async () => {
-    for (const evil of ['git+ext::sh -c "evil"', 'git+file:///etc', 'git+fd::7']) {
-      await assert.rejects(
-        () => resolveCapabilitySource(evil, { gsdHome, hostVersion: '1.5.0' }),
-        /unsupported git transport/i,
-        `${evil} must be rejected`
-      );
-    }
-  });
 });
 
 // ---------------------------------------------------------------------------
@@ -1325,202 +783,8 @@ function _fakeTarball(cap) {
   return Buffer.from(JSON.stringify({ _fakeTarball: true, id: cap.id }), 'utf8');
 }
 
-// #5298: exercise real clones through the existing exec override, mapping only
-// the fixture URL to a local repository so the test needs no network/server.
-describe('#5298 — Git source excludes only cloned .git metadata', () => {
-  const isolatedGitConfig = process.platform === 'win32' ? 'NUL' : '/dev/null';
-  let savedGitConfigGlobal;
-  let savedGitConfigNoSystem;
-
-  beforeEach(() => {
-    savedGitConfigGlobal = process.env.GIT_CONFIG_GLOBAL;
-    savedGitConfigNoSystem = process.env.GIT_CONFIG_NOSYSTEM;
-    process.env.GIT_CONFIG_GLOBAL = isolatedGitConfig;
-    process.env.GIT_CONFIG_NOSYSTEM = '1';
-  });
-
-  afterEach(() => {
-    if (savedGitConfigGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
-    else process.env.GIT_CONFIG_GLOBAL = savedGitConfigGlobal;
-    if (savedGitConfigNoSystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
-    else process.env.GIT_CONFIG_NOSYSTEM = savedGitConfigNoSystem;
-  });
-
-  function fixture(t) {
-    const root = createTempDir('gsd-git-metadata-');
-    t.after(() => cleanup(root));
-    const repo = path.join(root, 'repo');
-    fs.mkdirSync(repo);
-    git(repo, 'init', '-q');
-    const cap = featureCap('git-metadata-cap', { skills: ['git-metadata-skill'] });
-    const files = {
-      'capability.json': JSON.stringify(cap),
-      'skills/git-metadata-skill/SKILL.md': '# Fixture skill\n',
-      'README.md': 'Development documentation\n',
-      'tests/dev.cjs': 'throw new Error("install must not execute this file");\n',
-      'hooks/dev.cjs': 'throw new Error("install must not execute this file");\n',
-      '.github/workflows/dev.yml': 'name: development\n',
-      '.gitattributes': '* -text\n',
-      '.gitignore': '*.tmp\n',
-    };
-    for (const [rel, bytes] of Object.entries(files)) put(repo, rel, bytes);
-    git(repo, 'add', '-A');
-    git(repo, 'commit', '-qm', 'fixture capability');
-    const spec = 'git+https://example.invalid/git-metadata-cap.git';
-    const clones = [];
-    const execGit = (args, opts) => {
-      const actual = [...args];
-      if (args.includes('clone')) {
-        assert.equal(actual[actual.indexOf('--') + 1], parseSpec(spec).target);
-        actual[actual.indexOf('--') + 1] = repo;
-        clones.push(actual.at(-1));
-      }
-      return realExecGit(actual, opts);
-    };
-    return { root, repo, cap, files, spec, clones, execGit };
-  }
-
-  async function stagedFixture(t) {
-    const f = fixture(t);
-    const project = path.join(f.root, 'project');
-    fs.mkdirSync(project);
-    git(project, 'init', '-q');
-    const opts = { gsdHome: project, hostVersion: '1.16.0', execOverrides: { git: f.execGit } };
-    const staged = await resolveCapabilitySource(f.spec, { ...opts, promote: false });
-    const stagedHash = consent.bundleContentHash(staged.stagedDir);
-    const stagedState = {
-      hasGit: fs.existsSync(path.join(staged.stagedDir, '.git')),
-      files: Object.fromEntries(Object.keys(f.files).map((rel) => [
-        rel, fs.readFileSync(path.join(staged.stagedDir, rel), 'utf8'),
-      ])),
-    };
-    cleanup(staged.stagedDir);
-    const promoted = await resolveCapabilitySource(f.spec, opts);
-    return { f, project, opts, stagedState, stagedHash, promoted };
-  }
-
-  test('staged and promoted clones preserve checkout bytes and metadata exclusion', async (t) => {
-    const { f, stagedState, stagedHash, promoted } = await stagedFixture(t);
-    assert.equal(stagedState.hasGit, false, 'staged Git bundle must exclude clone metadata');
-    assert.ok(!fs.existsSync(path.join(promoted.stagedDir, '.git')), 'promoted Git bundle must exclude clone metadata');
-    for (const [rel, bytes] of Object.entries(f.files)) {
-      assert.equal(stagedState.files[rel], bytes);
-      assert.equal(fs.readFileSync(path.join(promoted.stagedDir, rel), 'utf8'), bytes);
-    }
-    assert.equal(consent.bundleContentHash(promoted.stagedDir), stagedHash, 'same checkout content has a stable hash across real clones');
-    assert.equal(promoted.source, f.spec);
-    assert.equal(promoted.integrity, null, 'Git sources keep their existing null byte-SRI result');
-  });
-
-  test('real clone with a pinned ref checks out before metadata removal', async (t) => {
-    const f = fixture(t);
-    git(f.repo, 'tag', 'metadata-fixture-ref');
-    put(f.repo, 'README.md', 'Default branch content after the pinned ref\n');
-    git(f.repo, 'add', '-A');
-    git(f.repo, 'commit', '-qm', 'advance default branch past pinned ref');
-    const project = path.join(f.root, 'ref-project');
-    fs.mkdirSync(project);
-    const result = await resolveCapabilitySource(`${f.spec}#metadata-fixture-ref`, {
-      gsdHome: project,
-      hostVersion: '1.16.0',
-      promote: false,
-      execOverrides: { git: f.execGit },
-    });
-    t.after(() => cleanup(result.stagedDir));
-    assert.equal(result.id, f.cap.id);
-    assert.equal(fs.readFileSync(path.join(result.stagedDir, 'README.md'), 'utf8'), f.files['README.md']);
-    assert.equal(fs.existsSync(path.join(result.stagedDir, '.git')), false);
-    assert.ok(f.clones.length > 0, 'fixture must observe the real scratch clone');
-  });
-
-  test('metadata removal failure rejects before staging and cleans the scratch clone', async (t) => {
-    const f = fixture(t);
-    const project = path.join(f.root, 'remove-failure-project');
-    fs.mkdirSync(project);
-    const originalRmSync = fs.rmSync;
-    mock.method(fs, 'rmSync', (target, options) => {
-      if (path.basename(target) === '.git' && f.clones.includes(path.dirname(target))) {
-        throw new Error('metadata removal refused by fixture');
-      }
-      // eslint-disable-next-line local/no-raw-rmsync-in-tests -- delegate non-target cleanup through the saved implementation while rmSync is mocked
-      return originalRmSync(target, options);
-    });
-    t.after(() => mock.restoreAll());
-
-    await assert.rejects(() => resolveCapabilitySource(f.spec, {
-      gsdHome: project,
-      hostVersion: '1.16.0',
-      execOverrides: { git: f.execGit },
-    }), /metadata removal refused by fixture/);
-    const stagingRoot = path.join(project, '.gsd', 'capabilities', '.staging');
-    assert.equal(fs.existsSync(stagingRoot), false, 'shared staging must not start after metadata removal fails');
-    assert.ok(f.clones.length > 0, 'fixture must observe the scratch clone');
-    assert.ok(f.clones.every((dir) => !fs.existsSync(dir)), 'failure must clean every scratch clone');
-  });
-
-  test('consent stays bound to checkout content', async (t) => {
-    const { f, project, stagedHash, promoted } = await stagedFixture(t);
-    const consentHome = path.join(f.root, 'consent-home');
-    consent.recordProjectConsent({ gsdHome: consentHome, projectRoot: project, id: f.cap.id,
-      integrity: promoted.integrity ?? '', disclosureSignature: 'fixture-disclosure', contentHash: stagedHash });
-    assert.ok(consent.hasProjectConsent({ gsdHome: consentHome, projectRoot: project, id: f.cap.id,
-      contentHash: consent.bundleContentHash(promoted.stagedDir) }));
-    put(promoted.stagedDir, 'skills/git-metadata-skill/SKILL.md', 'Changed instructions\n');
-    assert.equal(consent.hasProjectConsent({ gsdHome: consentHome, projectRoot: project, id: f.cap.id,
-      contentHash: consent.bundleContentHash(promoted.stagedDir) }), false, 'checkout content remains consent-bound');
-  });
-
-  test('git add stages regular files rather than an embedded repository', async (t) => {
-    const { f, project } = await stagedFixture(t);
-    const add = realExecGit(['-C', project, 'add', '-A'], { timeout: GIT_TIMEOUT_MS });
-    assert.equal(add.exitCode, 0, add.stderr);
-    const entries = splitLines(git(project, 'ls-files', '--stage')).filter(Boolean);
-    assert.equal(entries.length, Object.keys(f.files).length);
-    assert.ok(entries.every((entry) => entry.startsWith('100644 ')), 'capability files must be regular index entries, never a 160000 gitlink');
-    for (const rel of Object.keys(f.files)) {
-      assert.ok(entries.some((entry) => entry.endsWith(`\t.gsd/capabilities/${f.cap.id}/${rel}`)), rel);
-    }
-  });
-
-  test('validation failure cleans scratch and preserves the existing bundle', async (t) => {
-    const { f, project, opts, stagedHash, promoted } = await stagedFixture(t);
-    // Validation still rejects a bad replacement, cleans scratch/staging, and preserves the old bundle.
-    put(f.repo, 'capability.json', JSON.stringify({ ...f.cap, role: 'invalid-role' }));
-    git(f.repo, 'add', '-A');
-    git(f.repo, 'commit', '-qm', 'invalid replacement');
-    await assert.rejects(() => resolveCapabilitySource(f.spec, opts), /validation failed/i);
-    assert.equal(consent.bundleContentHash(promoted.stagedDir), stagedHash);
-    assert.deepEqual(fs.readdirSync(path.join(project, '.gsd', 'capabilities', '.staging')), []);
-    assert.ok(f.clones.every((dir) => !fs.existsSync(dir)), 'temporary clones are cleaned on failure');
-    assert.ok(fs.existsSync(path.join(f.repo, '.git')), 'the original source repository is untouched');
-  });
-
-  test('property: clone metadata bytes do not affect the staged checkout hash', async (t) => {
-    const root = createTempDir('gsd-git-metadata-property-');
-    t.after(() => cleanup(root));
-    const resolveWithMetadata = (metadata) => resolveCapabilitySource('git+https://example.invalid/property.git', {
-      gsdHome: root, hostVersion: '1.16.0', promote: false,
-      execOverrides: { git: (args) => {
-        const clone = args.at(-1);
-        put(clone, 'capability.json', JSON.stringify(featureCap('git-metadata-property')));
-        put(clone, 'README.md', 'Fixed checkout content');
-        fs.mkdirSync(path.join(clone, '.git'), { recursive: true });
-        if (metadata) put(clone, '.git/objects/metadata', Buffer.from(metadata));
-        return spawnOk('');
-      } },
-    });
-    const baseline = await resolveWithMetadata(null);
-    const expectedHash = consent.bundleContentHash(baseline.stagedDir);
-    cleanup(baseline.stagedDir);
-    await fc.assert(fc.asyncProperty(fc.uint8Array({ minLength: 1, maxLength: 256 }), async (bytes) => {
-      const result = await resolveWithMetadata(bytes);
-      assert.ok(!fs.existsSync(path.join(result.stagedDir, '.git')));
-      const hash = consent.bundleContentHash(result.stagedDir);
-      assert.equal(hash, expectedHash);
-      cleanup(result.stagedDir);
-    }), { numRuns: 30 });
-  });
-
+// #5298: a .git directory inside a non-Git source is ordinary bundle content.
+describe('#5298 — non-Git sources stage a .git directory as content', () => {
   for (const kind of ['local', 'npm', 'tarball']) {
     test(`CONTROL: ${kind} source retains its existing .git staging behavior`, async (t) => {
       const root = createTempDir('gsd-non-git-metadata-');
@@ -2127,208 +1391,14 @@ describe('#1461 finding 2 — tar header-size parse removed; NAME/TYPE guards re
 });
 
 // ---------------------------------------------------------------------------
-// #1463: pickHighestSemverTag — pure highest-stable-semver-tag parser
-// ---------------------------------------------------------------------------
-
-describe('#1463 pickHighestSemverTag (git ls-remote --tags parser)', () => {
-  test('BOUNDARY: picks the NUMERIC max across v1.1.0/v1.2.0/v1.10.0 + junk (1.10.0, not 1.2.0)', () => {
-    // revert-fails: a lexical (string) compare would pick "1.2.0" > "1.10.0"; the numeric compare
-    // (compareSemverCore) must pick 1.10.0. Junk + a non-semver tag must be ignored.
-    const out = [
-      lsRemoteLine('v1.1.0'),
-      lsRemoteLine('v1.2.0'),
-      lsRemoteLine('v1.10.0'),
-      lsRemoteLine('not-a-version'),
-      lsRemoteLine('release-candidate'),
-    ].join('\n');
-    assert.strictEqual(pickHighestSemverTag(out), '1.10.0');
-  });
-
-  test('ignores ^{} peeled-annotation entries (same tag, not a distinct version)', () => {
-    const out = [
-      lsRemoteLine('v2.0.0'),
-      lsRemoteLine('v2.0.0^{}'),
-      lsRemoteLine('v1.5.0'),
-    ].join('\n');
-    assert.strictEqual(pickHighestSemverTag(out), '2.0.0');
-  });
-
-  test('ignores prerelease/non-triplet tags; bare (no-v) triplets accepted', () => {
-    const out = [
-      lsRemoteLine('v1.0.0-rc.1'),
-      lsRemoteLine('1.4.2'),
-      lsRemoteLine('v2'),
-      lsRemoteLine('v1.0'),
-    ].join('\n');
-    assert.strictEqual(pickHighestSemverTag(out), '1.4.2');
-  });
-
-  test('no parseable semver tags → null', () => {
-    assert.strictEqual(pickHighestSemverTag('0000\trefs/heads/main\n0000\trefs/tags/latest'), null);
-    assert.strictEqual(pickHighestSemverTag(''), null);
-  });
-
-  test('PROPERTY (fc): result is the numeric max of the injected stable triplets, ignoring junk', () => {
-    fc.assert(
-      fc.property(
-        fc.array(fc.tuple(fc.nat(50), fc.nat(50), fc.nat(50)), { minLength: 1, maxLength: 12 }),
-        (triplets) => {
-          const tags = triplets.map(([a, b, c]) => `v${a}.${b}.${c}`);
-          // Interleave non-semver junk that must be ignored.
-          const lines = [];
-          for (const t of tags) {
-            lines.push(lsRemoteLine(t));
-            lines.push(lsRemoteLine('junk-' + t));        // non-triplet → ignored
-            lines.push(lsRemoteLine(`${t}-rc.1`));         // prerelease → ignored
-          }
-          const got = pickHighestSemverTag(lines.join('\n'));
-          // Expected max computed numerically (not lexically).
-          const expected = triplets
-            .slice()
-            .sort((x, y) => (x[0] - y[0]) || (x[1] - y[1]) || (x[2] - y[2]))
-            .pop();
-          return got === `${expected[0]}.${expected[1]}.${expected[2]}`;
-        },
-      ),
-      { numRuns: 200 },
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
 // #1463: peekLatestVersion — per-source latest-version peek (ADR-1244 D6)
 // ---------------------------------------------------------------------------
 
 describe('#1463 peekLatestVersion (D6 per-source matrix)', () => {
-  test('git: highest remote tag returned as latest (status ok)', () => {
-    const fakeGit = (args) => {
-      assert.ok(args.includes('ls-remote'), 'must use ls-remote (metadata only — no clone)');
-      assert.ok(!args.includes('clone'), 'must NOT clone for a peek');
-      return spawnOk([lsRemoteLine('v1.0.0'), lsRemoteLine('v1.3.0'), lsRemoteLine('v1.10.0')].join('\n'));
-    };
-    const r = peekLatestVersion('https://github.com/org/repo.git', { execOverrides: { git: fakeGit } });
-    assert.deepStrictEqual(r, { status: 'ok', version: '1.10.0' });
-  });
-
-  test('git: ls-remote non-zero exit → status unknown (DEGRADE, no throw)', () => {
-    const fakeGit = () => ({ exitCode: 128, stdout: '', stderr: 'fatal', signal: null, error: null });
-    const r = peekLatestVersion('https://github.com/org/repo.git', { execOverrides: { git: fakeGit } });
+  test('a recorded git source (git support removed) degrades to unknown, never throws', () => {
+    const r = peekLatestVersion('https://github.com/org/repo.git#tag:v1.0.0');
     assert.strictEqual(r.status, 'unknown');
-    assert.strictEqual(r.version, null);
-  });
-
-  test('git: ls-remote timeout (signal set) → status unknown', () => {
-    // revert-fails: without the timeout→unknown branch, a killed peek (signal) would not degrade.
-    const fakeGit = () => ({ exitCode: null, stdout: '', stderr: '', signal: 'SIGTERM', error: null });
-    const r = peekLatestVersion('https://github.com/org/repo.git', { execOverrides: { git: fakeGit } });
-    assert.strictEqual(r.status, 'unknown');
-  });
-
-  test('git: bounded timeout is passed to execGit (≤30s)', () => {
-    let seenTimeout;
-    const fakeGit = (_args, o) => { seenTimeout = o && o.timeout; return spawnOk(lsRemoteLine('v1.0.0')); };
-    peekLatestVersion('https://github.com/org/repo.git', { execOverrides: { git: fakeGit } });
-    assert.ok(typeof seenTimeout === 'number' && seenTimeout <= 30_000, `git peek must be bounded ≤30s (got ${seenTimeout})`);
-  });
-
-  test('git: source pinned to a commit SHA (#sha:…) → status pinned, NEVER outdated (update stays on the ref)', () => {
-    // A `#sha:<commit>` pin is immutable: re-resolving the recorded source checks out the SAME commit,
-    // so a newer remote tag is irrelevant. revert-fails: without the parsed.ref pinned check the peek
-    // returns the highest tag with status 'ok', which outdatedCapabilities renders 'outdated' — this
-    // assert (status 'pinned') then fails.
-    const fakeGit = () => spawnOk([lsRemoteLine('v1.0.0'), lsRemoteLine('v9.9.9')].join('\n'));
-    const r = peekLatestVersion('https://github.com/org/repo.git#sha:abcdef1234567890abcdef1234567890abcdef12', { execOverrides: { git: fakeGit } });
-    assert.strictEqual(r.status, 'pinned');
-  });
-
-  test('git: source pinned to an explicit tag (#tag:…) → status pinned', () => {
-    const fakeGit = () => spawnOk([lsRemoteLine('v1.0.0'), lsRemoteLine('v2.0.0')].join('\n'));
-    const r = peekLatestVersion('https://github.com/org/repo.git#tag:v1.0.0', { execOverrides: { git: fakeGit } });
-    assert.strictEqual(r.status, 'pinned');
-  });
-
-  test('git: bare ref (#<ref>) resolving to a TAG (refs/tags/…) → status pinned (immutable tag)', () => {
-    // #1463 Fix 2 (R Medium): a bare `#<ref>` is ambiguous (tag OR branch). We classify it with a
-    // bounded `git ls-remote <url> <ref>`. When the remote resolves it under refs/tags/ it is an
-    // immutable tag → pinned. The ls-remote query is the SAME safe seam (argv + `--`).
-    const fakeGit = (args) => {
-      assert.ok(args.includes('ls-remote'), 'classification must use ls-remote (metadata only)');
-      assert.ok(args.includes('--'), 'argv must terminate options with `--`');
-      assert.ok(args.includes('release-1'), 'the bare ref is passed to ls-remote for classification');
-      // ls-remote <url> <ref> prints the matching ref line(s).
-      return spawnOk('1111111111111111111111111111111111111111\trefs/tags/release-1');
-    };
-    const r = peekLatestVersion('https://github.com/org/repo.git#release-1', { execOverrides: { git: fakeGit } });
-    assert.strictEqual(r.status, 'pinned');
-  });
-
-  test('git: bare ref (#main) resolving to a BRANCH (refs/heads/…) → NEVER pinned (mutable; no installed sha ⇒ unknown)', () => {
-    // #1463 Fix 2 (R Medium) — THE bug: `repo.git#main` is a MUTABLE branch (`update` re-clones and
-    // checks out the ref, so it can move). The OLD isGitRefPinned reported ANY non-empty parsed.ref as
-    // 'pinned', so this asserted 'pinned' and was WRONG. The ledger records NO installed commit sha for
-    // git sources (integrity is null), so a moved branch HEAD cannot be compared → DEGRADE to 'unknown'.
-    // revert-fails: with the old blanket isGitRefPinned this returns 'pinned' and the !== 'pinned'
-    // assert below fails (and the === 'unknown' assert fails too).
-    const fakeGit = (args) => {
-      assert.ok(args.includes('ls-remote'), 'classification must use ls-remote');
-      return spawnOk('2222222222222222222222222222222222222222\trefs/heads/main');
-    };
-    const r = peekLatestVersion('https://github.com/org/repo.git#main', { execOverrides: { git: fakeGit } });
-    assert.notStrictEqual(r.status, 'pinned', 'a mutable branch ref must NEVER be reported pinned');
-    assert.strictEqual(r.status, 'unknown', 'no installed sha recorded ⇒ cannot compare branch HEAD ⇒ unknown');
-  });
-
-  test('git: bare ref classification — ls-remote error/timeout → status unknown (DEGRADE, never pinned/crash)', () => {
-    const errGit = () => ({ exitCode: 128, stdout: '', stderr: 'fatal', signal: null, error: null });
-    const r1 = peekLatestVersion('https://github.com/org/repo.git#main', { execOverrides: { git: errGit } });
-    assert.notStrictEqual(r1.status, 'pinned');
-    assert.strictEqual(r1.status, 'unknown');
-    const killGit = () => ({ exitCode: null, stdout: '', stderr: '', signal: 'SIGTERM', error: null });
-    const r2 = peekLatestVersion('https://github.com/org/repo.git#main', { execOverrides: { git: killGit } });
-    assert.strictEqual(r2.status, 'unknown');
-  });
-
-  test('git: bare ref classification — unresolvable/empty ls-remote output → status unknown (never pinned)', () => {
-    const fakeGit = () => spawnOk('');
-    const r = peekLatestVersion('https://github.com/org/repo.git#mystery-ref', { execOverrides: { git: fakeGit } });
-    assert.notStrictEqual(r.status, 'pinned');
-    assert.strictEqual(r.status, 'unknown');
-  });
-
-  test('git: bare ref classification — ls-remote returns BOTH refs/tags/<r> AND refs/heads/<r> (true ambiguity) → status unknown (NOT pinned)', () => {
-    // #1463 accuracy fix: when ls-remote resolves a bare ref under BOTH refs/tags/ AND refs/heads/
-    // the ref is genuinely ambiguous (a tag and a branch share the same name). The classifier must
-    // NOT prefer the tag and report 'pinned' — the mutable branch reading means the ref could move.
-    // The safe fallback is 'unknown'.
-    // revert-fails: a classifier that scans lines and picks the FIRST refs/tags/ hit (or any tag-wins
-    // strategy) would return 'pinned' here, making the notStrictEqual('pinned') assert below fail.
-    const ambiguousRef = 'release-1';
-    const fakeGit = (args) => {
-      assert.ok(args.includes('ls-remote'), 'must use ls-remote for bare-ref classification');
-      assert.ok(args.includes(ambiguousRef), 'the bare ref must be passed to ls-remote');
-      // ls-remote output: same name exists as BOTH a tag and a branch head.
-      return spawnOk(
-        `1111111111111111111111111111111111111111\trefs/tags/${ambiguousRef}\n` +
-        `2222222222222222222222222222222222222222\trefs/heads/${ambiguousRef}\n`,
-      );
-    };
-    const r = peekLatestVersion(`https://github.com/org/repo.git#${ambiguousRef}`, { execOverrides: { git: fakeGit } });
-    assert.notStrictEqual(r.status, 'pinned', 'ambiguous tag+branch ref must NEVER be reported pinned');
-    assert.strictEqual(r.status, 'unknown', 'ambiguous ref degrades to unknown (safe fallback)');
-  });
-
-  test('git: bare ref classification — bounded timeout (≤30s) passed to the ls-remote classify call', () => {
-    let seenTimeout;
-    const fakeGit = (_args, o) => { seenTimeout = o && o.timeout; return spawnOk('33\trefs/heads/main'); };
-    peekLatestVersion('https://github.com/org/repo.git#main', { execOverrides: { git: fakeGit } });
-    assert.ok(typeof seenTimeout === 'number' && seenTimeout <= 30_000, `classify peek must be bounded ≤30s (got ${seenTimeout})`);
-  });
-
-  test('git: UNPINNED source (no #ref, tracks default branch) → highest tag with status ok (NOT pinned)', () => {
-    // revert-fails-guard for over-pinning: an unpinned source must STILL peek and resolve a version.
-    const fakeGit = () => spawnOk([lsRemoteLine('v1.0.0'), lsRemoteLine('v1.4.0')].join('\n'));
-    const r = peekLatestVersion('https://github.com/org/repo.git', { execOverrides: { git: fakeGit } });
-    assert.deepStrictEqual(r, { status: 'ok', version: '1.4.0' });
+    assert.match(r.reason, /git capability sources are no longer supported/);
   });
 
   test('npm: RANGE spec — npm view prints EVERY matching version (real multi-line output) → highest matching is chosen', () => {

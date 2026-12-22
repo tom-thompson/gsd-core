@@ -1,25 +1,20 @@
 Apply response_language to all user-facing prose — narration between tool calls, status updates, progress notes, and findings included; preserve code, paths, and identifiers.
 
 <step name="worktree_base_check">
-`USE_WORKTREES` and `ISOLATION` are also reset for the run when `worktree base-check` detects the
-orchestrator HEAD has diverged from the worktree fork base (#683 — e.g. an unmerged milestone
-branch). This runs for **any** isolated run, not only Claude: fork-base divergence is a property
-of the repository, so it degrades a GSD-created worktree exactly as a harness-created one. The
-auto-degrade prints a one-line warning to stderr and falls through to the sequential path so
-executors do not hit the exit-42 worktree-branch-check halt. Setting `worktree.baseRef:"head"`
-restores parallel execution on both isolation models: GSD-created worktrees (Codex, OpenCode,
-Kimi, Kimi Code) fork from the orchestrator HEAD by construction, and harness-created ones do so
-where the harness honors the setting — measured on Claude Code from all three settings layers
-(#4588; #48's earlier finding that it did not predates upstream claude-code#54940), unmeasured on
-Cursor. On a harness-created run with no observation, a Claude Code `WorktreeCreate` hook in any
-of those three settings files, or one of them that does not parse, withholds that trust and the
-check compares against `origin/HEAD` as before. The #4868 prior-worktree observation is withheld
-there rather than consulted — a worktree at HEAD does not record which creator left it, so one the
-plain harness created before the hook reads the same as one the hook created (#4881), and only
-`--observed-fork-base` restores a trusted verdict. A supplied `--observed-fork-base` is never trusted
-either: HEAD is compared against the observation, in both modes. Without the setting the fork
-base is `origin/HEAD` and parallel execution returns once HEAD is merged/pushed so it matches
-(#3659). The `worktree-branch-check` exit-42 guard inside each executor remains in place as the
-backstop on a host that does not honor the setting; step 0.5 of
-`gsd-core/references/execute-phase-wave-guard.md` carries the measurement detail.
+`USE_WORKTREES` and `ISOLATION` are also reset for the run when
+`gsd_run checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER"` detects that the main
+checkout's current check-in is not the tip of the phase's merge target (#683 — the default branch, or
+the phase or milestone branch the branching strategy names; e.g. a main checkout on an unrelated
+branch, or behind the target). Every executor checkout forks from the main checkout's current
+check-in (`gsd_run checkout create` records it as the entry's base) and is merged back into that
+target, so forking from anywhere else would carry unrelated check-ins into it. This runs for **any**
+isolated run, on every host, in both isolation models (there is no `worktree.baseRef` setting any
+more). The auto-degrade prints a
+one-line warning to stderr and falls through to the sequential path, so executors never start on a
+stale base. To restore parallel execution, update the main checkout to the merge target's tip
+(`gsd_run vcs update <branch>`, e.g. `gsd_run vcs update trunk`), then re-run. A check
+that cannot get an answer from fossil (timeout, busy repository lock) also degrades — a guard that
+cannot verify must not answer "safe" (#3050). The executor's own `<worktree_branch_check>` (exit 42
+on a base or branch mismatch) remains in place as the backstop; step 0.5 of
+`gsd-core/references/execute-phase-wave-guard.md` carries the detail.
 </step>

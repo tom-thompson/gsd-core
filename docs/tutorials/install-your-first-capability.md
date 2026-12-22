@@ -238,7 +238,7 @@ ID          Source  Current  Latest  Status
 acme-greet  local   1.0.0    1.0.0   current
 ```
 
-For a capability installed from a git URL or npm, `outdated` performs a metadata-only remote peek instead and reports `outdated`, `pinned`, or — when the source cannot be auto-checked — `manual` or `unknown`. It never re-clones or re-extracts a bundle, and a single failing peek never crashes the command. See the [`outdated` reference](../reference/gsd-capability-command.md#outdated) for the full per-source matrix.
+For a capability installed from a tarball URL or npm, `outdated` performs a metadata-only remote peek instead and reports `outdated`, `pinned`, or — when the source cannot be auto-checked — `manual` or `unknown`. It never re-clones or re-extracts a bundle, and a single failing peek never crashes the command. See the [`outdated` reference](../reference/gsd-capability-command.md#outdated) for the full per-source matrix.
 
 ---
 
@@ -277,13 +277,13 @@ Removal does three things, leaving no orphaned state: it deletes the bundle from
 
 You created a third-party capability bundle, hit the consent gate on an executable surface, granted consent and installed it project-scoped, confirmed it activated by both `list` and `trust list`, checked for updates, and removed it cleanly — consent and all.
 
-The lifecycle you just drove — *disclose, consent, activate, audit, revoke* — is the same one you would use for any capability fetched from a git URL, an npm package, or a tarball. The only difference is where the bundle comes from.
+The lifecycle you just drove — *disclose, consent, activate, audit, revoke* — is the same one you would use for any capability fetched from an npm package or a tarball URL. The only difference is where the bundle comes from.
 
 ---
 
 ## Where next
 
-- [Import a capability from a URL](../how-to/import-a-capability-from-a-url.md) — install a third-party capability from a git URL, tarball, or npm package.
+- [Import a capability from a URL](../how-to/import-a-capability-from-a-url.md) — install a third-party capability from a tarball URL or npm package.
 - [Turn a capability off](../how-to/turn-a-capability-off.md) — disable a capability or gate a single one of its hooks.
 - [Remove a capability](../how-to/remove-a-capability.md) — the full removal task, including `--purge-data`.
 - [The capability trust model](../explanation/capability-trust-model.md) — *why* install never runs code, and how consent and integrity work.

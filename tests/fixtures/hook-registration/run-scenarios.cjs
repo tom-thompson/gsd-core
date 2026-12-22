@@ -26,6 +26,7 @@ const AUTOPAUSE_SUPPORTED = require(path.join(ROOT, 'gsd-core/bin/lib/capability
 const JS_HOOKS = [
   'gsd-check-update.js',
   'gsd-path-export.js',
+  'gsd-planning-wiki-sync.js',
   'gsd-context-monitor.js',
   'gsd-prompt-guard.js',
   'gsd-read-guard.js',

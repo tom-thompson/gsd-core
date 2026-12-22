@@ -83,7 +83,7 @@ Consulte o [esquema de STATE.md](state-md.md) para a referência completa de cam
 
 | | |
 |---|---|
-| **Finalidade** | Configuração do fluxo de trabalho: perfis de modelo, alternâncias de pesquisa e verificador de plano, estratégia de ramificação git, validação Nyquist, configurações de paralelização e substituições de modelo por agente. |
+| **Finalidade** | Configuração do fluxo de trabalho: perfis de modelo, alternâncias de pesquisa e verificador de plano, estratégia de ramificação (`vcs.*`, Fossil), validação Nyquist, configurações de paralelização e substituições de modelo por agente. |
 | **Produzido por** | `/gsd-new-project` (criação inicial); `/gsd-settings` (edição interativa). |
 | **Consumido por** | Todos os fluxos de trabalho e subagentes — lido no momento de inicialização via `gsd-tools query config-get`. |
 

@@ -43,7 +43,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fc = require('fast-check');
 const { runHook: runHookSeam } = require('./helpers/process-seam.cjs');
-const { QUICK_SPAWN_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { QUICK_SPAWN_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const {
   HOOK_PATH,
   runHook,
@@ -954,27 +954,25 @@ describe('gsd-secret-read-guard: constructs the tokenizer read differently from 
     });
   });
 
-  describe('with a project exemption (#4432)', () => {
+  describe('with a project exemption (#4432)', { skip: require('./helpers/bash-probe.cjs').skipUnless('fossil') }, () => {
     const fs = require('node:fs');
-    const { gitOrThrow: fixtureGit } = require('./helpers/git-fixture.cjs');
-    const { createTempGitProject, cleanup } = require('./helpers.cjs');
+    const { createFossilProject, cleanupFossilProject, commitFiles } = require('./helpers/fossil-project.cjs');
     const EXEMPT = '.env';
+    let fx;
     let repo;
     const absq = () => `'${path.join(repo, EXEMPT)}'`;
     const run = (command) => runHook({ ...bash(command), cwd: repo });
 
     before(() => {
-      repo = fs.realpathSync(createTempGitProject('gsd-5523-exempt-'));
-      fs.writeFileSync(path.join(repo, EXEMPT), 'KEY=CHANGE_ME\n');
-      fixtureGit(['-c', 'commit.gpgsign=false', 'add', '-f', EXEMPT], { cwd: repo, timeoutMs: GIT_TIMEOUT_MS });
-      fixtureGit(['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'fixture'],
-        { cwd: repo, timeoutMs: GIT_TIMEOUT_MS });
+      fx = createFossilProject({ prefix: 'gsd-5523-exempt-' });
+      repo = fs.realpathSync(fx.dir);
+      commitFiles(fx, 'fixture', { [EXEMPT]: 'KEY=CHANGE_ME\n' });
       fs.mkdirSync(path.join(repo, '.planning'), { recursive: true });
       fs.writeFileSync(path.join(repo, '.planning', 'config.json'), JSON.stringify({ hooks: { secret_read_exempt: [EXEMPT] } }));
     });
 
     after(() => {
-      cleanup(repo);
+      if (fx) cleanupFossilProject(fx);
     });
 
     test('a plain read of the exempt file stays allowed', () => {

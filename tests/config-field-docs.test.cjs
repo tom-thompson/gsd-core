@@ -103,10 +103,10 @@ describe('config-field-docs', () => {
       text_mode: 'workflow.text_mode',
       compact_content: 'workflow.compact_content',
       subagent_timeout: 'workflow.subagent_timeout',
-      branching_strategy: 'git.branching_strategy',
-      phase_branch_template: 'git.phase_branch_template',
-      milestone_branch_template: 'git.milestone_branch_template',
-      quick_branch_template: 'git.quick_branch_template',
+      branching_strategy: 'vcs.branching_strategy',
+      phase_branch_template: 'vcs.phase_branch_template',
+      milestone_branch_template: 'vcs.milestone_branch_template',
+      quick_branch_template: 'vcs.quick_branch_template',
       security_enforcement: 'workflow.security_enforcement',
       security_asvs_level: 'workflow.security_asvs_level',
       security_block_on: 'workflow.security_block_on',
@@ -147,11 +147,11 @@ describe('config-field-docs', () => {
 
   test('documents git namespace fields', () => {
     const gitFields = [
-      'git.branching_strategy',
-      'git.base_branch',
-      'git.phase_branch_template',
-      'git.milestone_branch_template',
-      'git.commit_timeout_ms',
+      'vcs.branching_strategy',
+      'vcs.base_branch',
+      'vcs.phase_branch_template',
+      'vcs.milestone_branch_template',
+      'vcs.commit_timeout_ms',
     ];
     const missing = gitFields.filter(f => !content.includes(`\`${f}\``));
     assert.deepStrictEqual(
@@ -161,11 +161,11 @@ describe('config-field-docs', () => {
     );
   });
 
-  test('git.protected_branches canonical field has synchronized type and examples', () => {
+  test('vcs.protected_branches canonical field has synchronized type and examples', () => {
     const manifest = JSON.parse(fs.readFileSync(CONFIG_SCHEMA_MANIFEST_PATH, 'utf-8'));
     assert.ok(
-      manifest.validKeys.includes('git.protected_branches'),
-      'config schema manifest must register git.protected_branches',
+      manifest.validKeys.includes('vcs.protected_branches'),
+      'config schema manifest must register vcs.protected_branches',
     );
 
     const publicDocs = fs.readFileSync(DOCS_CONFIG_PATH, 'utf-8');
@@ -178,8 +178,8 @@ describe('config-field-docs', () => {
     for (const [name, reference] of references) {
       const row = reference
         .split(/\r?\n/)
-        .find((line) => line.startsWith('| `git.protected_branches` |'));
-      assert.ok(row, `${name} must document the canonical git.protected_branches key`);
+        .find((line) => line.startsWith('| `vcs.protected_branches` |'));
+      assert.ok(row, `${name} must document the canonical vcs.protected_branches key`);
       assert.match(row, /array of non-empty strings/i,
         `${name} must document the non-empty string-array contract`);
       assert.match(row, /\| \(none\) \|/,
@@ -190,7 +190,7 @@ describe('config-field-docs', () => {
         `${name} must state that configured names extend the resolved base`);
       assert.match(reference, /execute-phase and ship/i,
         `${name} must name both advisory warning boundaries`);
-      assert.match(reference, /does not\s+change\s+`git\.branching_strategy: "none"`/i,
+      assert.match(reference, /does not\s+change\s+`vcs\.branching_strategy: "none"`/i,
         `${name} must preserve branching_strategy none behavior`);
       assert.match(reference, /exact branch name/i,
         `${name} must state that matching is by exact name`);

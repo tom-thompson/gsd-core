@@ -124,7 +124,7 @@ describe('code-review workflow: the flag IR capture refuses on a failed parse (#
   const fs = require('node:fs');
   const path = require('node:path');
   const { execFileSync } = require('node:child_process');
-  const { extractBashBlockContaining } = require('./helpers/pr-branch-filter.cjs');
+  const { extractBashBlockContaining } = require('./helpers/bash-block.cjs');
   const { createTempDir, cleanup } = require('./helpers.cjs');
   const { QUICK_SPAWN_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 

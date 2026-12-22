@@ -2,7 +2,7 @@
 
 /**
  * Tests for `normalizeLegacyKeys` block 5 — top-level `base_branch` →
- * `git.base_branch` (#3648).
+ * `vcs.base_branch` (#3648).
  *
  * Block 5 is new in this PR and is a fifth trigger for the write-on-normalize
  * path, so it must obey the same contract #3760 established for blocks 1-3:
@@ -29,38 +29,38 @@ describe('#3648 normalizeLegacyKeys block 5 — ordinary hoist semantics', () =>
   test('an absent `git` section is created carrying the hoisted value', () => {
     const { parsed, normalizations, skipped } = normalizeLegacyKeys({ base_branch: 'release' });
 
-    assert.deepStrictEqual(parsed.git, { base_branch: 'release' });
+    assert.deepStrictEqual(parsed.vcs, { base_branch: 'release' });
     assert.strictEqual(parsed.base_branch, undefined, 'the stale flat key must be dropped');
     assert.deepStrictEqual(skipped, []);
     assert.deepStrictEqual(
       normalizations.find((n) => n.from === 'base_branch'),
-      { from: 'base_branch', to: 'git.base_branch', value: 'release' },
+      { from: 'base_branch', to: 'vcs.base_branch', value: 'release' },
     );
   });
 
   test('an existing `git` section is merged into, not replaced', () => {
     const { parsed } = normalizeLegacyKeys({
-      git: { phase_branch_template: 'x' },
+      vcs: { phase_branch_template: 'x' },
       base_branch: 'release',
     });
 
-    assert.deepStrictEqual(parsed.git, { phase_branch_template: 'x', base_branch: 'release' });
+    assert.deepStrictEqual(parsed.vcs, { phase_branch_template: 'x', base_branch: 'release' });
   });
 
   test('a null `git` section still means "absent" and is created', () => {
-    const { parsed, skipped } = normalizeLegacyKeys({ git: null, base_branch: 'release' });
+    const { parsed, skipped } = normalizeLegacyKeys({ vcs: null, base_branch: 'release' });
 
-    assert.deepStrictEqual(parsed.git, { base_branch: 'release' });
+    assert.deepStrictEqual(parsed.vcs, { base_branch: 'release' });
     assert.deepStrictEqual(skipped, [], 'null is absence, not a malformed section');
   });
 
-  test('a canonical `git.base_branch` outranks the flat key, which is dropped', () => {
+  test('a canonical `vcs.base_branch` outranks the flat key, which is dropped', () => {
     const { parsed, normalizations } = normalizeLegacyKeys({
-      git: { base_branch: 'nested' },
+      vcs: { base_branch: 'nested' },
       base_branch: 'flat',
     });
 
-    assert.strictEqual(parsed.git.base_branch, 'nested', 'canonical value must win');
+    assert.strictEqual(parsed.vcs.base_branch, 'nested', 'canonical value must win');
     assert.strictEqual(parsed.base_branch, undefined);
     assert.ok(normalizations.find((n) => n.from === 'base_branch'),
       'an entry is still recorded so the stale flat key is written away');
@@ -79,10 +79,10 @@ describe('#3648 normalizeLegacyKeys block 5 — a non-object `git` section block
     ['array', ['main']],
   ]) {
     test(`a ${label} \`git\` section: value preserved, nothing normalized, refusal reported`, () => {
-      const input = { git: section, base_branch: 'release' };
+      const input = { vcs: section, base_branch: 'release' };
       const { parsed, normalizations, skipped } = normalizeLegacyKeys(input);
 
-      assert.deepStrictEqual(parsed.git, section, 'the section value must survive verbatim');
+      assert.deepStrictEqual(parsed.vcs, section, 'the section value must survive verbatim');
       assert.strictEqual(parsed.base_branch, 'release', 'the legacy key must NOT be consumed');
       assert.deepStrictEqual(
         normalizations.filter((n) => n.from === 'base_branch'), [],
@@ -90,8 +90,8 @@ describe('#3648 normalizeLegacyKeys block 5 — a non-object `git` section block
       );
       assert.deepStrictEqual(skipped, [{
         from: 'base_branch',
-        to: 'git.base_branch',
-        section: 'git',
+        to: 'vcs.base_branch',
+        section: 'vcs',
         reason: 'non_object_section',
         value: 'release',
         sectionType: label,
@@ -103,7 +103,7 @@ describe('#3648 normalizeLegacyKeys block 5 — a non-object `git` section block
     // A non-object `git` must not stop an unrelated block from normalizing —
     // otherwise the guard is a blanket bail-out rather than a per-section one.
     const { parsed, normalizations } = normalizeLegacyKeys({
-      git: 'main',
+      vcs: 'main',
       base_branch: 'release',
       depth: 'quick',
     });
@@ -132,7 +132,7 @@ describe('#3648 normalizeLegacyKeys block 5 — property: hoist or refuse, never
           const carriedIn = receivable && gitValue !== null ? numericKeys(gitValue) : [];
 
           const { parsed, normalizations, skipped } =
-            normalizeLegacyKeys({ git: gitValue, base_branch: branch });
+            normalizeLegacyKeys({ vcs: gitValue, base_branch: branch });
 
           const hoisted = normalizations.some((n) => n.from === 'base_branch');
           const refused = skipped.some((s) => s.from === 'base_branch');
@@ -141,19 +141,68 @@ describe('#3648 normalizeLegacyKeys block 5 — property: hoist or refuse, never
           assert.strictEqual(hoisted, receivable);
 
           if (receivable) {
-            assert.ok(parsed.git && typeof parsed.git === 'object' && !Array.isArray(parsed.git));
-            assert.strictEqual(parsed.git.base_branch, branch);
+            assert.ok(parsed.vcs && typeof parsed.vcs === 'object' && !Array.isArray(parsed.vcs));
+            assert.strictEqual(parsed.vcs.base_branch, branch);
             assert.strictEqual(parsed.base_branch, undefined);
             // No numeric key beyond whatever the input section already had: a
             // spread of a non-object is what would manufacture them.
-            assert.deepStrictEqual(numericKeys(parsed.git).sort(), carriedIn.sort());
+            assert.deepStrictEqual(numericKeys(parsed.vcs).sort(), carriedIn.sort());
           } else {
-            assert.deepStrictEqual(parsed.git, gitValue);
+            assert.deepStrictEqual(parsed.vcs, gitValue);
             assert.strictEqual(parsed.base_branch, branch);
           }
         },
       ),
       { numRuns: 300 },
     );
+  });
+});
+
+describe('ADR-XXXX normalizeLegacyKeys block 0: git section → vcs section (Fossil port)', () => {
+  test('every git.* key moves to vcs.* and the git section is removed', () => {
+    const { parsed, normalizations, skipped } = normalizeLegacyKeys({
+      git: { create_tag: false, commit_timeout_ms: 60000, protected_branches: ['develop'] },
+    });
+    assert.deepStrictEqual(parsed.vcs, { create_tag: false, commit_timeout_ms: 60000, protected_branches: ['develop'] });
+    assert.strictEqual(parsed.git, undefined);
+    assert.deepStrictEqual(skipped, []);
+    assert.deepStrictEqual(normalizations.map((n) => `${n.from}>${n.to}`),
+      ['git.create_tag>vcs.create_tag', 'git.commit_timeout_ms>vcs.commit_timeout_ms', 'git.protected_branches>vcs.protected_branches']);
+  });
+
+  test('a key already set under vcs wins over the old git value', () => {
+    const { parsed } = normalizeLegacyKeys({ git: { base_branch: 'old', create_tag: true }, vcs: { base_branch: 'new' } });
+    assert.deepStrictEqual(parsed.vcs, { base_branch: 'new', create_tag: true });
+    assert.strictEqual(parsed.git, undefined);
+  });
+
+  test('a flat legacy key lands in vcs after the git section moves', () => {
+    const { parsed } = normalizeLegacyKeys({ git: { create_tag: true }, base_branch: 'release', branching_strategy: 'phase' });
+    assert.deepStrictEqual(parsed.vcs, { create_tag: true, base_branch: 'release', branching_strategy: 'phase' });
+    assert.strictEqual(parsed.base_branch, undefined);
+    assert.strictEqual(parsed.branching_strategy, undefined);
+  });
+
+  test('a non-object vcs refuses the move and keeps the git section', () => {
+    const { parsed, skipped } = normalizeLegacyKeys({ git: { create_tag: true }, vcs: 'main' });
+    assert.deepStrictEqual(parsed.git, { create_tag: true });
+    assert.strictEqual(parsed.vcs, 'main');
+    assert.deepStrictEqual(skipped.map((s) => `${s.from}>${s.to}:${s.reason}`), ['git>vcs:non_object_section']);
+  });
+
+  test('a git null barrier becomes a vcs null barrier; an empty git section is consumed', () => {
+    const barrier = normalizeLegacyKeys({ git: null });
+    assert.strictEqual(barrier.parsed.vcs, null);
+    assert.strictEqual('git' in barrier.parsed, false);
+    const empty = normalizeLegacyKeys({ git: {} });
+    assert.deepStrictEqual(empty.parsed.vcs, {});
+    assert.strictEqual('git' in empty.parsed, false);
+    assert.deepStrictEqual(normalizeLegacyKeys({ vcs: { create_tag: true } }).normalizations, []);
+  });
+
+  test('a prototype-polluting field is not copied', () => {
+    const { parsed } = normalizeLegacyKeys(JSON.parse('{"git":{"__proto__":{"polluted":true},"create_tag":true}}'));
+    assert.deepStrictEqual(Object.keys(parsed.vcs), ['create_tag']);
+    assert.strictEqual({}.polluted, undefined);
   });
 });

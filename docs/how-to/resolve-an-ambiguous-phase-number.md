@@ -30,7 +30,7 @@ Directory names are listed when the matches are active phases in `.planning/phas
 
 Decide which directory is phase 1. Then do one of these with the other one:
 
-- **It belongs to another phase.** Rename it to that phase's number, for example `git mv .planning/phases/01-beta .planning/phases/02-beta`. Check that `.planning/ROADMAP.md` lists it under that number.
+- **It belongs to another phase.** Rename it to that phase's number, for example `mv .planning/phases/01-beta .planning/phases/02-beta` (with versioned planning files, `fossil mv` it instead). Check that `.planning/ROADMAP.md` lists it under that number.
 - **It is a stray copy.** Delete it after you check it holds nothing you need.
 
 Run the command from step 1 again. It now reports `phase_found: true` and the `phase_dir` you kept.

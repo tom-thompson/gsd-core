@@ -94,9 +94,9 @@ function detectSubRepos(ctx: ProjectContext): string[] {
         continue;
       if (entry.name.startsWith('.') || entry.name === 'node_modules')
         continue;
-      const gitPath = join(cwd, entry.name, '.git');
       try {
-        if (existsSync(gitPath)) {
+        // vcs.CHECKOUT_DB_NAMES, inlined: this module may not require a sibling (see the top of file).
+        if (['.fslckout', '_FOSSIL_'].some((db) => existsSync(join(cwd, entry.name, db)))) {
           results.push(entry.name);
         }
       }
@@ -151,7 +151,7 @@ interface SkippedNormalization {
   from: string;
   /** Where it would have gone, had the section been usable. */
   to: string;
-  /** The section key that blocked the migration (`git`, `planning`). */
+  /** The section key that blocked the migration (`vcs`, `planning`). */
   section: string;
   reason: 'non_object_section';
   /** The legacy value, preserved. */
@@ -259,13 +259,54 @@ function hoistLegacyKey(
   normalizations.push({ from: legacyKey, to: `${section}.${field}`, value });
 }
 
+/**
+ * ADR-XXXX: the `git` section became `vcs` when GSD moved to Fossil. Move each
+ * `git.<field>` to `vcs.<field>`; a field already set under `vcs` wins and the
+ * `git` copy is dropped. A non-object `git` is not a section and is left alone;
+ * a non-object `vcs` refuses the move and reports it (#3760 contract).
+ */
+function migrateGitSection(
+  result: Record<string, unknown>,
+  normalizations: Normalization[],
+  skipped: SkippedNormalization[],
+): void {
+  const git = result['git'];
+  if (git === undefined) return;
+  if (!isConfigSection(git)) {
+    // A non-object `git` (e.g. the `null` inheritance barrier) moves as-is when `vcs` is unset.
+    if (result['vcs'] === undefined) {
+      result['vcs'] = git;
+      delete result['git'];
+      normalizations.push({ from: 'git', to: 'vcs', value: git });
+    }
+    return;
+  }
+  const raw = result['vcs'];
+  const absent = raw === null || raw === undefined;
+  if (!absent && !isConfigSection(raw)) {
+    skipped.push({ from: 'git', to: 'vcs', section: 'vcs', reason: 'non_object_section', value: git, sectionType: describeSectionType(raw) });
+    return;
+  }
+  const vcs: Record<string, unknown> = absent ? {} : { ...raw };
+  for (const [field, value] of Object.entries(git)) {
+    if (field === '__proto__' || field === 'constructor' || field === 'prototype') continue;
+    if (vcs[field] === undefined) vcs[field] = value;
+    normalizations.push({ from: `git.${field}`, to: `vcs.${field}`, value: vcs[field] });
+  }
+  result['vcs'] = vcs;
+  delete result['git'];
+  if (Object.keys(git).length === 0) normalizations.push({ from: 'git', to: 'vcs', value: {} });
+}
+
 function normalizeLegacyKeys(parsed: Record<string, unknown>): NormalizeLegacyKeysResult {
   const result: Record<string, unknown> = { ...parsed };
   const normalizations: Normalization[] = [];
   const skipped: SkippedNormalization[] = [];
-  // 1. branching_strategy → git.branching_strategy
+  // 0. git.* → vcs.* (ADR-XXXX); runs first so the hoists below land in `vcs`.
+  migrateGitSection(result, normalizations, skipped);
+  // 1. branching_strategy → vcs.branching_strategy
   if (Object.prototype.hasOwnProperty.call(result, 'branching_strategy')) {
-    hoistLegacyKey(result, normalizations, skipped, 'branching_strategy', 'git', 'branching_strategy');
+    hoistLegacyKey(result, normalizations, skipped, 'branching_strategy', 'vcs', 'branching_strategy');
   }
   // 2. top-level sub_repos → planning.sub_repos
   if (Object.prototype.hasOwnProperty.call(result, 'sub_repos')) {
@@ -306,9 +347,9 @@ function normalizeLegacyKeys(parsed: Record<string, unknown>): NormalizeLegacyKe
     delete result['depth'];
     normalizations.push({ from: 'depth', to: 'granularity', value: mapped });
   }
-  // 5. top-level base_branch → git.base_branch
+  // 5. top-level base_branch → vcs.base_branch
   if (Object.prototype.hasOwnProperty.call(result, 'base_branch')) {
-    hoistLegacyKey(result, normalizations, skipped, 'base_branch', 'git', 'base_branch');
+    hoistLegacyKey(result, normalizations, skipped, 'base_branch', 'vcs', 'base_branch');
   }
   return { parsed: result, normalizations, skipped };
 }

@@ -22,8 +22,8 @@ import modelProfilesMod = require('./model-profiles.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- core-utils.cjs is an export= CommonJS module
 import coreUtilsMod = require('./core-utils.cjs');
 const { findOrphanSummaries, findUnsummarizedPlans } = coreUtilsMod;
-import { execGit, execArgvQuarantined, platformReadSync as safeReadFile } from './shell-command-projection.cjs';
-import { readOnlyGitEnv } from './read-only-git-env.cjs';
+import { execArgvQuarantined, platformReadSync as safeReadFile } from './shell-command-projection.cjs';
+import { headId as vcsHeadId, isCheckin as vcsIsCheckin, repoRoot as vcsRepoRoot } from './vcs.cjs';
 import { tryWithinRoot } from './security.cjs';
 import { formatGsdSlash, resolveRuntime } from './runtime-slash.cjs';
 import { detectSchemaFiles } from './schema-detect.cjs';
@@ -96,7 +96,7 @@ interface SummaryVerification {
 /**
  * Pure core of `verify-summary` (#2572).
  *
- * Same artifact↔git checks the CLI verb has always run, lifted out of the
+ * Same artifact↔repository checks the CLI verb has always run, lifted out of the
  * `output()` wrapper so other verbs can consume the structured
  * `{ passed, checks, errors }` contract directly instead of shelling out and
  * re-parsing JSON. `cmdVerifySummary` is now a thin adapter over this.
@@ -105,13 +105,13 @@ interface SummaryVerification {
  * unresolvable commit all come back as structured `false`/`missing` values.
  *
  * Caveat for callers surfacing `commits_exist`: the hash pattern is a loose
- * `\b[0-9a-f]{7,40}\b`, so any hex-shaped token in the prose counts as a
+ * `\b[0-9a-f]{7,64}\b`, so any hex-shaped token in the prose counts as a
  * candidate. That is cheap as an advisory signal and unacceptable as a gate.
  *
  * @param checkFileCount How many extracted candidates to probe. Defaults to 2 —
  *   the value the CLI verb has always used. Pass `Infinity` to probe every
  *   candidate (see `cmdPhaseComplete`, which reports on all of them).
- * @param opts.checkCommits When `false`, the `git cat-file` probes are skipped
+ * @param opts.checkCommits When `false`, the `fossil whatis` probes are skipped
  *   entirely and `commits_exist` comes back `false` meaning *not checked*.
  *   Callers that do not surface `commits_exist` should pass `false` so this
  *   stays a pure-filesystem check with no subprocess cost.
@@ -148,8 +148,8 @@ function verifySummaryCore(
   // `projectRoot` is the root claims are contained against and, historically, resolved against (#2844).
   // #6879 (ADR-4908 §3): a caller holding a ProjectContext also names the checkout it runs in
   // (`opts.worktreeRoot`); a claimed file counts as present when it exists under either root, because the
-  // worktree root is the project's own directory only when git answered and the project is the repository
-  // top level (outside git, and in a monorepo package, the two differ and claims stay project-relative).
+  // worktree root is the project's own directory only when fossil answered and the project is the checkout
+  // root (outside a checkout, and in a monorepo package, the two differ and claims stay project-relative).
   const projectRoot = path.resolve(cwd);
   const worktreeRoot = opts?.worktreeRoot !== undefined ? path.resolve(opts.worktreeRoot) : projectRoot;
 
@@ -266,13 +266,13 @@ function verifySummaryCore(
     }
   }
 
-  const commitHashPattern = /\b[0-9a-f]{7,40}\b/g;
+  const commitHashPattern = /\b[0-9a-f]{7,64}\b/g;
   const hashes = checkCommits ? content.match(commitHashPattern) || [] : [];
   let commitsExist = false;
   if (hashes.length > 0) {
     for (const hash of hashes.slice(0, 3)) {
-      const result = execGit(['cat-file', '-t', hash], { cwd: worktreeRoot }) as unknown as { exitCode: number; stdout: string };
-      if (result.exitCode === 0 && result.stdout.trim() === 'commit') {
+      const result = vcsIsCheckin(worktreeRoot, hash);
+      if (result.ok && result.value) {
         commitsExist = true;
         break;
       }
@@ -294,7 +294,7 @@ function verifySummaryCore(
 
   if (missing.length > 0) errors.push('Missing files: ' + missing.join(', '));
   if (!commitsExist && hashes.length > 0)
-    errors.push('Referenced commit hashes not found in git history');
+    errors.push('Referenced check-in hashes not found in the repository');
   if (selfCheck === 'failed') errors.push('Self-check section indicates failure');
 
   const checks = {
@@ -534,9 +534,9 @@ const PIPED_GATE_FILTERS: ReadonlySet<string> = new Set(['tail', 'head', 'grep']
 const TEXT_FILTER_PRODUCERS: ReadonlySet<string> = new Set(['grep', 'sed', 'awk', 'cat', 'tac']);
 // bash's per-stage status array.
 const PIPESTATUS_READ_RE = /\$\{?PIPESTATUS\b/;
-// The existing R4 `git` shape, which keeps its own message.
+// The existing R4 `fossil` shape, which keeps its own message.
 // allow-adhoc-markdown: shell pipeline stage boundary, not a table cell (#4024)
-const GIT_PIPELINE_RE = /\bgit\s+[a-z][^\n|]*\|(?!\|)/;
+const VCS_PIPELINE_RE = /\bfossil\s+[a-z][^\n|]*\|(?!\|)/;
 
 /**
  * Whether an `<automated>` body pipes a gating command into `tail`, `head` or
@@ -596,7 +596,7 @@ function hasPipedGate(automated: string): boolean {
     const stages = pieces.map((piece) => piece.text);
     const last = pieces[pieces.length - 1];
     const filter = pipelineStageCommand(stages[stages.length - 1]);
-    if (stages.length >= 2 && PIPED_GATE_FILTERS.has(filter) && !GIT_PIPELINE_RE.test(text)) {
+    if (stages.length >= 2 && PIPED_GATE_FILTERS.has(filter) && !VCS_PIPELINE_RE.test(text)) {
       const feeding = stages.slice(0, -1);
       feeding[0] = feeding[0].replace(/^([\s({]*)!\s+/, '$1');
       const textOnly = filter === 'grep' &&
@@ -1088,7 +1088,7 @@ function scanFileWideNegativeGateConflict(content: string): { warnings: string[]
  *   R3 (error) `$VAR` unquoted in command position — zsh does not word-split an
  *       unquoted expansion, the command exits 127, and any arm reading its
  *       status passes vacuously.
- *   R4 (warn)  a fallible command (`git …`) in a non-final pipeline stage — the
+ *   R4 (warn)  a fallible command (`fossil …`) in a non-final pipeline stage — the
  *       pipeline reports the LAST stage's status, so the failure is swallowed.
  *       Warn-only: the shape is ambiguous unless the criterion reads the status.
  *       #6602: in `<automated>`, also a command piped into `tail`, `head` or
@@ -1096,10 +1096,11 @@ function scanFileWideNegativeGateConflict(content: string): { warnings: string[]
  *       command reads bash's `PIPESTATUS`, or when the `grep` is the assertion.
  *   R5 (error) `wc` output compared by string equality (`… | wc -l | grep -x 0`)
  *       — BSD `wc` pads its output, so the comparison never matches.
- *   R6 (error) `git diff`/`git log` with a relative `HEAD~N` anchor — it names
- *       whatever commit happened to land (another session's). Bare `git diff`
- *       with no range is a WARNING: a committed change produces no output and
- *       the check passes, but an uncommitted-tree check is a legitimate idiom.
+ *   R6 (error) `fossil diff`/`fossil timeline` anchored at `tip` (or `prev`) —
+ *       it names whatever check-in happened to land (another session's). Bare
+ *       `fossil diff` with no `--from`/`-r` is a WARNING: a committed change
+ *       produces no output and the check passes, but an uncommitted-checkout
+ *       check is a legitimate idiom.
  *
  * Legitimate exit: `<!-- plan-criteria-allow: R# - reason -->` (house style of
  * `planner-discipline-allow`); the reason must be non-empty. Fail open: no
@@ -1223,25 +1224,19 @@ function scanQuantitativeCriteria(content: string): { errors: string[]; warnings
         );
       }
 
-      // R4 — a fallible `git …` in a non-final pipeline stage: the pipeline
-      // reports the LAST stage's status, so git's failure is swallowed.
-      // Warn-only: without a status assertion the shape is ambiguous.
-      // Not a markdown table: the negated-pipe class matches a SHELL pipeline
-      // stage boundary (git before the next `|`), the same shape the
-      // #429/#968 scanners use; there is no table row to parse.
-      // #4774: the lookahead keeps `||` — a logical OR, the construct that
-      // HANDLES the failure (e.g. the `git cat-file -e <sha> || echo missing`
-      // ghost-control idiom, reachable here when prose apostrophes leave the
-      // segment's quote state unclosed) — quiet, while `|` and `|&` (a real
-      // pipeline stage, stderr-merged or not) still warn. Accepted trade-off:
-      // a QUOTED `||` literal ahead of a real pipe (``git grep 'a||b' f | wc -l``)
-      // also goes quiet — the lookahead cannot reach past the doubled pipe.
+      // R4 — a fallible `fossil …` in a non-final pipeline stage: the pipeline
+      // reports the LAST stage's status, so fossil's failure is swallowed.
+      // Warn-only: without a status assertion the shape is ambiguous. The
+      // negated-pipe class matches a SHELL pipeline stage boundary, not a table.
+      // #4774: the lookahead keeps `||` (a logical OR that HANDLES the failure)
+      // quiet, while `|` and `|&` still warn. Accepted trade-off: a QUOTED `||`
+      // literal ahead of a real pipe also goes quiet.
       // allow-adhoc-markdown: shell pipeline stage boundary, not a table cell (#4024)
-      if (/\bgit\s+[a-z][^\n|]*\|(?!\|)/.test(seg)) {
+      if (VCS_PIPELINE_RE.test(seg)) {
         record(
           warnings,
           'R4',
-          '[plan-criteria R4] A fallible `git` in a non-final pipeline stage is swallowed — the pipeline reports ' +
+          '[plan-criteria R4] A fallible `fossil` in a non-final pipeline stage is swallowed — the pipeline reports ' +
             'the last stage\'s status, so a broken command reads as clean. Capture the status first.',
           seenWarn,
         );
@@ -1259,34 +1254,34 @@ function scanQuantitativeCriteria(content: string): { errors: string[]; warnings
         );
       }
 
-      // R6 — relative HEAD~N anchors name whatever commit happened to land;
-      // a bare `git diff` with no range makes a committed change invisible.
-      if (/\bgit\s+(?:diff|log)\b[^\n|;&]*\bHEAD~\d+/.test(seg)) {
+      // R6 — `tip` / `prev` anchors name whatever check-in happened to land;
+      // a bare `fossil diff` (no `--from`/`-r`) makes a committed change invisible.
+      if (/\bfossil\s+(?:diff|timeline|finfo)\b[^\n|;&]*(?:--from|--to|--checkin|-r|-c)(?:\s+|=)(?:tip|prev|previous)\b/.test(seg)) {
         record(
           errors,
           'R6',
-          '[plan-criteria R6] `git diff`/`git log` with a relative `HEAD~N` anchor names whatever commit ' +
-            'happened to land last — in a repository with parallel sessions that is another session\'s commit. ' +
-            'Pin an explicit range: `<sha>^..<sha>`.',
+          '[plan-criteria R6] `fossil diff`/`fossil timeline` anchored at `tip` or `prev` names whatever check-in ' +
+            'happened to land last — in a repository with parallel sessions that is another session\'s check-in. ' +
+            'Pin explicit check-ins: `--from <hash> --to <hash>`.',
           seenErr,
         );
       } else {
         // The argument span ends at the closing backtick of an inline-code
-        // span ("`git diff` shows ..."), at a redirection, or at a chain
+        // span ("`fossil diff` shows ..."), at a redirection, or at a chain
         // operator — trailing prose must never read as diff arguments.
-        const bareDiff = /\bgit\s+diff\b([^\u0060\n|;&<>]*)/.exec(seg);
+        const bareDiff = /\bfossil\s+diff\b([^\u0060\n|;&<>]*)/.exec(seg);
         if (bareDiff) {
           const rest = bareDiff[1].trim();
-          // Bare or flags-only (no rev, range, or path): ambiguous between an
-          // uncommitted-tree check (legitimate) and a committed-change check
+          // Bare or flags-only (no check-in, range, or path): ambiguous between an
+          // uncommitted-checkout check (legitimate) and a committed-change check
           // (vacuously clean) — warn, never error.
           if (rest === '' || /^-{1,2}[A-Za-z-]+$/.test(rest)) {
             record(
               warnings,
               'R6',
-              '[plan-criteria R6] Bare `git diff` with no revision range produces no output for a COMMITTED ' +
-                'change, so the criterion passes vacuously. Pin an explicit range (`<sha>^..<sha>`) unless the ' +
-                'check is intentionally about the uncommitted tree.',
+              '[plan-criteria R6] Bare `fossil diff` with no `--from` produces no output for a COMMITTED ' +
+                'change, so the criterion passes vacuously. Pin explicit check-ins (`--from <hash> --to <hash>`) ' +
+                'unless the check is intentionally about the uncommitted checkout.',
               seenWarn,
             );
           }
@@ -1790,7 +1785,7 @@ function cmdVerifyPlanStructure(ctx: ProjectContext, filePath: string, raw: bool
 
   // #4024: quantitative-criteria trap shapes (exact grep -c counts, bulk
   // observed-failing claims, $VAR command position, swallowed pipeline
-  // stages, wc string-equality, relative git anchors).
+  // stages, wc string-equality, relative fossil anchors).
   const quantScan = scanQuantitativeCriteria(content);
   errors.push(...quantScan.errors);
   warnings.push(...quantScan.warnings);
@@ -1806,12 +1801,13 @@ function cmdVerifyPlanStructure(ctx: ProjectContext, filePath: string, raw: bool
   if (opts.replay === true) {
     // #6879 (ADR-4908 §3): the replayed commands read code, so they and the HEAD they report belong to the
     // checkout the process runs in, not to the root that holds `.planning`.
-    // Only while git answered: outside git, or when git degrades, the context's worktreeRoot is the start
+    // Only while fossil answered: outside a checkout, or when fossil degrades, the context's worktreeRoot is the start
     // directory (possibly a subdirectory), so the project root keeps the replay where it ran before.
     const projectDir = path.resolve(ctx.provenance.reason === 'ok' ? ctx.worktreeRoot : ctx.projectRoot);
-    const head = execGit(['rev-parse', 'HEAD'], { cwd: projectDir, timeout: 5000 });
-    const headSha = head.exitCode === 0 && /^[0-9a-f]{40}$/.test(head.stdout) ? head.stdout : null;
-    const replayEnv = { ...process.env, ...readOnlyGitEnv(), GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_PAGER: 'cat', PAGER: 'cat' };
+    const head = vcsHeadId(projectDir, { timeout: 5000 });
+    const headSha = head.ok && /^[0-9a-f]{40,64}$/.test(head.value) ? head.value : null;
+    // fossil reads no pager or prompt env; stdin is closed by the quarantined runner, so a prompt reads EOF.
+    const replayEnv = { ...process.env, PAGER: 'cat' };
     // Fail closed: an operand that exists but cannot be shown to resolve inside the project is refused.
     const isInsideRoot = (candidate: string): boolean => {
       const st = statEvidence(path.resolve(projectDir, candidate));
@@ -2001,20 +1997,20 @@ function cmdVerifyCommits(ctx: ProjectContext, hashes: string[], raw: boolean): 
     error('At least one commit hash required');
   }
 
-  // #6879 (ADR-4908 §3): git runs in the checkout the process runs in.
+  // #6879 (ADR-4908 §3): fossil runs in the checkout the process runs in.
   const cwd = ctx.worktreeRoot;
-  // A directory that is not a git work tree cannot answer "is this a commit": could not look, not "invalid".
-  const inWorkTree = execGit(['rev-parse', '--is-inside-work-tree'], { cwd }) as unknown as { exitCode: number };
-  if (inWorkTree.exitCode !== 0) {
-    emitVerbVerdict(gateUnreadable(false, { error: 'Not a git repository' }), 'status', raw);
+  // A directory outside a checkout cannot answer "is this a check-in": could not look, not "invalid".
+  if (!vcsRepoRoot(cwd).ok) {
+    emitVerbVerdict(gateUnreadable(false, { error: 'Not a Fossil checkout' }), 'status', raw);
     return;
   }
 
   const valid: string[] = [];
   const invalid: string[] = [];
   for (const hash of hashes) {
-    const result = execGit(['cat-file', '-t', hash], { cwd }) as unknown as { exitCode: number; stdout: string };
-    if (result.exitCode === 0 && result.stdout.trim() === 'commit') {
+    // fossil has no end-of-options marker: an option-shaped value is never handed to it.
+    const result = hash.startsWith('-') ? null : vcsIsCheckin(cwd, hash);
+    if (result !== null && result.ok && result.value) {
       valid.push(hash);
     } else {
       invalid.push(hash);
@@ -2613,13 +2609,13 @@ function cmdValidateHealth(
   // table, exactly like E001/E010/I010 above. NOT a preservation nicety: the
   // committed `RULE_W024` (`src/health-diagnostic-rules/state-consistency.cts`)
   // is a documented PERMANENT no-op (`check` always returns `[]`) because
-  // `readStateHeadFreshness`'s `git log` shell-out is ambient I/O a
+  // `readStateHeadFreshness`'s fossil shell-out is ambient I/O a
   // `Rule.check(snapshot)` may never perform (§8.1 rule 1) and no
   // `PlanningSnapshot` field carries a commits-behind count. Migrating
   // `cmdValidateHealth` onto the rule table as designed would silently
   // regress `tests/health-validation.test.cjs`'s "W024 — STATE.md commit-age
   // freshness advisory" suite (7 currently-passing tests exercising the REAL
-  // git-based check end-to-end) — found while wiring this function to the
+  // VCS-based check end-to-end) — found while wiring this function to the
   // rule table, fixed inline per this repo's no-defer policy rather than
   // silently accepting the loss. `cmdValidateHealth` itself (unlike a Rule)
   // is licensed to perform its own bounded I/O — the same license
@@ -2756,7 +2752,7 @@ function cmdValidateAgents(ctx: ProjectContext, raw: boolean): void {
 function cmdStampCodebaseMap(ctx: ProjectContext, raw: boolean, only?: string[]): void {
   requireProjectContext(ctx, 'cmdStampCodebaseMap');
   // #6879 (ADR-4908 §3): the map documents live under the project root; the stamped HEAD is the checkout's.
-  const gitCwd = ctx.worktreeRoot;
+  const vcsCwd = ctx.worktreeRoot;
   // Non-hoisted: load-order matters for circular dep guard
   // eslint-disable-next-line @typescript-eslint/no-require-imports -- drift.cjs is an export= CommonJS module
   const drift = require('./drift.cjs') as Record<string, unknown>;
@@ -2812,10 +2808,10 @@ function cmdStampCodebaseMap(ctx: ProjectContext, raw: boolean, only?: string[])
     // the lock would write its now-stale sha over the newer one, or recreate a
     // document deleted while it waited as a frontmatter-only stub.
     const result = withPlanningLock(ctx, () => {
-      const revProbe = execGit(['rev-parse', 'HEAD'], { cwd: gitCwd }) as unknown as { exitCode: number; stdout: string };
-      if (revProbe.exitCode !== 0) return skip('not-a-git-repo');
-      const commit = revProbe.stdout.trim();
-      if (!/^[0-9a-f]{7,40}$/.test(commit)) return skip('unreadable-head');
+      const revProbe = vcsHeadId(vcsCwd);
+      if (!revProbe.ok) return skip('not-a-checkout');
+      const commit = revProbe.value.trim();
+      if (!/^[0-9a-f]{7,64}$/.test(commit)) return skip('unreadable-head');
 
       const present = candidates.filter((file) =>
         fs.existsSync(path.join(codebaseDir, file)),

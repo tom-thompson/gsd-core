@@ -13,9 +13,8 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
 const gate = require('../gsd-core/bin/lib/gate-tdd-review-checkpoint.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
@@ -26,13 +25,10 @@ function write(dir, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-function git(dir, ...args) {
-  return execFileSync(
-    'git',
-    ['-c', 'user.name=gate-test', '-c', 'user.email=gate-test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-    { cwd: dir, encoding: 'utf-8', stdio: 'pipe', timeout: GIT_TIMEOUT_MS, windowsHide: true },
-  );
-}
+const FOSSIL_SKIP = skipUnless('fossil');
+
+/** The Fossil fixture of the scenario now running (one review() at a time). */
+let current = null;
 
 function plan(dir, phaseDir, id, { type, dependsOn } = {}) {
   const fm = ['---', `phase: ${id.split('-')[0]}`, `plan: ${id.split('-')[1]}`, `type: ${type}`];
@@ -42,25 +38,26 @@ function plan(dir, phaseDir, id, { type, dependsOn } = {}) {
 }
 
 function commit(dir, subject) {
-  write(dir, `${subject.replace(/[^a-z0-9]+/gi, '-')}.txt`, subject);
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-m', subject);
+  commitFiles(current, subject, { [`${subject.replace(/[^a-z0-9]+/gi, '-')}.txt`]: subject });
 }
 
 function review(scenario, phaseArg = '1') {
-  const dir = createTempGitProject('gate-4867-');
+  const fx = createFossilProject({ prefix: 'gate-4867-' });
+  const dir = fx.dir;
+  current = fx;
   try {
     scenario(dir);
-    const result = gate.evaluateTddReviewCheckpoint({ ctx: resolveProjectContext(dir), args: [phaseArg] });
+    const result = withFossilEnv(fx, () => gate.evaluateTddReviewCheckpoint({ ctx: resolveProjectContext(dir), args: [phaseArg] }));
     return result.payload;
   } finally {
-    cleanup(dir);
+    current = null;
+    cleanupFossilProject(fx);
   }
 }
 
 const rowOf = (payload, id) => payload.rows.find((r) => r.planId === id);
 
-describe('#4867 TDD review pairs RED and GREEN across depends_on', () => {
+describe('#4867 TDD review pairs RED and GREEN across depends_on', { skip: FOSSIL_SKIP }, () => {
   test('a RED-only probe plan passes when the plan that depends on it carries the GREEN', () => {
     const payload = review((dir) => {
       plan(dir, '01-x', '01-20', { type: 'tdd' });

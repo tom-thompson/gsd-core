@@ -116,7 +116,7 @@ See [STATE.md schema](state-md.md) for the full field reference.
 
 | | |
 |---|---|
-| **Purpose** | Workflow configuration: model profiles, research and plan-checker toggles, git branching strategy, Nyquist validation, parallelisation settings, and per-agent model overrides. |
+| **Purpose** | Workflow configuration: model profiles, research and plan-checker toggles, branching strategy (`vcs.*`), Nyquist validation, parallelisation settings, and per-agent model overrides. |
 | **Produced by** | `/gsd-new-project` (initial creation); `/gsd-settings` (interactive editing). |
 | **Consumed by** | Every workflow and subagent — read at init time via `gsd-tools query config-get`. |
 

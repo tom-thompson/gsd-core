@@ -46,6 +46,8 @@ const HOOKS_TO_COPY = [
   // which Claude Code provides to SessionStart hooks but not to workflow Bash blocks. Must ship
   // to dist so the installer copies it into the target hooks/ dir and registers SessionStart.
   'gsd-path-export.js',
+  // Planning docs in the Fossil wiki (ADR-XXXX §3, Phase 7b): PostToolUse push + SessionStart pull.
+  'gsd-planning-wiki-sync.js',
   // Required by gsd-check-update-worker.js at runtime — must ship alongside it
   // so require('./managed-hooks-registry.cjs') resolves in the installed hooks/ dir.
   'managed-hooks-registry.cjs',

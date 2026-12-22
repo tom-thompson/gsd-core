@@ -21,7 +21,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { runGit, runNode } = require('./helpers/process-seam.cjs');
+const { runNode } = require('./helpers/process-seam.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow, withFossilEnv } = require('./helpers/fossil-repo.cjs');
 
 const { runTools } = require('./helpers/gsd-tools-cli.cjs');
 const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
@@ -44,8 +45,8 @@ const CASES = [
   {"id":"config-new-project two positionals","argv":["config-new-project","{}","{}"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"config-new-project negative number","argv":["config-new-project","-1"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"check-commit","argv":["check-commit"],"expect":{"exit":0,"reason":null,"shape":"keys:allowed,reason"}},
-  {"id":"commit-docs-guard enable","argv":["commit-docs-guard","enable"],"git":true,"expect":{"exit":0,"reason":null,"shape":"keys:action,enabled,path"}},
-  {"id":"commit-docs-guard disable","argv":["commit-docs-guard","disable"],"git":true,"expect":{"exit":0,"reason":null,"shape":"keys:action,disabled,path"}},
+  {"id":"commit-docs-guard enable","argv":["commit-docs-guard","enable"],"fossil":true,"expect":{"exit":0,"reason":null,"shape":"keys:action,enabled,path"}},
+  {"id":"commit-docs-guard disable","argv":["commit-docs-guard","disable"],"fossil":true,"expect":{"exit":0,"reason":null,"shape":"keys:action,disabled,path"}},
   {"id":"commit-docs-guard unknown","argv":["commit-docs-guard","bogus"],"expect":{"exit":1,"reason":"sdk_unknown_command","shape":"empty"}},
   {"id":"commit-docs-guard none","argv":["commit-docs-guard"],"expect":{"exit":1,"reason":"sdk_unknown_command","shape":"empty"}},
   {"id":"runtime-identity","argv":["runtime-identity"],"expect":{"exit":0,"reason":null,"shape":"keys:packageName,version"}},
@@ -199,14 +200,13 @@ describe('gsd-tools host routers, batch 1: valid argv forms keep their behavior'
 
   for (const c of CASES) {
     test(c.id, () => {
-      const project = createTempProject();
+      const { project, fx } = makeProject(c);
       try {
         for (const [file, content] of Object.entries(c.files ?? {})) {
           fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
           fs.writeFileSync(path.join(project, file), content);
         }
-        if (c.git) runCommand(['git', 'init', '-q'], project);
-        const r = runTools(['--json-errors', ...c.argv], project);
+        const r = inFixture(fx, () => runTools(['--json-errors', ...c.argv], project));
         const body = lastJsonLine(r.stderr);
         const reason = body && body.ok === false ? body.reason : null;
         const { message, ...expected } = c.expect;
@@ -219,15 +219,15 @@ describe('gsd-tools host routers, batch 1: valid argv forms keep their behavior'
           `${c.id}: stdout=${r.stdout.slice(0, 200)} stderr=${r.stderr.slice(0, 200)}`,
         );
       } finally {
-        cleanup(project);
+        dropProject(project, fx);
       }
     });
   }
 });
 
-// Batch 2 cases carry optional fixtures beyond `files`: `git` (init + identity), `pre` (argv lists run
+// Batch 2 cases carry optional fixtures beyond `files`: `fossil` (the project is a Fossil checkout root), `pre` (argv lists run
 // after the files are written), `remove` (files deleted after `pre`), plus extra expectations:
-// `stdout` (exact, trimmed), `post` (stdout of a follow-up command) and `exists` (paths present after).
+// `stdout` (exact, trimmed), `post` (stdout of a follow-up command, or `last-checkin`: the newest check-in's comment and A/M/D file list) and `exists` (paths present after).
 const CASES_B2 = [
   {"id":"re bare","argv":["resolve-execution","gsd-executor"],"expect":{"exit":0,"reason":null,"shape":"keys:effort,effort_clamp_reason,effort_clamped,effort_effective,effort_effective_source,effort_param,effort_propagation,effort_rendered,effort_requested,fast_mode,fast_mode_supported,model,profile"}},
   {"id":"re effort sp","argv":["resolve-execution","gsd-executor","--effort","high"],"expect":{"exit":0,"reason":null,"shape":"keys:effort,effort_clamp_reason,effort_clamped,effort_effective,effort_effective_source,effort_param,effort_propagation,effort_rendered,effort_requested,fast_mode,fast_mode_supported,model,profile"}},
@@ -305,20 +305,20 @@ const CASES_B2 = [
   {"id":"rdi missing","argv":["record-dispatch-isolation"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"rdi bad","argv":["record-dispatch-isolation","--isolation","bogus"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"rdi flagval","argv":["record-dispatch-isolation","--isolation","--phase","1"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
-  {"id":"commit msg files","argv":["commit","msg one","--files","a.txt","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"msg one\n\nA\ta.txt\nA\tb.txt"}},
-  {"id":"commit multiword msg","argv":["commit","multi","word","msg","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"multi word msg\n\nA\ta.txt"}},
-  {"id":"commit list amend run","argv":["commit","first","--files","a.txt","--no-verify","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"first\n\nA\ta.txt\nA\tb.txt"}},
-  {"id":"commit repeated files","argv":["commit","rep","--files","a.txt","--files","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"rep\n\nA\ta.txt\nA\tb.txt"}},
-  {"id":"commit flag mid","argv":["commit","x","--no-verify","y","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"x y\n\nA\ta.txt"}},
-  {"id":"commit no msg","argv":["commit","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"commit bare","argv":["commit"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"cts files","argv":["commit-to-subrepo","msg","--files","a.txt","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"cts no files","argv":["commit-to-subrepo","msg"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"cts bare","argv":["commit-to-subrepo"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"prs full","argv":["pr-subrepo","msg","--repo","r","--branch","b"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"prs no msg","argv":["pr-subrepo","--repo","r"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"prs bare","argv":["pr-subrepo"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
-  {"id":"prs flags first","argv":["pr-subrepo","--branch","b","--repo","r"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"commit msg files","argv":["commit","msg one","--files","a.txt","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"msg one\n\nA\ta.txt\nA\tb.txt"}},
+  {"id":"commit multiword msg","argv":["commit","multi","word","msg","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"multi word msg\n\nA\ta.txt"}},
+  {"id":"commit list amend run","argv":["commit","first","--files","a.txt","--no-verify","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"first\n\nA\ta.txt\nA\tb.txt"}},
+  {"id":"commit repeated files","argv":["commit","rep","--files","a.txt","--files","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"rep\n\nA\ta.txt\nA\tb.txt"}},
+  {"id":"commit flag mid","argv":["commit","x","--no-verify","y","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"x y\n\nA\ta.txt"}},
+  {"id":"commit no msg","argv":["commit","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"commit bare","argv":["commit"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"cts files","argv":["commit-to-subrepo","msg","--files","a.txt","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"cts no files","argv":["commit-to-subrepo","msg"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"cts bare","argv":["commit-to-subrepo"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"prs full","argv":["pr-subrepo","msg","--repo","r","--branch","b"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"prs no msg","argv":["pr-subrepo","--repo","r"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"prs bare","argv":["pr-subrepo"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
+  {"id":"prs flags first","argv":["pr-subrepo","--branch","b","--repo","r"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"expect":{"exit":1,"reason":"unknown","shape":"empty"}},
   {"id":"ms complete dry","argv":["milestone","complete","v1.0","--dry-run"],"expect":{"exit":0,"reason":null,"shape":"keys:accomplishments,dry_run,name,stats,version,would_archive,would_update"}},
   {"id":"ms complete name","argv":["milestone","complete","v1.0","--name","My","Big","Release","--dry-run"],"expect":{"exit":0,"reason":null,"shape":"keys:accomplishments,dry_run,name,stats,version,would_archive,would_update"}},
   {"id":"ms complete name last","argv":["milestone","complete","v1.0","--dry-run","--name","My","Big","Release"],"expect":{"exit":0,"reason":null,"shape":"keys:accomplishments,dry_run,name,stats,version,would_archive,would_update"}},
@@ -403,9 +403,9 @@ const CASES_B2 = [
   {"id":"pl nopkg","argv":["package-legitimacy","check","--ecosystem","npm"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"pl unknown flag","argv":["package-legitimacy","check","--ecosystem","npm","--bogus","pkg"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"pl eco flagval","argv":["package-legitimacy","check","--ecosystem","--bogus"],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
-  {"id":"srv no scope","argv":["select-revert-commits","--range","HEAD~1..HEAD"],"git":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
-  {"id":"srv no range","argv":["select-revert-commits","--phase","1"],"git":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
-  {"id":"srv both","argv":["select-revert-commits","--phase","1","--plan","1-1","--range","HEAD"],"git":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
+  {"id":"srv no scope","argv":["select-revert-commits","--range","HEAD~1..HEAD"],"fossil":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
+  {"id":"srv no range","argv":["select-revert-commits","--phase","1"],"fossil":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
+  {"id":"srv both","argv":["select-revert-commits","--phase","1","--plan","1-1","--range","HEAD"],"fossil":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"fm get","argv":["frontmatter","get","f.md","--field","a"],"files":{"f.md":"---\na: 1\n---\nbody\n"},"expect":{"exit":0,"reason":null,"shape":"keys:a"}},
   {"id":"fm set","argv":["frontmatter","set","f.md","--field","a","--value","2"],"files":{"f.md":"---\na: 1\n---\nbody\n"},"expect":{"exit":0,"reason":null,"shape":"keys:field,updated,value"}},
   {"id":"fm merge","argv":["frontmatter","merge","f.md","--data","{\"b\":2}"],"files":{"f.md":"---\na: 1\n---\nbody\n"},"expect":{"exit":0,"reason":null,"shape":"keys:fields,merged"}},
@@ -414,16 +414,16 @@ const CASES_B2 = [
   {"id":"uat complete","argv":["uat","complete-session","u.md","--message","m"],"files":{"u.md":"---\nstatus: testing\n---\n# UAT\n"},"expect":{"exit":0,"reason":null,"shape":"keys:changed,committed,reason,status"}},
   {"id":"uat classify","argv":["uat","classify-coverage","--summary","s.md"],"files":{"s.md":"---\nphase: 01\n---\n# S\n"},"expect":{"exit":0,"reason":null,"shape":"keys:all_auto_covered,auto_passed,errors,mode,present,summary_file,total"}},
   {"id":"uat bogus","argv":["uat","bogus"],"expect":{"exit":1,"reason":"sdk_unknown_command","shape":"empty"}},
-  {"id":"commit files removed","argv":["commit","rm","--files","a.txt","--files-removed","c.txt","d.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"pre":[["git","add","c.txt","d.txt"],["git","commit","-q","-m","seed"]],"remove":["c.txt","d.txt"],"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"rm\n\nA\ta.txt\nD\tc.txt\nD\td.txt"}},
-  {"id":"commit removed first","argv":["commit","rm","--files-removed","c.txt","--files","a.txt","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"pre":[["git","add","c.txt","d.txt"],["git","commit","-q","-m","seed"]],"remove":["c.txt"],"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"rm\n\nA\ta.txt\nA\tb.txt\nD\tc.txt"}},
-  {"id":"commit amend seeded","argv":["commit","am","--amend","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"pre":[["git","add","c.txt","d.txt"],["git","commit","-q","-m","seed"]],"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"seed\n\nA\ta.txt\nA\tc.txt\nA\td.txt"}},
-  {"id":"commit amend after list","argv":["commit","am2","--files","a.txt","--amend"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"git":true,"pre":[["git","add","c.txt","d.txt"],["git","commit","-q","-m","seed"]],"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"seed\n\nA\ta.txt\nA\tc.txt\nA\td.txt"}},
-  {"id":"scm all","argv":["stamp-codebase-map"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"git":true,"pre":[["git","add","."],["git","commit","-q","-m","seed"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,failed,reason,skipped,stamped,stamped_at"}},
-  {"id":"scm files","argv":["stamp-codebase-map","--files","STACK.md,ARCHITECTURE.md"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"git":true,"pre":[["git","add","."],["git","commit","-q","-m","seed"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,failed,reason,skipped,stamped,stamped_at"}},
-  {"id":"scm files spaced","argv":["stamp-codebase-map","--files"," STACK.md , TESTING.md "],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"git":true,"pre":[["git","add","."],["git","commit","-q","-m","seed"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,failed,reason,skipped,stamped,stamped_at"}},
-  {"id":"scm bare files","argv":["stamp-codebase-map","--files"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"git":true,"pre":[["git","add","."],["git","commit","-q","-m","seed"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,reason,skipped,stamped,stamped_at"}},
-  {"id":"scm empty files","argv":["stamp-codebase-map","--files",""],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"git":true,"pre":[["git","add","."],["git","commit","-q","-m","seed"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,reason,skipped,stamped,stamped_at"}},
-  {"id":"scm files then flag","argv":["stamp-codebase-map","--files","--bogus"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"git":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
+  {"id":"commit files removed","argv":["commit","rm","--files","a.txt","--files-removed","c.txt","d.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"pre":[["fossil","add","c.txt","d.txt"],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"remove":["c.txt","d.txt"],"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"rm\n\nA\ta.txt\nD\tc.txt\nD\td.txt"}},
+  {"id":"commit removed first","argv":["commit","rm","--files-removed","c.txt","--files","a.txt","b.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"pre":[["fossil","add","c.txt","d.txt"],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"remove":["c.txt"],"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"rm\n\nA\ta.txt\nA\tb.txt\nD\tc.txt"}},
+  {"id":"commit amend seeded","argv":["commit","am","--amend","--files","a.txt"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"pre":[["fossil","add","c.txt","d.txt"],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:amend,committed,hash,reason","post":"am\n\nA\ta.txt"}},
+  {"id":"commit amend after list","argv":["commit","am2","--files","a.txt","--amend"],"files":{"a.txt":"a\n","b.txt":"b\n","c.txt":"c\n","d.txt":"d\n"},"fossil":true,"pre":[["fossil","add","c.txt","d.txt"],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:amend,committed,hash,reason","post":"am2\n\nA\ta.txt"}},
+  {"id":"scm all","argv":["stamp-codebase-map"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"fossil":true,"pre":[["fossil","add","--dotfiles","."],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,failed,reason,skipped,stamped,stamped_at"}},
+  {"id":"scm files","argv":["stamp-codebase-map","--files","STACK.md,ARCHITECTURE.md"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"fossil":true,"pre":[["fossil","add","--dotfiles","."],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,failed,reason,skipped,stamped,stamped_at"}},
+  {"id":"scm files spaced","argv":["stamp-codebase-map","--files"," STACK.md , TESTING.md "],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"fossil":true,"pre":[["fossil","add","--dotfiles","."],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,failed,reason,skipped,stamped,stamped_at"}},
+  {"id":"scm bare files","argv":["stamp-codebase-map","--files"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"fossil":true,"pre":[["fossil","add","--dotfiles","."],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,reason,skipped,stamped,stamped_at"}},
+  {"id":"scm empty files","argv":["stamp-codebase-map","--files",""],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"fossil":true,"pre":[["fossil","add","--dotfiles","."],["fossil","commit","-m","seed","--no-warnings","--nosync"]],"expect":{"exit":0,"reason":null,"shape":"keys:commit,reason,skipped,stamped,stamped_at"}},
+  {"id":"scm files then flag","argv":["stamp-codebase-map","--files","--bogus"],"files":{".planning/codebase/STACK.md":"# Stack\n",".planning/codebase/ARCHITECTURE.md":"# Arch\n",".planning/codebase/TESTING.md":"# Testing\n"},"fossil":true,"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"scaffold ctx","argv":["scaffold","context","--phase","1"],"files":{".planning/phases/01-x/.keep":""},"exists":[".planning/phases/01-x/01-CONTEXT.md"],"expect":{"exit":0,"reason":null,"shape":"keys:created,path","exists":[".planning/phases/01-x/01-CONTEXT.md"]}},
   {"id":"scaffold ctx name","argv":["scaffold","context","--phase","1","--name","Two","Words"],"files":{".planning/phases/01-x/.keep":""},"exists":[".planning/phases/01-x/01-CONTEXT.md"],"expect":{"exit":0,"reason":null,"shape":"keys:created,path","exists":[".planning/phases/01-x/01-CONTEXT.md"]}},
   // Review fixes (#6087): empty and padded values, duplicate flags (the seam is first-wins), stray words and
@@ -452,12 +452,12 @@ const CASES_B2 = [
   {"id":"loop fp eq blank","argv":["loop","render-hooks","plan:pre","--after-fingerprint= "],"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"loop fp eq padded","argv":["loop","render-hooks","plan:pre","--after-fingerprint= ph"],"expect":{"exit":1,"reason":"unknown","shape":"empty","message":"unreadable: ph ("}},
   {"id":"loop rt eq padded","argv":["loop","render-hooks","plan:pre","--runtime= claude"],"expect":{"exit":0,"reason":null,"shape":"keys:activeHooks,point,rendered"}},
-  {"id":"prs stray word","argv":["pr-subrepo","msg","extra","--repo","r"],"git":true,"expect":{"exit":1,"reason":"usage","shape":"empty","message":"unexpected positional argument \"extra\""}},
-  {"id":"prs stray word no msg","argv":["pr-subrepo","--repo","r","extra"],"git":true,"expect":{"exit":1,"reason":"usage","shape":"empty","message":"unexpected positional argument \"extra\""}},
+  {"id":"prs stray word","argv":["pr-subrepo","msg","extra","--repo","r"],"fossil":true,"expect":{"exit":1,"reason":"usage","shape":"empty","message":"unexpected positional argument \"extra\""}},
+  {"id":"prs stray word no msg","argv":["pr-subrepo","--repo","r","extra"],"fossil":true,"expect":{"exit":1,"reason":"usage","shape":"empty","message":"unexpected positional argument \"extra\""}},
   {"id":"rcf trailing bare","argv":["restore-custom-files","--config-dir","cfg","--config-dir"],"files":{"cfg/x.txt":"x"},"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"rcf trailing flagval","argv":["restore-custom-files","--config-dir","cfg","--config-dir","--apply"],"files":{"cfg/x.txt":"x"},"expect":{"exit":1,"reason":"usage","shape":"empty"}},
   {"id":"rcf empty then good","argv":["restore-custom-files","--config-dir","","--config-dir","cfg"],"files":{"cfg/x.txt":"x"},"expect":{"exit":0,"reason":null,"shape":"keys:applied,backup_dir,backup_found,eligible_count,entries,manifest_found,restored_count,skipped_count,warning_count"}},
-  {"id":"commit bare dashes in list","argv":["commit","dd","--files","a.txt","--","b.txt"],"git":true,"files":{"a.txt":"a\n","b.txt":"b\n"},"post":["git","log","--format=%s","--name-status","-1"],"expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"dd\n\nA\ta.txt\nA\tb.txt"}},
+  {"id":"commit bare dashes in list","argv":["commit","dd","--files","a.txt","--","b.txt"],"fossil":true,"files":{"a.txt":"a\n","b.txt":"b\n"},"post":"last-checkin","expect":{"exit":0,"reason":null,"shape":"keys:committed,hash,reason","post":"dd\n\nA\ta.txt\nA\tb.txt"}},
   {"id":"re dup effort first wins","argv":["resolve-execution","gsd-executor","--effort","low","--effort","high"],"expect":{"exit":0,"reason":null,"shape":"keys:effort,effort_clamp_reason,effort_clamped,effort_effective,effort_effective_source,effort_param,effort_propagation,effort_rendered,effort_requested,fast_mode,fast_mode_supported,model,profile","json":{"effort":"low"}}},
   {"id":"re dup effort space then eq","argv":["resolve-execution","gsd-executor","--effort","low","--effort=high"],"expect":{"exit":0,"reason":null,"shape":"keys:effort,effort_clamp_reason,effort_clamped,effort_effective,effort_effective_source,effort_param,effort_propagation,effort_rendered,effort_requested,fast_mode,fast_mode_supported,model,profile","json":{"effort":"low"}}},
   {"id":"re dup effort eq then space","argv":["resolve-execution","gsd-executor","--effort=high","--effort","low"],"expect":{"exit":0,"reason":null,"shape":"keys:effort,effort_clamp_reason,effort_clamped,effort_effective,effort_effective_source,effort_param,effort_propagation,effort_rendered,effort_requested,fast_mode,fast_mode_supported,model,profile","json":{"effort":"high"}}},
@@ -495,19 +495,45 @@ const CASES_B2 = [
   {"id":"eval.score bare is a typed usage refusal that keeps exit 1","argv":["eval.score"],"expect":{"exit":1,"reason":"usage","shape":"empty","message":"Usage: gsd-tools query eval.score"}},
   {"id":"eval.score covered above total is a typed usage refusal","argv":["eval.score","--covered","3","--total","2","--infra","ok,ok,ok,ok,ok"],"expect":{"exit":1,"reason":"usage","shape":"empty","message":"Invalid eval.score domain"}},
   {"id":"eval.score bad infra token is a typed usage refusal","argv":["eval.score","--covered","1","--total","2","--infra","ok,ok,ok,ok,bad"],"expect":{"exit":1,"reason":"usage","shape":"empty","message":"Invalid eval.score infra token: bad"}},
-  {"id":"worktree cleanup-wave without a manifest is a typed usage refusal that keeps exit 2","argv":["worktree","cleanup-wave"],"expect":{"exit":2,"reason":"usage","shape":"empty","message":"Usage: worktree cleanup-wave --manifest"}},
+  {"id":"checkout cleanup-wave without a manifest is a typed usage refusal that keeps exit 2","argv":["checkout","cleanup-wave"],"expect":{"exit":2,"reason":"usage","shape":"empty","message":"Usage: checkout cleanup-wave --manifest"}},
   {"id":"claude-orchestration bare is a typed usage refusal","argv":["claude-orchestration"],"expect":{"exit":1,"reason":"usage","shape":"empty","message":"Usage: gsd-tools claude-orchestration"}},
   {"id":"claude-orchestration unknown subcommand is sdk_unknown_command","argv":["claude-orchestration","zz-not-a-subcommand"],"expect":{"exit":1,"reason":"sdk_unknown_command","shape":"empty","message":"Usage: gsd-tools claude-orchestration"}},
   {"id":"review-scope bare is a typed usage refusal","argv":["review-scope"],"expect":{"exit":1,"reason":"usage","shape":"empty","message":"Usage: review-scope"}},
 ];
 
-function runCommand(argv, cwd) {
+function runCommand(argv, cwd, fx) {
+  if (argv[0] === 'fossil') return fossilOrThrow(fx, argv.slice(1), cwd);
   let r;
-  if (argv[0] === 'git') r = runGit(argv.slice(1), { cwd, timeoutMs: GIT_TIMEOUT_MS });
-  else if (argv[0] === 'node') r = runNode(argv.slice(1), { cwd, timeoutMs: GIT_TIMEOUT_MS });
+  if (argv[0] === 'node') r = runNode(argv.slice(1), { cwd, timeoutMs: GIT_TIMEOUT_MS });
   else throw new Error(`runCommand: unsupported command ${argv[0]}`);
   if (r.exitCode !== 0) throw new Error(`${argv.join(' ')}: ${r.summary}`);
   return r.stdout;
+}
+
+/** The newest check-in as `<comment>\n\n<A|M|D>\t<file>...` (the shape `git log --format=%s --name-status -1` printed). */
+function lastCheckin(fx, cwd) {
+  const out = fossilOrThrow(fx, ['timeline', '-n', '1', '-t', 'ci', '-v', '-F', '%c', '-W', '0'], cwd);
+  const lines = out.split(/\r?\n/).filter((l) => l.trim() && !l.startsWith('---'));
+  const code = { ADDED: 'A', EDITED: 'M', DELETED: 'D' };
+  const files = lines.slice(1).map((l) => l.trim().split(/\s+/)).map(([kind, ...name]) => `${code[kind] ?? kind}\t${name.join(' ')}`);
+  return `${lines[0]}\n\n${files.join('\n')}`;
+}
+
+/** A temp project; a case with `fossil: true` gets one that is the root of a Fossil checkout. */
+function makeProject(c) {
+  if (!c.fossil) return { project: createTempProject(), fx: null };
+  const fx = createFossilRepo({ prefix: 'gsd-6087-locks-', commit: false });
+  fs.mkdirSync(path.join(fx.main, '.planning', 'phases'), { recursive: true });
+  return { project: fx.main, fx };
+}
+
+function dropProject(project, fx) {
+  if (fx) cleanupFossilRepo(fx);
+  else cleanup(project);
+}
+
+function inFixture(fx, fn) {
+  return fx ? withFossilEnv(fx, fn) : fn();
 }
 
 describe('gsd-tools host routers, batch 2: valid argv forms keep their behavior', () => {
@@ -531,20 +557,15 @@ describe('gsd-tools host routers, batch 2: valid argv forms keep their behavior'
 
   for (const c of CASES_B2) {
     test(c.id, () => {
-      const project = createTempProject();
+      const { project, fx } = makeProject(c);
       try {
         for (const [file, content] of Object.entries(c.files ?? {})) {
           fs.mkdirSync(path.dirname(path.join(project, file)), { recursive: true });
           fs.writeFileSync(path.join(project, file), content);
         }
-        if (c.git) {
-          runCommand(['git', 'init', '-q'], project);
-          runCommand(['git', 'config', 'user.email', 'locks@example.invalid'], project);
-          runCommand(['git', 'config', 'user.name', 'locks'], project);
-        }
-        for (const step of c.pre ?? []) runCommand(step, project);
-        for (const file of c.remove ?? []) cleanup(path.join(project, file));
-        const r = runTools(['--json-errors', ...c.argv], project);
+        for (const step of c.pre ?? []) runCommand(step, project, fx);
+        for (const file of c.remove ?? []) fs.unlinkSync(path.join(project, file));
+        const r = inFixture(fx, () => runTools(['--json-errors', ...c.argv], project));
         const body = lastJsonLine(r.stderr);
         const reason = body && body.ok === false ? body.reason : null;
         const actual = { exit: r.exitCode, reason, shape: shapeOf(r.stdout) };
@@ -562,11 +583,12 @@ describe('gsd-tools host routers, batch 2: valid argv forms keep their behavior'
           for (const [key, value] of Object.entries(excludes ?? {})) assert.ok(!String(parsed[key]).includes(value), `${c.id}: ${key} should not include ${value}: ${parsed[key]}`);
         }
         if (c.expect.stdout !== undefined) actual.stdout = r.stdout.trim().replace(/\s+/g, ' ');
-        if (c.post) actual.post = runCommand(c.post, project).trim();
+        if (c.post === 'last-checkin') actual.post = lastCheckin(fx, project);
+        else if (c.post) actual.post = runCommand(c.post, project, fx).trim();
         if (c.exists) actual.exists = c.exists.filter((f) => fs.existsSync(path.join(project, f)));
         assert.deepEqual(actual, expected, `${c.id}: stdout=${r.stdout.slice(0, 200)} stderr=${r.stderr.slice(0, 200)}`);
       } finally {
-        cleanup(project);
+        dropProject(project, fx);
       }
     });
   }

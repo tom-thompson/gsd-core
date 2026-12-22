@@ -25,7 +25,9 @@ const { runHook, OUTCOME } = require('./helpers/process-seam.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
-const { createFixture } = require('./fixtures/index.cjs');
+const { createFossilRepo, openCheckout, cleanupFossilRepo } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { REASON_CODE } = require('../hooks/lib/isolation-deny-reason.js');
 const {
   SENTINEL_RELATIVE_PATH,
   SENTINEL_STALE_MS,
@@ -92,13 +94,20 @@ describe('agedNoneGovernsDispatch (#5479)', () => {
   });
 });
 
-describe('an aged none keeps governing its phase in the Claude guard and the Cursor hook (#5479)', () => {
-  let project; // runtime claude: the registry fallback resolves harness-worktree
+describe('an aged none keeps governing its phase in the Claude guard and the Cursor hook (#5479)', { skip: skipUnless('fossil') }, () => {
+  let fx;
+  let project; // a real Fossil main checkout, runtime claude: the registry fallback resolves harness-worktree
+  let executorCheckout; // an executor checkout of project, marked with .gsd-checkout.json
   before(() => {
-    project = createFixture({ prefix: 'gsd-5479-', planning: true, git: true, projectDoc: false });
+    fx = createFossilRepo({ prefix: 'gsd-5479-' });
+    project = fx.main;
+    fs.mkdirSync(path.join(project, '.planning'), { recursive: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
+    executorCheckout = openCheckout(fx, 'exec');
+    fs.writeFileSync(path.join(executorCheckout, '.gsd-checkout.json'), JSON.stringify({ main: fx.main, branch: 'gsd/x', plan: null }));
   });
-  after(() => { cleanup(project); });
+  after(() => { cleanupFossilRepo(fx); });
+  const pinBlock = () => `<checkout path="${executorCheckout}" branch="gsd/x">`;
 
   const guardIsolation = (ageMs, phase) => guard.resolveIsolationState(project, { clock: clockAt(ageMs), dispatchIds: dispatchFor(phase) }).isolation;
   const cursorAllows = (ageMs, phase) => cursor.evaluateRootIsolation(project, 'gsd-executor', { clock: clockAt(ageMs), dispatchIds: dispatchFor(phase) });
@@ -126,21 +135,24 @@ describe('an aged none keeps governing its phase in the Claude guard and the Cur
     assert.strictEqual(guardIsolation(SENTINEL_STALE_MS + 1, '02'), 'harness-worktree', 'no degrade recorded');
   });
 
-  test('a genuine harness-worktree dispatch missing the flag is still blocked, and the aged none is what lets the sequential one through', () => {
-    const payload = (phase) => ({
+  test('a genuine harness-worktree dispatch with no checkout pin is still blocked, and the aged none is what lets the sequential one through', () => {
+    const payload = (phase, pin = '') => ({
       tool_name: 'Agent',
       cwd: project,
-      tool_input: { subagent_type: 'gsd-executor', prompt: `[gsd:dispatch phase="${phase}" plan="${phase}-03"] go` },
+      tool_input: { subagent_type: 'gsd-executor', prompt: `[gsd:dispatch phase="${phase}" plan="${phase}-03"] ${pin} go` },
     });
     writeSentinel(project, { isolation: 'none', phase: '02' });
     const aged = clockAt(22 * 60 * 1000);
     assert.strictEqual(guard.evaluateDispatch(payload('02'), { clock: aged }).action, 'allow');
-    assert.strictEqual(guard.evaluateDispatch(payload('03'), { clock: aged }).action, 'block');
+    const unpinned = guard.evaluateDispatch(payload('03'), { clock: aged });
+    assert.strictEqual(unpinned.action, 'block');
+    assert.strictEqual(unpinned.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.strictEqual(guard.evaluateDispatch(payload('03', pinBlock()), { clock: aged }).action, 'allow', 'pinned to an executor checkout');
   });
 
   test('the Cursor hook gives the same verdicts as the Claude guard for every case above', () => {
-    // The Cursor hook decides on the workspace root's effective state when isolation is required, so
-    // the comparable verdict is "does the recorded none govern": allow on none, deny otherwise.
+    // An unpinned Cursor dispatch is denied whenever isolation is required, so the comparable verdict
+    // is "does the recorded none govern": allow on none, deny otherwise.
     const verdict = (ageMs, phase) => cursorAllows(ageMs, phase).action;
     writeSentinel(project, { isolation: 'none', phase: '02' });
     for (const age of [SENTINEL_STALE_MS - 1, SENTINEL_STALE_MS, SENTINEL_STALE_MS + 1, 22 * 60 * 1000]) {
@@ -151,6 +163,8 @@ describe('an aged none keeps governing its phase in the Claude guard and the Cur
     assert.notStrictEqual(verdict(-6000, '02'), 'allow', 'future-dated');
     writeSentinel(project, { isolation: 'harness-worktree', phase: '02', harnessFlag: 'isolation="worktree"' });
     assert.notStrictEqual(verdict(SENTINEL_STALE_MS + 1, '02'), 'allow', 'no degrade recorded');
+    const pinned = cursor.evaluateRootIsolation(project, 'gsd-executor', { clock: clockAt(SENTINEL_STALE_MS + 1), dispatchIds: dispatchFor('02'), task: pinBlock() });
+    assert.strictEqual(pinned.action, 'allow', 'pinned to an executor checkout');
   });
 });
 
@@ -174,7 +188,7 @@ describe('the per-plan worktree gate never re-persists harness-worktree over a r
   });
 });
 
-describe('the per-plan worktree gate records the isolation sentinel per dispatch, not per decision (#5516)', () => {
+describe('the per-plan worktree gate records the isolation sentinel per dispatch, not per decision (#5516)', { skip: skipUnless('fossil') }, () => {
   const REPO = path.join(__dirname, '..');
   const GATE_PATH = path.join(REPO, 'gsd-core', 'workflows', 'execute-phase', 'steps', 'per-plan-worktree-gate.md');
   const EXECUTE_PHASE = path.join(REPO, 'gsd-core', 'workflows', 'execute-phase.md');
@@ -192,16 +206,26 @@ describe('the per-plan worktree gate records the isolation sentinel per dispatch
   }
 
   let root;
-  let project;
+  let fx;
+  let project; // a real Fossil main checkout
+  let executorCheckout; // an executor checkout of project: an isolated dispatch is pinned to it
   before(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5516-'));
-    project = createFixture({ prefix: 'gsd-5516-', planning: true, git: true, projectDoc: false });
+    fx = createFossilRepo({ prefix: 'gsd-5516-' });
+    project = fx.main;
+    fs.mkdirSync(path.join(project, '.planning'), { recursive: true });
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude', workflow: { use_worktrees: true } }));
+    executorCheckout = openCheckout(fx, 'exec');
+    fs.writeFileSync(path.join(executorCheckout, '.gsd-checkout.json'), JSON.stringify({ main: fx.main, branch: 'gsd/x', plan: null }));
   });
-  after(() => { cleanup(root); cleanup(project); });
+  after(() => { cleanup(root); cleanupFossilRepo(fx); });
 
   const env = (extra) => isolatedEnv({
-    home: root, override: { GSD_HOME: root, RUNTIME_DIR: REPO.replace(/\\/g, '/'), CLAUDE_ENV_FILE: '', ...extra },
+    home: root,
+    override: {
+      GSD_HOME: root, RUNTIME_DIR: REPO.replace(/\\/g, '/'), CLAUDE_ENV_FILE: '',
+      FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user, ...extra,
+    },
   });
 
   // The harness sources the gate's bash fences, and Part 1 extracts plan fields with jq. Skip (never pass
@@ -246,8 +270,7 @@ describe('the per-plan worktree gate records the isolation sentinel per dispatch
     cwd: project,
     tool_input: {
       subagent_type: 'gsd-executor',
-      ...(isolated ? { isolation: 'worktree' } : {}),
-      prompt: `[gsd:dispatch phase="03" plan="${planId}"] go`,
+      prompt: `[gsd:dispatch phase="03" plan="${planId}"] ${isolated ? `<checkout path="${executorCheckout}" branch="gsd/x">` : ''} go`,
     },
   }, {}).action;
   const planJson = (id, files) => JSON.stringify({ id, files_modified: files });
@@ -277,7 +300,7 @@ describe('the per-plan worktree gate records the isolation sentinel per dispatch
     assert.equal(dispatch('03-01-vendor', false), 'allow');
     record(wave[1]);
     assert.equal(recordedPlan(), '03-03-docs');
-    assert.equal(dispatch('03-03-docs', true), 'allow', 'the isolated plan carries isolation="worktree"');
+    assert.equal(dispatch('03-03-docs', true), 'allow', 'the isolated plan is pinned to its executor checkout');
     assert.equal(dispatch('03-03-docs', false), 'block', 'and is still denied without it: the record did not weaken the guard');
   });
 

@@ -1,6 +1,6 @@
 # How to route a plan to a specialist executor
 
-Send one plan to your own executor agent (a Rails or Flutter specialist, say) instead of `gsd-executor`, while keeping worktree isolation and model selection working.
+Send one plan to your own executor agent (a Rails or Flutter specialist, say) instead of `gsd-executor`, while keeping executor-checkout isolation and model selection working.
 
 Background on why the routed executor is recorded and checked: [About executor identity](../explanation/executor-identity.md). Field reference: [PLAN.md `agent_hint`](../reference/plan-md.md#per-plan-executor-routing).
 
@@ -56,7 +56,7 @@ Effort comes from the specialist's own agent frontmatter. GSD passes no `effort=
 /gsd-execute-phase 2
 ```
 
-- If the hint resolves, the plan is dispatched with `subagent_type="acme-rails-executor"`. The isolation guard treats it as the plan's executor, so on a worktree-capable host it must run in a worktree, exactly like `gsd-executor`. Ad-hoc use of the same agent outside `execute-phase` is held to the same rule for up to 24 hours after a record names it, in any phase of the project, and whenever a scan overflow (more than 1024 entries in `.gsd/dispatch-isolation`), a link or unreadable `.gsd` or record directory, a truncated record, or a refused recent record file forces the fail-closed rule. While a fail-closed case holds, every valid non-GSD-role agent, host built-ins such as `Explore` included, must also run in a worktree. To clear it, follow the per-case recovery list in [If every non-GSD-role agent is held to the worktree rule](#if-every-non-gsd-role-agent-is-held-to-the-worktree-rule) (records are otherwise pruned after 24 hours); background in [About executor identity](../explanation/executor-identity.md).
+- If the hint resolves, the plan is dispatched with `subagent_type="acme-rails-executor"`. The isolation guard treats it as the plan's executor, so on a `harness-worktree` host its dispatch must be pinned to a GSD executor checkout, exactly like `gsd-executor`. Ad-hoc use of the same agent outside `execute-phase` is held to the same rule for up to 24 hours after a record names it, in any phase of the project, and whenever a scan overflow (more than 1024 entries in `.gsd/dispatch-isolation`), a link or unreadable `.gsd` or record directory, a truncated record, or a refused recent record file forces the fail-closed rule. While a fail-closed case holds, every valid non-GSD-role agent, host built-ins such as `Explore` included, must also be pinned to an executor checkout. To clear it, follow the per-case recovery list in [If every non-GSD-role agent is held to the checkout rule](#if-every-non-gsd-role-agent-is-held-to-the-checkout-rule) (records are otherwise pruned after 24 hours); background in [About executor identity](../explanation/executor-identity.md).
 - Hint names must be bare agent names (letters, digits, `.`, `_`, `-`, starting with a letter or digit, at most 128 characters). Any other name routes to `gsd-executor`.
 - If the agent file is missing or misspelled, the plan runs on `gsd-executor`.
 - If the hint names a GSD role, routing prints `warning: agent_hint "gsd-verifier" names a GSD non-executor role; dispatching gsd-executor instead (#6213)` and uses `gsd-executor`. Rename the hint to your own agent.
@@ -64,9 +64,9 @@ Effort comes from the specialist's own agent frontmatter. GSD passes no `effort=
 
 ## If the isolation guard blocks the specialist
 
-A block that names `subagent_type="acme-rails-executor"` and a missing `isolation="worktree"` means the dispatch dropped the isolation flag the recorded decision requires. Re-run the phase so the orchestrator rebuilds the dispatch from the template, which carries the flag.
+A block that names `subagent_type="acme-rails-executor"` means the dispatch was not pinned to the plan's executor checkout. Harness isolation (`isolation="worktree"`) is git-only and is never passed; instead the prompt's `<checkout path="…">` block (or the host's working-directory field) must name a directory that holds a `.gsd-checkout.json` marker naming this project's main checkout. The guard denies a missing pin, several pins, the main checkout itself, a directory that is not a checkout, and a marker that is missing or names another main checkout. Re-run the phase so the orchestrator creates the checkout (`gsd-tools checkout create`) and rebuilds the dispatch from the template, which carries the pin.
 
-## If every non-GSD-role agent is held to the worktree rule
+## If every non-GSD-role agent is held to the checkout rule
 
 A fail-closed case holds (see [About executor identity](../explanation/executor-identity.md#the-fail-closed-cases)); host built-ins such as `Explore` are held too. Recover by case:
 

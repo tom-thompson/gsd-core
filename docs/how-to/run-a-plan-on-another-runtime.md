@@ -34,10 +34,10 @@ The model is read only from `execute.models.<runtime>`. Your host's model and `m
 
 ## 4. Check what will happen
 
-Without `--cwd-target` the route answers the per-plan decision (no worktree exists yet) and `exec` is `null`; with it, `exec` is the command to spawn.
+Without `--cwd-target` the route answers the per-plan decision (no executor checkout exists yet) and `exec` is `null`; with it, `exec` is the command to spawn.
 
 ```bash
-gsd-tools query dispatch-isolation --json --phase <phase> --plan <plan-id> --cwd-target <worktree> --prompt go
+gsd-tools query dispatch-isolation --json --phase <phase> --plan <plan-id> --cwd-target <checkout> --prompt go
 ```
 
 | Field | Meaning |

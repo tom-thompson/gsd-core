@@ -1,16 +1,17 @@
 'use strict';
 
-// execute-phase's handle_branching warns when local is ahead of origin (#2639): it counts commits ahead with
-// `git rev-list --count` before the `git checkout -b` fork, and the warning says the local commits are ahead or
-// unpushed, so the user knows they will be missing from the phase branch. Was
-// tests/execute-phase-branch-base-ahead-warning.test.cjs.
+// execute-phase's handle_branching must not drop local check-ins from a new phase branch (#2639). The git
+// implementation forked off origin/<default> and warned when local was ahead (`git rev-list --count`). The Fossil
+// port forks off the LOCAL default branch (`fossil branch new "$BRANCH_NAME" "$DEFAULT_BRANCH"`) after syncing, so
+// check-ins not yet synced to the remote are on the new branch by construction; the workflow says so beside the
+// fork. Was tests/execute-phase-branch-base-ahead-warning.test.cjs.
 
 module.exports = {
   id: 'execute-phase-branch-base-ahead-warning',
   issue: '#2639',
   check(ctx) {
     ctx.doc('gsd-core/workflows/execute-phase.md')
-      .has(/rev-list[^\n]{0,500}--count[^\n]{0,500}DEFAULT_BRANCH/i, 'handle_branching must check if local $DEFAULT_BRANCH is ahead of origin before forking (git rev-list --count): unpushed local commits are otherwise silently missing from the phase branch')
-      .has(/ahead[^\n]{0,500}origin[^\n]{0,500}DEFAULT_BRANCH|unpushed/i, 'handle_branching must warn that local commits are ahead/unpushed when forking from origin');
+      .has(/fossil branch new "\$BRANCH_NAME" "\$DEFAULT_BRANCH"/, 'handle_branching must fork the phase branch off the local $DEFAULT_BRANCH (fossil branch new "$BRANCH_NAME" "$DEFAULT_BRANCH"): a remote-only base would silently drop check-ins not yet synced')
+      .has(/#2639[^\n]{0,500}LOCAL \$DEFAULT_BRANCH[^\n]{0,500}not yet synced/i, 'handle_branching must state that check-ins not yet synced to the remote stay on the new branch (#2639)');
   },
 };

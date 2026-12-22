@@ -1,14 +1,15 @@
 'use strict';
 
-// /gsd-cleanup prunes local branches whose upstream is gone (#40): cleanup.md has a prune_local_branches step between
-// archive_phases and commit that finds them with `git branch -vv`, deletes them with `git branch -D`, handles an empty
-// list (`xargs -r`), excludes the current-branch marker and the protected names, and does not re-run `git fetch --prune`
-// (show_dry_run already did, so the confirmed list and the deletion share one tracking-ref state); show_dry_run lists
-// the gone-upstream branches and covers archiving and pruning in its prompt; report counts pruned branches;
-// identify_completed_milestones runs no git branch; archive_phases is untouched. The shell reading of a fenced block
-// (comment, `&&`/`||`/`;` split, assignment and command-substitution prefixes, trailing parentheses, whitespace words)
-// is the test's regex chain as linear scans. Fenced blocks come from the sectionizer's fence rules (the test took any
-// line starting with three backticks as a fence line, in both directions). Was tests/cleanup-branch-pruning.test.cjs.
+// /gsd-cleanup closes merged executor branches (#40, Fossil port): cleanup.md has a prune_local_branches step between
+// archive_phases and commit that keeps to open gsd/* branches, never the default branch (`gsd_run vcs default-branch
+// --raw`) or the current one (`gsd_run vcs branch --raw`), re-checks at close time that each is merged
+// (`gsd_run vcs is-ancestor`), closes a branch whose executor checkout is still there with
+// `gsd_run checkout remove --close-branch` and any other with `fossil branch close`, and never runs `fossil purge`
+// (Fossil branches are closed, never deleted); show_dry_run lists the merged gsd/* branches with the same is-ancestor
+// check and covers archiving and pruning in its prompt; report counts pruned branches; identify_completed_milestones
+// runs no branch command; archive_phases is untouched. The shell reading of a fenced block (comment, `&&`/`||`/`;`
+// split, assignment and command-substitution prefixes, trailing parentheses, whitespace words) is the old test's regex
+// chain as linear scans. Fenced blocks come from the sectionizer's fence rules. Was tests/cleanup-branch-pruning.test.cjs.
 
 const FILE = 'gsd-core/workflows/cleanup.md';
 const TERMINATORS = /[\r\n\u2028\u2029]/;
@@ -138,9 +139,11 @@ function statementsOf(block, load) {
   const found = fencedBodies(block, load);
   return found.error ? { error: found.error } : { statements: found.bodies.flatMap((body) => shellStatements(body)) };
 }
-const isFetchPrune = (cmd) => cmd[0] === 'git' && cmd[1] === 'fetch' && (cmd.includes('--prune') || cmd.includes('-p'));
-const isBranchWith = (...flags) => (cmd) => cmd[0] === 'git' && cmd[1] === 'branch' && flags.some((flag) => cmd.includes(flag));
-const isAnyBranch = (cmd) => cmd[0] === 'git' && cmd[1] === 'branch';
+const isPurge = (cmd) => cmd[0] === 'fossil' && cmd[1] === 'purge';
+const isBranchClose = (cmd) => cmd[0] === 'fossil' && cmd[1] === 'branch' && cmd[2] === 'close';
+const isCheckoutRemoveClosing = (cmd) => cmd[0] === 'gsd_run' && cmd[1] === 'checkout' && cmd[2] === 'remove' && cmd.includes('--close-branch');
+const isBranchCommand = (cmd) => (cmd[0] === 'fossil' && cmd[1] === 'branch') || (cmd[0] === 'gsd_run' && cmd[1] === 'checkout');
+const IS_ANCESTOR = 'gsd_run vcs is-ancestor';
 
 
 // The contract over a loader of the sectionizer: a test hands in one that throws.
@@ -171,11 +174,11 @@ const buildCheck = (load) => (ctx) => {
   };
   ctx.doc(FILE)
     .satisfies(onBlock('prune_local_branches', () => true), 'cleanup.md must contain a <prune_local_branches> step')
-    .satisfies(onBlock('show_dry_run', withShell((statements) => statements.some(isFetchPrune) || 'it runs no git fetch --prune')), 'show_dry_run must run `git fetch --prune` so the candidate list matches the execution step')
-    .satisfies(onBlock('prune_local_branches', withShell((statements) => !statements.some(isFetchPrune) || 'it runs git fetch --prune')), 'prune_local_branches must not re-run `git fetch --prune` (a TOCTOU window between the confirmed list and the deletion)')
-    .satisfies(onBlock('prune_local_branches', withShell((statements) => statements.some(isBranchWith('-vv', '--verbose')) || 'it runs no git branch -vv')), 'prune_local_branches must run `git branch -vv` to find branches with a gone upstream')
-    .satisfies(onBlock('prune_local_branches', withShell((statements) => statements.some(isBranchWith('-D', '--delete')) || 'it runs no git branch -D')), 'prune_local_branches must run `git branch -D` to delete stale local branches')
-    .satisfies(onBlock('prune_local_branches', (block) => block.includes('xargs -r') || block.includes('xargs --no-run-if-empty') || 'no xargs -r'), 'prune_local_branches must use `xargs -r` to handle an empty branch list safely')
+    .satisfies(onBlock('show_dry_run', (block) => block.includes(IS_ANCESTOR) || 'no is-ancestor check'), 'show_dry_run must list only branches merged into the default branch, checked with `gsd_run vcs is-ancestor`')
+    .satisfies(onBlock('prune_local_branches', (block) => block.includes(IS_ANCESTOR) || 'no is-ancestor check'), 'prune_local_branches must re-check with `gsd_run vcs is-ancestor` that a branch is merged before closing it')
+    .satisfies(onBlock('prune_local_branches', withShell((statements) => statements.some(isBranchClose) || 'it runs no fossil branch close')), 'prune_local_branches must close merged branches with `fossil branch close`')
+    .satisfies(onBlock('prune_local_branches', withShell((statements) => statements.some(isCheckoutRemoveClosing) || 'it runs no gsd_run checkout remove --close-branch')), 'prune_local_branches must close a branch whose executor checkout still exists with `gsd_run checkout remove --close-branch`')
+    .satisfies(onBlock('prune_local_branches', withShell((statements) => !statements.some(isPurge) || 'it runs fossil purge')), 'prune_local_branches must never run `fossil purge`: Fossil branches are closed, never deleted')
     .satisfies(onBlock('process', (block) => {
       const archive = block.indexOf('<step name="archive_phases">');
       const prune = block.indexOf('<step name="prune_local_branches">');
@@ -185,15 +188,13 @@ const buildCheck = (load) => (ctx) => {
       if (prune === -1) return stepMissing('prune_local_branches', 'the prune_local_branches step is missing');
       return (archive < prune && prune < commit) || 'the order is not archive_phases, prune_local_branches, commit';
     }), 'prune_local_branches must appear between archive_phases and commit in <process>')
-    .satisfies(onBlock('show_dry_run', (block) => block.includes(': gone') || block.includes('gone]') || block.includes('upstream is gone') || 'no gone-upstream mention'), 'show_dry_run must mention gone-upstream branches in the dry-run summary')
+    .satisfies(onBlock('show_dry_run', (block) => block.includes('gsd/') || 'no gsd/* mention'), 'show_dry_run must name the gsd/* executor branches in the dry-run summary')
+    .satisfies(onBlock('prune_local_branches', (block) => block.includes("grep '^gsd/'") || block.includes('grep "^gsd/"') || block.includes('gsd/*)') || 'no gsd/* filter'), 'prune_local_branches must keep to gsd/* executor branches')
     .satisfies(onBlock('show_dry_run', (block) => (block.includes('archive') && (block.includes('prune') || block.includes('branch'))) || 'it covers archiving and pruning'), 'the confirmation prompt must cover both phase archival and branch pruning')
     .satisfies(onBlock('report', (block) => block.includes('Pruned') || block.includes('pruned') || 'no pruned count'), 'the report step must include the pruned-branch count in the final summary')
-    .satisfies(onBlock('prune_local_branches', (block) => block.includes('$1 != "*"') || block.includes('$1!="*"') || block.includes('$1 !~') || block.includes('!/^\\*/')
-      || block.includes('!/^\\*') || block.includes('--format') || (block.includes('sed') && block.includes('\\*')) || 'no guard against the * marker'), 'the prune_local_branches awk must explicitly exclude the current-branch marker (`*`), so git branch -D is never passed `*`')
-    .satisfies(onBlock('identify_completed_milestones', withShell((statements) => !statements.some(isAnyBranch) || 'it runs a git branch command')), 'identify_completed_milestones must not run git branch commands: branch detection belongs in show_dry_run')
-    .satisfies(onBlock('prune_local_branches', (block) => block.includes('"main"') || block.includes("'main'") || block.includes('^main$') || block.includes('^main|') || 'main is not excluded'), 'the prune_local_branches awk must exclude "main" from the deletion candidates')
-    .satisfies(onBlock('prune_local_branches', (block) => block.includes('"next"') || block.includes("'next'") || block.includes('^next$') || block.includes('^next|')
-      || block.includes('"trunk"') || block.includes("'trunk'") || block.includes('^trunk$') || block.includes('^trunk|') || 'neither next nor trunk is excluded'), 'the prune_local_branches awk must exclude the integration branch names (next or trunk)')
+    .satisfies(onBlock('prune_local_branches', (block) => (block.includes('gsd_run vcs branch --raw') && block.includes('"$B" = "$CURRENT_BRANCH"')) || 'the current branch is not excluded'), 'prune_local_branches must never close the current branch (`gsd_run vcs branch --raw`)')
+    .satisfies(onBlock('identify_completed_milestones', withShell((statements) => !statements.some(isBranchCommand) || 'it runs a branch command')), 'identify_completed_milestones must not run branch commands: branch detection belongs in show_dry_run')
+    .satisfies(onBlock('prune_local_branches', (block) => (block.includes('gsd_run vcs default-branch --raw') && block.includes('"$B" = "$DEFAULT_BRANCH"')) || 'the default branch is not excluded'), 'prune_local_branches must never close the default branch (`gsd_run vcs default-branch --raw`)')
     .satisfies(onBlock('archive_phases', (block) => (block.includes('mv') && (block.includes('.planning/phases/') || block.includes('phases/'))) || 'it no longer moves phase directories under .planning/phases/'), 'the original archive_phases step must still exist and move phase directories');
 };
 

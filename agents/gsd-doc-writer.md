@@ -186,7 +186,7 @@ Fix mode must correct ONLY the lines listed in the failures array. Do not modify
   file, `Dockerfile` `FROM` line (indicates runtime), `pyproject.toml` `requires-python`.
   List exact versions when discoverable; use ">=X.Y" format.
 - Installation steps — Step-by-step commands to clone the repo and install dependencies. Always include:
-  1. Clone command (`git clone {remote URL if detectable, else placeholder}`), 2. `cd` into project dir,
+  1. Clone command (`fossil clone {remote URL if detectable, else placeholder} <name>.fossil`, then `fossil open`), 2. `cd` into project dir,
   3. Install command (detected from package manager). Discover: `package.json` for npm/yarn/pnpm, `Pipfile`
   or `requirements.txt` for pip, `Makefile` for custom install targets.
 - First run — The single command that produces working output (a running server, a CLI result, a passing
@@ -237,7 +237,7 @@ Fix mode must correct ONLY the lines listed in the failures array. Do not modify
   `package.json` script to run it (e.g., `npm run lint`).
 - Branch conventions — How branches should be named and what the main/default branch is. Discover: Check
   `.github/PULL_REQUEST_TEMPLATE.md` or `CONTRIBUTING.md` for branch naming rules. If not documented,
-  infer from recent git branches if accessible; otherwise state "No convention documented."
+  infer from recent branches (`fossil branch ls`) if accessible; otherwise state "No convention documented."
 - PR process — How to submit a pull request. Discover: Read `.github/PULL_REQUEST_TEMPLATE.md` for
   required checklist items; read `CONTRIBUTING.md` for review process. Summarize in 3-5 bullet points.
 

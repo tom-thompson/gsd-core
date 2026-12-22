@@ -1,12 +1,12 @@
 <overview>
-GSD 框架的 Git 集成。
+GSD 框架的 Fossil 版本控制集成（文件沿用历史名称）。GSD 只管理 Fossil 项目：Fossil 没有暂存区（staging index），因此每次提交都要显式列出文件。
 </overview>
 
 <core_principle>
 
 **提交结果，而非过程。**
 
-git 日志应该读起来像是发布内容的变更日志，而不是规划活动的日记。
+Fossil 时间线（timeline）应该读起来像是发布内容的变更日志，而不是规划活动的日记。
 </core_principle>
 
 <commit_points>
@@ -23,14 +23,14 @@ git 日志应该读起来像是发布内容的变更日志，而不是规划活�
 
 </commit_points>
 
-<git_check>
+<vcs_check>
 
 ```bash
-[ -d .git ] && echo "GIT_EXISTS" || echo "NO_GIT"
+gsd_run vcs root --raw >/dev/null 2>&1 && echo "FOSSIL_CHECKOUT" || echo "NO_CHECKOUT"
 ```
 
-如果 NO_GIT：静默运行 `git init`。GSD 项目总是有自己的仓库。
-</git_check>
+如果 NO_CHECKOUT：在项目目录旁创建仓库并在此处打开（`fossil init ../<name>.fossil && fossil open --force ../<name>.fossil`；`/gsd:new-project` 的 Fossil init 一节也介绍了如何用 `fossil import --git` 导入现有 git 项目）。GSD 项目总是有自己的仓库。
+</vcs_check>
 
 <commit_formats>
 
@@ -51,7 +51,7 @@ Phases:
 提交内容：
 
 ```bash
-gsd-tools.cjs query commit "docs: initialize [project-name] ([N] phases)" --files .planning/
+gsd_run query commit "docs: initialize [project-name] ([N] phases)" --files .planning/
 ```
 
 </format>
@@ -60,6 +60,12 @@ gsd-tools.cjs query commit "docs: initialize [project-name] ([N] phases)" --file
 ## 任务完成（计划执行期间）
 
 每个任务在完成后立即获得自己的提交。
+
+> **并行代理：** 作为并行执行器运行时（由 execute-phase 派生），在你自己的 checkout 中用
+> `gsd_run vcs commit` 正常提交——让提交前钩子运行；默认绝不绕过它们（#2924）。钩子应在引入变更的提交上触发；
+> 静默绕过违反项目 CLAUDE.md 的指导。如果项目通过 `workflow.worktree_skip_hooks=true` 明确选择退出
+> （用 `gsd_run query config-get workflow.worktree_skip_hooks --raw --default false` 读取），
+> 则向 `gsd_run vcs commit` 和 `gsd_run vcs commit-merge` 传递 `--no-verify`；否则钩子正常运行。
 
 ```
 {type}({phase}-{plan}): {task-name}
@@ -80,9 +86,8 @@ gsd-tools.cjs query commit "docs: initialize [project-name] ([N] phases)" --file
 **示例：**
 
 ```bash
-# 标准任务
-git add src/api/auth.ts src/types/user.ts
-git commit -m "feat(08-02): create user registration endpoint
+# 标准任务（--add-new 先把新文件纳入版本控制）
+gsd_run vcs commit --files src/api/auth.ts,src/types/user.ts --add-new --user clanker --message "feat(08-02): create user registration endpoint
 
 - POST /auth/register validates email and password
 - Checks for duplicate users
@@ -90,8 +95,7 @@ git commit -m "feat(08-02): create user registration endpoint
 "
 
 # TDD 任务 - RED 阶段
-git add src/__tests__/jwt.test.ts
-git commit -m "test(07-02): add failing test for JWT generation
+gsd_run vcs commit --files src/__tests__/jwt.test.ts --add-new --user clanker --message "test(07-02): add failing test for JWT generation
 
 - Tests token contains user ID claim
 - Tests token expires in 1 hour
@@ -99,8 +103,7 @@ git commit -m "test(07-02): add failing test for JWT generation
 "
 
 # TDD 任务 - GREEN 阶段
-git add src/utils/jwt.ts
-git commit -m "feat(07-02): implement JWT generation
+gsd_run vcs commit --files src/utils/jwt.ts --user clanker --message "feat(07-02): implement JWT generation
 
 - Uses jose library for signing
 - Includes user ID and expiry claims
@@ -129,7 +132,9 @@ SUMMARY: .planning/phases/XX-name/{phase}-{plan}-SUMMARY.md
 提交内容：
 
 ```bash
-gsd-tools.cjs query commit "docs({phase}-{plan}): complete [plan-name] plan" --files .planning/phases/XX-name/{phase}-{plan}-PLAN.md .planning/phases/XX-name/{phase}-{plan}-SUMMARY.md .planning/STATE.md .planning/ROADMAP.md
+PLANNING_ROOT=$(gsd_run query planning.inspect ${GSD_WS:+--ws=${GSD_WS##* }} --pick generated_from.planning_root)
+: "${PLANNING_ROOT:?}"
+gsd_run query commit "docs({phase}-{plan}): complete [plan-name] plan" --files "${PLANNING_ROOT}/phases/XX-name/{phase}-{plan}-PLAN.md" "${PLANNING_ROOT}/phases/XX-name/{phase}-{plan}-SUMMARY.md" "${PLANNING_ROOT}/STATE.md" "${PLANNING_ROOT}/ROADMAP.md"
 ```
 
 **注意：** 代码文件不包含 - 已按任务提交。
@@ -149,7 +154,7 @@ Current: [task name]
 提交内容：
 
 ```bash
-gsd-tools.cjs query commit "docs(pause): [phase-name] paused at task [X]/[Y]" --files .planning/
+gsd_run query commit "docs(pause): [phase-name] paused at task [X]/[Y]" --files .planning/
 ```
 
 </format>
@@ -198,7 +203,7 @@ a7f2d1 feat(checkout): Stripe payments with webhook verification
 5c6d7e docs: initialize ecommerce-app (5 phases)
 ```
 
-每个计划产生 2-4 个提交（任务 + 元数据）。清晰、细粒度、可 bisect。
+每个计划产生 2-4 个签入（check-in，任务 + 元数据）。清晰、细粒度、可 bisect。
 
 </example_log>
 
@@ -225,9 +230,9 @@ a7f2d1 feat(checkout): Stripe payments with webhook verification
 ## 为什么使用每任务提交？
 
 **AI 上下文工程：**
-- Git 历史成为未来 Claude 会话的主要上下文源
-- `git log --grep="{phase}-{plan}"` 显示计划的所有工作
-- `git diff <hash>^..<hash>` 显示每个任务的确切变更
+- Fossil 历史成为未来 Claude 会话的主要上下文源
+- `gsd_run vcs log --limit 200 --raw | grep -F "({phase}-{plan})"` 显示计划的所有工作
+- `fossil diff --checkin <hash>` 显示每个任务的确切变更
 - 减少对解析 SUMMARY.md 的依赖 = 更多上下文用于实际工作
 
 **失败恢复：**
@@ -236,13 +241,67 @@ a7f2d1 feat(checkout): Stripe payments with webhook verification
 - 任务 1 的提交是继续工作的已知良好起点
 
 **调试：**
-- `git bisect` 找到确切的失败任务，而不仅仅是失败计划
-- `git blame` 将行追溯到特定任务上下文
-- 每个提交独立可回滚
+- `fossil bisect` 找到确切的失败任务，而不仅仅是失败计划
+- `fossil blame` 将行追溯到特定任务上下文
+- 每个签入独立可回滚（`fossil merge --backout`，与 `/gsd:undo` 的做法相同）
 
 **可观察性：**
 - 独立开发者 + Claude 工作流受益于细粒度归因
-- 原子提交是 git 最佳实践
+- 原子签入是版本控制最佳实践
 - 当消费者是 Claude 而非人类时，"提交噪音"无关紧要
 
 </commit_strategy_rationale>
+
+<sub_repos_support>
+
+## 多仓库工作区支持（sub_repos）
+
+对于包含多个独立 Fossil 仓库的工作区（例如 `backend/`、`frontend/`、`shared/`），GSD 会把提交分别路由到各个仓库。
+
+### 配置
+
+在 `.planning/config.json` 中，把子仓库目录列在 `planning.sub_repos` 下：
+
+```json
+{
+  "planning": {
+    "commit_docs": false,
+    "sub_repos": ["backend", "frontend", "shared"]
+  }
+}
+```
+
+设置 `commit_docs: false`，让规划文档保留在本地，不提交到任何子仓库。
+
+### 工作原理
+
+1. **自动检测：** 在 `/gsd:new-project` 期间，作为独立 Fossil checkout 根目录（`.fslckout` / `_FOSSIL_`）的目录会被检测出来并供选择为子仓库。之后每次运行时，`loadConfig` 会把 `sub_repos` 列表与文件系统自动同步——添加新建的仓库、移除已删除的仓库。这意味着仓库在磁盘上变化时，`config.json` 可能会被自动改写。
+2. **文件分组：** 代码文件按其子仓库前缀分组（例如 `backend/src/api/users.ts` 属于 `backend/` 仓库）。
+3. **独立提交：** 每个子仓库通过 `gsd_run commit-to-subrepo` 获得自己的原子提交。提交前，文件路径会转换为相对于子仓库根目录的路径。
+4. **规划保留在本地：** `.planning/` 目录不会被提交；它充当跨仓库协调的角色。
+
+### 提交路由
+
+配置了 `sub_repos` 时，用 `commit-to-subrepo` 代替标准的 `commit` 命令：
+
+```bash
+gsd_run query commit-to-subrepo "feat(02-01): add user API" \
+  --files backend/src/api/users.ts backend/src/types/user.ts frontend/src/components/UserForm.tsx
+```
+
+这会在 `backend/` 仓库中提交 `src/api/users.ts` 和 `src/types/user.ts`，并在 `frontend/` 仓库中提交 `src/components/UserForm.tsx`，各自独立、使用相同的提交信息。
+
+不匹配任何已配置子仓库的文件会被报告为未匹配。
+
+### 跨子仓库的里程碑标签
+
+GSD 里程碑版本命名的是 `.planning/` 中的计划工作，而不是任何仓库的发布版本。当 `vcs.repo_tagging: "per_repo"` 且 `sub_repos` 非空时，`/gsd:complete-milestone` 会为每个仓库记录一条发布映射条目（状态、发布、引用、环境、标签选择），而不是在当前目录创建单个 `v[X.Y]` 标签：
+
+1. `gsd_run query milestone release-tags --map <tags.json> --dry-run` 在写入任何内容之前检查每个请求的标签（仓库列在 `sub_repos` 中、引用可解析、标签名有效、没有指向其他签入的同名标签）。
+2. 经过一次汇总确认后，`gsd_run query milestone release-tags --map <tags.json>` 以各目标仓库为工作目录创建标签。重复运行同一映射是幂等的（`already_tagged`）。
+3. `milestone complete <version> --release-map <file>` 按记录值归档该映射。
+4. 默认不推送任何内容。每个仓库的推送都有单独的确认，注明仓库及其远程（Fossil 推送会发送所有未同步的制品，而不只是一个标签）。
+
+当 `vcs.create_tag: false` 时，仍会记录映射，但不创建标签。参见 [如何为多仓库里程碑打标签](../../how-to/tag-a-multi-repo-milestone.md)。
+
+</sub_repos_support>

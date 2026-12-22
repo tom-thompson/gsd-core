@@ -8,7 +8,7 @@ assistida por IA através dos primitivos existentes do GSD.
 ## O que é este guia
 
 Uma receita para combinar comandos que o GSD já inclui em um loop
-rastreador de issues → workspace → planejar/executar → verificar/revisar → PR.
+rastreador de issues → workspace → planejar/executar → verificar/revisar → mesclagem em `trunk`.
 É documentação somente. Sem novos comandos, sem daemon, sem integração com
 rastreador — cada comando referenciado abaixo já existe no GSD hoje.
 
@@ -53,7 +53,7 @@ de terceiros.
 | Etapas de discussão e planejamento por fase | `/gsd-discuss-phase` → `/gsd-plan-phase` → `/gsd-execute-phase` |
 | Prova de trabalho / evidência de testes | `/gsd-verify-work` (UAT.md persistido entre `/clear`) |
 | Revisão adversarial | `/gsd-review` (revisão por pares entre IAs do plano) |
-| Controle humano de merge | `/gsd-ship` (cria PR, revisão de código opcional, prepara merge) |
+| Controle humano de merge | `/gsd-ship` (revisão de código opcional, mescla em `trunk`, `fossil sync`) |
 | Captura de trabalho subsequente | `/gsd-capture`, `/gsd-capture --seed`, `/gsd-new-milestone`, ou uma issue aberta manualmente no rastreador |
 | Controle de concorrência | Semântica de agente gerenciador / segundo plano (sem poller sempre ativo) |
 
@@ -64,7 +64,7 @@ intencionalmente não adotado — veja [Não-objetivos](#não-objetivos).
 
 ## Fluxo completo
 
-O loop canônico issue → PR, escrito para poder ser executado a partir de uma
+O loop canônico issue → entrega, escrito para poder ser executado a partir de uma
 única issue do rastreador de ponta a ponta. Substitua os marcadores entre
 colchetes antes de executar.
 
@@ -79,10 +79,10 @@ colchetes antes de executar.
    do rastreador no `CONTEXT.md` da fase para que a rastreabilidade sobreviva
    à compactação.
 3. **Crie um workspace isolado.** Execute
-   `/gsd-workspace --new --strategy worktree <slug>` para criar uma git
-   worktree com um diretório `.planning/` independente. A worktree é o limite
+   `/gsd-workspace --new --strategy worktree <slug>` para criar um checkout
+   Fossil adicional com um diretório `.planning/` independente. O checkout é o limite
    de segurança: qualquer exploração, commits parciais ou planos abandonados
-   ficam fora do `main`.
+   ficam fora do `trunk`.
 4. **Execute discuss → plan → execute através do GSD.** De dentro do
    workspace, execute `/gsd-discuss-phase` para esclarecer ambiguidades,
    `/gsd-plan-phase` para produzir `PLAN.md`, e `/gsd-manager`
@@ -97,8 +97,8 @@ colchetes antes de executar.
    `/gsd-plan-phase --gaps` quando a verificação revela escopo não coberto.
 6. **Passe pelos controles de revisão e envio.** Execute `/gsd-review` para
    obter revisão por pares adversarial do plano por IAs independentes (detecta
-   pontos cegos modelo a modelo), depois `/gsd-ship` para abrir o PR com um
-   corpo rico montado a partir dos artefatos de planejamento. Ambos os
+   pontos cegos modelo a modelo), depois `/gsd-ship` para mesclar em `trunk` com uma
+   nota de entrega montada a partir dos artefatos de planejamento. Ambos os
    controles exigem uma decisão humana antes de qualquer coisa chegar ao
    repositório remoto.
 7. **Capture trabalho subsequente explicitamente.** Use `/gsd-capture` para
@@ -108,21 +108,21 @@ colchetes antes de executar.
    descoberto requer confirmação explícita do usuário — o GSD não publica em
    rastreadores remotos automaticamente.
 
-Quando o PR é mesclado, o loop se fecha. Palavras-chave de fechamento
-automático no corpo do PR (`Closes #NNN` / `Fixes #NNN`) fecham a issue do
-rastreador no momento do merge.
+Quando o trabalho é mesclado em `trunk`, o loop se fecha. Feche a issue do
+rastreador referenciando-a na nota de entrega (`Closes #NNN`) ou
+manualmente no rastreador.
 
 ## Limites de segurança
 
 O loop é seguro porque quatro invariantes se mantêm por construção:
 
-- **Worktrees isoladas.** Cada issue roda em uma worktree de
+- **Checkouts isolados.** Cada issue roda em um checkout Fossil de
   `/gsd-workspace --new`, para que trabalho parcial, planos abandonados e
-  commits exploratórios nunca toquem o `main`. `gsd-local-patches/` é a
-  superfície de recuperação se edições manuais de uma worktree precisarem
+  check-ins exploratórios nunca toquem o `trunk`. `gsd-local-patches/` é a
+  superfície de recuperação se edições manuais de um checkout precisarem
   voltar após uma atualização.
 - **Revisão humana explícita.** `/gsd-review` e `/gsd-ship` ambos param para
-  aprovação humana. Não há auto-merge e nenhum caminho de auto-PR a partir
+  aprovação humana. Não há auto-merge e nenhum caminho de mesclagem automática a partir
   da execução. Se você quiser remover o controle humano para um repositório
   específico, essa é a sua decisão de política de proteção de branch /
   fila de merge — não algo que o GSD decide por você.
@@ -138,7 +138,7 @@ O loop é seguro porque quatro invariantes se mantêm por construção:
   aceitação perdido, não um teste instável.
 
 Se qualquer um desses invariantes for contornado (ex: executar `claude`
-diretamente na worktree, pular `/gsd-verify-work`, ou criar issues via a API
+diretamente no checkout, pular `/gsd-verify-work`, ou criar issues via a API
 do rastreador sem confirmação do usuário), as garantias deste guia não se
 aplicam.
 
@@ -183,7 +183,7 @@ escopo deste guia.
 ## Relacionados
 
 - [O loop de fase](explanation/the-phase-loop.md) — como discuss → plan → execute → verify → ship se encaixam como um ciclo repetitivo.
-- [Como trabalhar com workspaces](how-to/work-in-parallel-with-workstreams.md) — guia passo a passo para criar e gerenciar worktrees paralelas.
+- [Como trabalhar com workspaces](how-to/work-in-parallel-with-workstreams.md) — guia passo a passo para criar e gerenciar contextos de trabalho paralelos.
 - [Índice de documentação](README.md) — sumário completo da documentação do GSD Core.
 - [docs/USER-GUIDE.md](./USER-GUIDE.md) — guias orientados a tarefas dos comandos individuais referenciados acima.
 - [docs/COMMANDS.md](COMMANDS.md) — referência completa dos comandos `/gsd-*`.

@@ -43,115 +43,82 @@ describe('#4783 execute-phase continuation spawn does not point at a missing tem
   });
 });
 
-// ─── #6118 — a harness-worktree continuation keeps the paused plan's commits reachable ───────────────────────────
+// ─── #6118 — a checkout-isolated continuation keeps the paused plan's commits reachable ───────────────────────────
 //
-// A paused `isolation="worktree"` executor commits on its own unmerged agent branch. A fresh worktree forks from the
-// orchestrator HEAD, so the continuation can only see those commits if it fast-forwards onto the paused branch. The
-// contract is carried by three shipped documents (the step, the recovery policy, the executor); the git behaviour
-// the executor is told to perform is exercised against a real repository.
-describe('#6118 harness-worktree checkpoint continuation', () => {
-  const { runGit, runNode } = require('./helpers/process-seam.cjs');
-  const { createTempGitProject, cleanup } = require('./helpers.cjs');
+// A paused executor commits on its own unmerged gsd/<plan> branch in its GSD-created Fossil checkout. A fresh
+// checkout forked from the main checkout cannot see those commits, so the policy either continues in the SAME
+// checkout or creates the continuation's checkout AT the paused branch's tip. The contract is carried by three
+// shipped documents (the step, the recovery policy, the executor); the Fossil behaviour is exercised against a real
+// repository through the shipped `gsd-tools checkout` verbs.
+describe('#6118 checkout-isolated checkpoint continuation', () => {
+  const { runNode } = require('./helpers/process-seam.cjs');
+  const { TOOLS_PATH } = require('./helpers.cjs');
+  const { createFossilRepo, cleanupFossilRepo, fossilOrThrow, writeFile, commitAll } = require('./helpers/fossil-repo.cjs');
+  const { skipUnless } = require('./helpers/bash-probe.cjs');
   const { collectSection } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
   const POLICY = path.join(ROOT, 'workflows', 'execute-phase', 'steps', 'worktree-recovery-policy.md');
   const EXECUTOR = path.join(__dirname, '..', 'agents', 'gsd-executor.md');
 
-  function git(cwd, ...args) {
-    const r = runGit(args, { cwd });
-    return { status: r.exitCode, out: r.stdout.trim(), err: r.stderr };
-  }
-
-  test('step 6 routes a harness-worktree plan to the recovery policy section', () => {
+  test('step 6 routes a checkout-isolated plan to the recovery policy section', () => {
     const step = /\*\*Spawn continuation agent \(NOT resume[^)]*\)\*\*[\s\S]*?\n7\. /.exec(readFileNormalized(EXECUTE));
     assert.ok(step, 'could not locate the continuation spawn step');
-    assert.ok(step[0].includes('`harness-worktree` plan'), 'step 6 names the harness-worktree case');
+    assert.ok(step[0].includes('checkout-isolated plan'), 'step 6 names the checkout-isolated case');
     assert.ok(step[0].includes('worktree-recovery-policy.md'), 'step 6 points at the policy section that owns the path');
   });
 
-  test('the policy documents resume-by-agent-id and the paused-branch fast-forward, and keeps the manifest-scoped merge', () => {
+  test('the policy documents resume-in-place, the continuation-at-the-paused-tip route, and the manifest-scoped merge', () => {
     const policy = readFileNormalized(POLICY);
     const section = collectSection(policy, (h) => h.text.startsWith('CHECKPOINT CONTINUATION IN HARNESS-WORKTREE MODE (#6118)'));
     assert.ok(section, 'the policy must carry the #6118 section');
-    for (const needle of ['`agent_id`', '`SendMessage`', '<paused_branch>', 'fast-forwards', 'expected_base', 'drop A', 'git worktree prune', 'git branch -d', 'manifest-scoped cleanup']) {
+    for (const needle of ['`agent_id`', '`SendMessage`', '<paused_branch>', 'expected_base', "drop A's entry", '--base A', 'checkout reap-orphans', 'manifest-scoped cleanup']) {
       assert.ok(section.body.includes(needle), `the #6118 section must state ${needle}`);
     }
   });
 
-  test('the executor fast-forwards onto <paused_branch> first and halts instead of rewriting', () => {
+  test('the executor confirms the paused work is in its checkout first and halts instead of rewriting', () => {
     const handling = /<continuation_handling>[\s\S]*?<\/continuation_handling>/.exec(readFileNormalized(EXECUTOR));
     assert.ok(handling, 'executor continuation_handling block');
-    assert.ok(handling[0].includes('<paused_branch>') && handling[0].includes('git merge --ff-only <paused_branch>'), 'ff onto the paused branch');
-    assert.ok(handling[0].indexOf('<paused_branch>') < handling[0].indexOf('git log --oneline -5'), 'the fast-forward precedes the commit verification');
-    assert.ok(/HALT/.test(handling[0]) && handling[0].includes('never reset'), 'a failed fast-forward halts and never rewrites');
+    assert.ok(handling[0].includes('gsd_run vcs is-ancestor <paused_branch> current --raw'), 'ancestry check against the paused branch');
+    assert.ok(handling[0].indexOf('<paused_branch>') < handling[0].indexOf('gsd_run vcs log --limit 5'), 'the check precedes the commit verification');
+    assert.ok(/HALT/.test(handling[0]) && /never merge, cherry-pick, update to another check-in or rewrite/.test(handling[0]), 'a failed check halts and never rewrites');
   });
 
-  test('a continuation that fast-forwards onto the paused branch merges through cleanup-wave only when the paused entry is dropped', (t) => {
-    const fs2 = require('node:fs');
-    const os = require('node:os');
-    const { TOOLS_PATH } = require('./helpers.cjs');
-    const proj = createTempGitProject();
-    const holder = fs2.mkdtempSync(path.join(os.tmpdir(), 'gsd-6118-'));
-    t.after(() => { cleanup(proj); cleanup(holder); });
-    const orchestrator = git(proj, 'rev-parse', '--abbrev-ref', 'HEAD').out;
-    const base = git(proj, 'rev-parse', 'HEAD').out;
-
-    // the paused executor's worktree: two plan commits on its own agent branch, forked from the orchestrator HEAD
-    const pausedDir = path.join(holder, 'paused');
-    git(proj, 'worktree', 'add', '-q', '-b', 'worktree-agent-paused', pausedDir, base);
-    git(pausedDir, 'commit', '-q', '--allow-empty', '-m', 'test(08-02): paused task one');
-    git(pausedDir, 'commit', '-q', '--allow-empty', '-m', 'feat(08-02): paused task two');
-    const pausedTip = git(pausedDir, 'rev-parse', 'HEAD').out;
-    cleanup(pausedDir); // the harness removes the clean worktree directory; git still registers it (#4415)
-
-    // the fresh continuation forks from the orchestrator HEAD and cannot see them until it fast-forwards onto the branch
-    const contDir = path.join(holder, 'cont');
-    git(proj, 'worktree', 'add', '-q', '-b', 'worktree-agent-cont', contDir, base);
-    assert.equal(git(contDir, 'log', '--oneline', '-5', '--grep=(08-02)').out, '', 'invisible before the fast-forward');
-    const ff = git(contDir, 'merge', '--ff-only', 'worktree-agent-paused');
-    assert.equal(ff.status, 0, ff.err);
-    assert.equal(git(contDir, 'rev-parse', 'HEAD').out, pausedTip);
-    assert.equal(git(contDir, 'log', '--oneline', '-5', '--grep=(08-02)').out.split('\n').length, 2, 'both paused commits visible');
-    git(contDir, 'commit', '-q', '--allow-empty', '-m', 'feat(08-02): continuation task three');
-
-    const cleanupWave = (entries) => {
-      const manifest = path.join(holder, 'manifest.json');
-      fs2.writeFileSync(manifest, JSON.stringify({ orchestrator_root: proj, worktrees: entries }));
-      const r = runNode([TOOLS_PATH, 'worktree', 'cleanup-wave', '--manifest', manifest], { cwd: proj });
-      return { status: r.exitCode, out: r.stdout };
+  test('a continuation created at the paused tip merges all the plan\'s commits through cleanup-wave', { skip: skipUnless('fossil') }, (t) => {
+    const fx = createFossilRepo({ prefix: 'gsd-6118-' });
+    t.after(() => cleanupFossilRepo(fx));
+    const env = { ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user };
+    const tools = (args, cwd = fx.main) => {
+      const r = runNode([TOOLS_PATH, ...args], { cwd, env });
+      return { status: r.exitCode, out: r.stdout.trim(), err: r.stderr };
     };
-    const entryB = { agent_id: 'b', worktree_path: contDir, branch: 'worktree-agent-cont', expected_base: base };
+    const json = (r) => { assert.equal(r.status, 0, r.err || r.out); return JSON.parse(r.out); };
+    const base = tools(['vcs', 'head', '--raw']).out;
 
-    // the documented route: only the continuation's entry, recorded with the paused entry's expected_base
-    const merged = cleanupWave([entryB]);
-    assert.equal(merged.status, 0, merged.out);
-    assert.equal(git(proj, 'log', '--oneline', orchestrator, '--grep=(08-02)').out.split('\n').length, 3, 'all three plan commits reached the orchestrator branch');
-    assert.notEqual(git(proj, 'branch', '-d', 'worktree-agent-paused').status, 0, 'git refuses while the removed directory is still registered');
-    git(proj, 'worktree', 'prune');
-    assert.equal(git(proj, 'branch', '-d', 'worktree-agent-paused').status, 0, 'after the prune the paused branch is an ancestor, so it deletes cleanly');
-  });
+    // The paused executor's checkout: two plan commits on its own branch, forked from the main checkout.
+    const paused = json(tools(['checkout', 'create', '--plan', '08-02', '--base', base]));
+    writeFile(fx, 'one.txt', '1\n', paused.checkout_path);
+    commitAll(fx, 'test(08-02): paused task one', ['one.txt'], { checkout: paused.checkout_path });
+    writeFile(fx, 'two.txt', '2\n', paused.checkout_path);
+    commitAll(fx, 'feat(08-02): paused task two', ['two.txt'], { checkout: paused.checkout_path });
+    // The checkout directory is gone (case 2 of the policy); the branch stays in the repository.
+    json(tools(['checkout', 'remove', '--path', paused.checkout_path]));
 
-  test('recording both the paused and the continuation entry blocks the second merge, which is why the policy drops the paused entry', (t) => {
-    const fs2 = require('node:fs');
-    const os = require('node:os');
-    const { TOOLS_PATH } = require('./helpers.cjs');
-    const proj = createTempGitProject();
-    const holder = fs2.mkdtempSync(path.join(os.tmpdir(), 'gsd-6118b-'));
-    t.after(() => { cleanup(proj); cleanup(holder); });
-    const base = git(proj, 'rev-parse', 'HEAD').out;
-    const pausedDir = path.join(holder, 'paused');
-    git(proj, 'worktree', 'add', '-q', '-b', 'worktree-agent-paused', pausedDir, base);
-    git(pausedDir, 'commit', '-q', '--allow-empty', '-m', 'test(08-02): paused task one');
-    const contDir = path.join(holder, 'cont');
-    git(proj, 'worktree', 'add', '-q', '-b', 'worktree-agent-cont', contDir, base);
-    git(contDir, 'merge', '-q', '--ff-only', 'worktree-agent-paused');
-    git(contDir, 'commit', '-q', '--allow-empty', '-m', 'feat(08-02): continuation task');
-    const manifest = path.join(holder, 'manifest.json');
-    fs2.writeFileSync(manifest, JSON.stringify({ orchestrator_root: proj, worktrees: [
-      { agent_id: 'a', worktree_path: pausedDir, branch: 'worktree-agent-paused', expected_base: base },
-      { agent_id: 'b', worktree_path: contDir, branch: 'worktree-agent-cont', expected_base: base },
+    // The continuation's checkout starts AT the paused branch's tip, so the paused work is in it.
+    const cont = json(tools(['checkout', 'create', '--plan', '08-02-cont', '--base', paused.branch]));
+    assert.equal(tools(['vcs', 'is-ancestor', paused.branch, 'current', '--raw'], cont.checkout_path).out, 'true');
+    writeFile(fx, 'three.txt', '3\n', cont.checkout_path);
+    commitAll(fx, 'feat(08-02): continuation task three', ['three.txt'], { checkout: cont.checkout_path });
+
+    // Only the continuation's entry, recorded with the paused entry's expected_base.
+    const manifest = path.join(fx.root, 'wave.json');
+    fs.writeFileSync(manifest, JSON.stringify({ orchestrator_root: fx.main, checkouts: [
+      { agent_id: 'b', checkout_path: cont.checkout_path, branch: cont.branch, expected_base: base },
     ] }));
-    const r = runNode([TOOLS_PATH, 'worktree', 'cleanup-wave', '--manifest', manifest], { cwd: proj });
-    assert.notEqual(r.exitCode, 0, 'a double entry cannot merge cleanly');
-    assert.ok(r.stdout.includes('base_mismatch'), r.stdout);
+    const merged = tools(['checkout', 'cleanup-wave', '--manifest', manifest]);
+    assert.equal(merged.status, 0, merged.err || merged.out);
+    for (const f of ['one.txt', 'two.txt', 'three.txt']) {
+      assert.ok(fs.existsSync(path.join(fx.main, f)), `${f} reached the main checkout`);
+    }
+    assert.equal(fossilOrThrow(fx, ['changes']), '', 'the merge was committed');
   });
 });

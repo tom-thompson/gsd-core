@@ -21,7 +21,6 @@
   "tests/execute-phase-wave.test.cjs :: source-text-is-the-product",
   "tests/forensics.test.cjs :: source-text-is-the-product",
   "tests/frontmatter-cli.test.cjs :: source-text-is-the-product",
-  "tests/git-base-branch.test.cjs :: source-text-is-the-product",
   "tests/gsd-settings-advanced.test.cjs :: source-text-is-the-product",
   "tests/helpers/live-command-registry.cjs :: source-text-is-the-product",
   "tests/hermes-skills-migration.test.cjs :: source-text-is-the-product",

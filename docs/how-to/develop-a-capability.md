@@ -278,11 +278,11 @@ Every Phase 6 slice that changes capability behaviour must update the relevant d
 
 ## The capability ecosystem (1.6.0)
 
-From GSD 1.6.0, capabilities are versioned (the `version` field is required in `capability.json`) and can be installed directly from a URL, a git ref, an npm package, or a local path — without modifying the core repo.
+From GSD 1.6.0, capabilities are versioned (the `version` field is required in `capability.json`) and can be installed directly from a tarball URL, an npm package, or a local path (git sources are no longer accepted) — without modifying the core repo.
 
 - **Tutorial** — [Build your first capability](../tutorials/build-your-first-capability.md): scaffold and install a declarative capability end-to-end in under ten minutes.
 - **How-to** — [Publish a capability](../how-to/publish-a-capability.md): package and distribute a capability via a URL or registry.
-- **How-to** — [Import a capability from a URL](../how-to/import-a-capability-from-a-url.md): install a third-party capability from a git URL, tarball, or npm package.
+- **How-to** — [Import a capability from a URL](../how-to/import-a-capability-from-a-url.md): install a third-party capability from a tarball or npm package.
 - **How-to** — [Version and update a capability](../how-to/version-a-capability.md): manage `version`, `engines.gsd`, and `compatVersions`; use `gsd capability update`.
 - **How-to** — [Remove a capability](../how-to/remove-a-capability.md): uninstall cleanly with `gsd capability remove`, including the `--purge-data` option.
 - **How-to** — [Ship a reviewer lane in your capability](../how-to/ship-a-reviewer-lane.md): declare a `reviewer` body so GSD can invoke your external review CLI or model endpoint; an installed lane runs through `/gsd-code-review <phase> --<flag>` (GSD 1.14.0+).

@@ -6,11 +6,11 @@ group: v1.32 Features
 
 **Hooks:** `gsd-validate-commit.sh`, `gsd-session-state.sh`, `gsd-phase-boundary.sh`
 
-**Purpose:** Optional git and session hooks for GSD projects, gated behind `hooks.community: true` in config.
+**Purpose:** Optional commit and session hooks for GSD projects, gated behind `hooks.community: true` in config.
 
 **Requirements:**
 - REQ-COMMUNITY-01: All community hooks MUST be no-ops unless `hooks.community` is `true` in `.planning/config.json`
-- REQ-COMMUNITY-02: `gsd-validate-commit.sh` MUST enforce Conventional Commits format on git commit messages
+- REQ-COMMUNITY-02: `gsd-validate-commit.sh` MUST enforce Conventional Commits format on `fossil commit` messages (`fossil commit`, `fossil ci` or any unique prefix, with global options, env prefixes or a full path)
 - REQ-COMMUNITY-03: `gsd-session-state.sh` MUST track session state transitions
 - REQ-COMMUNITY-04: `gsd-phase-boundary.sh` MUST enforce phase boundary checks
 

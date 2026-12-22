@@ -21,6 +21,7 @@ const { createTempDir, cleanup } = require('./helpers.cjs');
 const h = require('./helpers/isolation-sentinel-read.cjs');
 const { runHook, assertSeamExit } = require('./helpers/process-seam.cjs');
 const { readSentinelAt } = require('../hooks/lib/isolation-sentinel.js');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 
 const SKIP = process.platform === 'win32' ? 'POSIX-only: mkfifo and symlinks' : false;
 
@@ -135,8 +136,8 @@ describe('#5758 hooks: a hostile record leaves both hooks at the no-sentinel dec
     outside = createTempDir('gsd-5758-plat-hook-out-');
   });
   after(() => {
-    cleanup(guardRoot);
-    cleanup(cursorRoot);
+    h.cleanupProject(guardRoot);
+    h.cleanupProject(cursorRoot);
     cleanup(outside);
   });
   afterEach(() => {
@@ -236,23 +237,31 @@ function decisionBytes(root) {
   return out;
 }
 
-describe('#4904 states that stop a held query\'s identity write: it holds, and classification fails closed only while a hold is possible', { skip: ROOT_SKIP }, () => {
+describe('#4904 states that stop a held query\'s identity write: it holds, and classification fails closed only while a hold is possible', { skip: ROOT_SKIP || skipUnless('fossil') }, () => {
   const { IDENTITY_RECORD_DIR, readSentinel } = require('../hooks/lib/isolation-sentinel.js');
   const { REASON_CODE } = require('../hooks/lib/isolation-deny-reason.js');
   const guard = require('../hooks/gsd-agent-isolation-guard.js');
-  const { runGsdTools, createTempGitProject, homeSandboxEnv, TOOLS_PATH } = require('./helpers.cjs');
+  const { runGsdTools, homeSandboxEnv, TOOLS_PATH } = require('./helpers.cjs');
+  const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
   const { runNode } = require('./helpers/process-seam.cjs');
   const clock = { now: () => 1_060_000 };
-  const env = (root, now) => ({ ...homeSandboxEnv(root), GSD_TEST_MODE: '1', GSD_NOW_MS: String(now) });
+  // A project is a Fossil checkout: the guard's registry fallback degrades to `none` outside one (#4734).
+  const fixtures = new Map();
+  const env = (root, now) => ({
+    ...homeSandboxEnv(root), FOSSIL_HOME: fixtures.get(root).home, FOSSIL_USER: fixtures.get(root).user,
+    GSD_TEST_MODE: '1', GSD_NOW_MS: String(now),
+  });
   const read = (root) => readSentinel(root, { clock, subagentType: 'acme-ui-executor', dispatchIds: { phase: '03', plan: null } });
   // A project of its own per row; modes are restored before the cleanup, whatever the row did.
   function project(t) {
-    const root = createTempGitProject('gsd-4904-plat-wb-');
+    const fx = createFossilProject({ prefix: 'gsd-4904-plat-wb-', projectDoc: false });
+    const root = fx.dir;
+    fixtures.set(root, fx);
     t.after(() => {
       for (const d of [IDENTITY_RECORD_DIR, '.gsd']) {
         try { fs.chmodSync(path.join(root, d), 0o755); } catch { /* absent */ }
       }
-      cleanup(root);
+      cleanupFossilProject(fx);
     });
     return root;
   }
@@ -319,23 +328,7 @@ describe('#4904 states that stop a held query\'s identity write: it holds, and c
     assert.equal(read(root).scanOverflow, true);
     const d = decide(root, 'general-purpose', 'Execute plan 01 of phase 03.');
     assert.equal(d.action, 'block');
-    assert.equal(d.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING);
-  });
-
-  test('a .gsd/.gitignore that is a link: scanOverflow under a hold, nothing without one', (t) => {
-    const root = project(t);
-    const outside = createTempDir('gsd-4904-plat-wb-out-');
-    t.after(() => cleanup(outside));
-    fs.writeFileSync(path.join(outside, 'ignore'), '*\n');
-    fs.mkdirSync(path.join(root, '.gsd'));
-    link(path.join(outside, 'ignore'), path.join(root, '.gsd', '.gitignore'));
-    assert.equal(read(root).scanOverflow, undefined, 'gate control: no hold-eligible record');
-    // The owner refuses a linked ignore file, so the decision goes in through a plain write of the legacy slot.
-    fs.writeFileSync(path.join(root, '.gsd', 'dispatch-isolation-sentinel.json'), JSON.stringify({
-      isolation: 'none', harness_flag: null, phase: '02', plan: null, written_at: 1_000_000,
-      decided_by: 'caller', decided_at: 1_000_000,
-    }));
-    assert.equal(read(root).scanOverflow, true);
+    assert.equal(d.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
   test('a prune that cannot list the directory does not void the written record (mode 0300)', (t) => {

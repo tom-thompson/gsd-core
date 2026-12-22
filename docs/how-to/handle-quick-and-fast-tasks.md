@@ -11,7 +11,7 @@ For context on when the full phase pipeline is worth its overhead, see [Context 
 | Situation | Command |
 |-----------|---------|
 | Fixing a bug, adding a small feature, or any task you cannot summarise as a single trivial edit | `/gsd-quick` |
-| Fixing a typo, updating a config value, adding a `.gitignore` entry, or any change that touches ≤ 3 files and takes under a minute | `/gsd-fast` |
+| Fixing a typo, updating a config value, adding an `ignore-glob` entry, or any change that touches ≤ 3 files and takes under a minute | `/gsd-fast` |
 | The task has unknowns, needs research, or will touch more than a handful of files | `/gsd-quick` with `--research` |
 
 **The rule of thumb:** if you hesitate for even a moment about whether the task is trivial, use `/gsd-quick`. `/gsd-fast` redirects you to `/gsd-quick` automatically if the scope looks non-trivial.
@@ -92,7 +92,7 @@ not resumed: start it again.
 
 ```bash
 /gsd-fast "fix typo in README"
-/gsd-fast "add .env to .gitignore"
+/gsd-fast "add .env to .fossil-settings/ignore-glob"
 ```
 
 If you omit the description, GSD prompts you for it.
@@ -118,7 +118,7 @@ After making the change, `/gsd-fast` commits atomically and, if a `Quick Tasks C
 | Plan-checking | No | Optional (`--validate`) |
 | Post-execution verification | No | Optional (`--validate`) |
 | Discussion phase | No | Optional (`--discuss`) |
-| Worktree isolation | No | Yes (default) |
+| Executor-checkout isolation | No | Yes (default) |
 | Atomic commits per task | Single commit | One per plan task |
 | STATE.md tracking | Row appended if table exists | Always updated |
 | `.planning/quick/` artifacts | No | Yes |

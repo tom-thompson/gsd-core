@@ -57,7 +57,7 @@ interface InspectWorkstreamOptions {
   active?: string | null;
   /**
    * #3057 B3: injectable diagnostic-write seam, mirrored from
-   * cmdGitBaseBranch's `writeDiagnostic` (git-base-branch.cts). Called with a
+   * cmdVcsDefaultBranch's `writeDiagnostic` (vcs-default-branch.cts). Called with a
    * stderr-style line when a phase's readVerificationStatus staleness check
    * could not run to completion — WorkstreamInventory's own return shape
    * (`phases: PhaseStatus[]`) has no per-phase verification detail today, so
@@ -683,7 +683,7 @@ function inspectWorkstream(ctx: ProjectContext, name: string, options: InspectWo
     // #3057 B3: routing is UNCHANGED — `liveVerificationStatus` below is still
     // `.status`, exactly as before, so the ledger/rollup logic that consumes
     // it is unaffected. This only makes an indeterminate staleness check
-    // visible (stderr), matching cmdGitBaseBranch's own non-blocking
+    // visible (stderr), matching cmdVcsDefaultBranch's own non-blocking
     // unverified-fallback diagnostic (#3057 B4) — the closest existing idiom,
     // since `WorkstreamInventory`'s aggregate return shape carries no
     // per-phase verification detail for this to attach to.

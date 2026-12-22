@@ -23,9 +23,10 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempProject, createTempGitProject, cleanup } = require('./helpers.cjs');
+const { createTempProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { tempRootAliases, canonicalizeTempPaths } = require('./helpers/path-compare.cjs');
 
 const gate = require('../gsd-core/bin/lib/gate-ui-safety.cjs');
@@ -38,27 +39,29 @@ function w(dir, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-function git(dir, ...a) {
-  return execFileSync(
-    'git',
-    ['-c', 'user.name=gate-test', '-c', 'user.email=gate-test@example.invalid', '-c', 'commit.gpgsign=false', ...a],
-    { cwd: dir, encoding: 'utf-8', stdio: 'pipe', timeout: GIT_TIMEOUT_MS, windowsHide: true },
-  );
+const FOSSIL_SKIP = skipUnless('fossil');
+
+// The fixture whose checkout `commit` acts in; set by run() for a Fossil case.
+let current = null;
+
+/** Add every new file (dotfiles included) and commit the checkout's changes. */
+function commit(dir, message) {
+  fossilOrThrow(current, ['addremove', '--dotfiles'], dir);
+  fossilOrThrow(current, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], dir);
 }
 
-const h = { w, git };
+const h = { w, commit };
 
 const CASES = [
   {
     id: 'U4a',
     title: 'frontend phase + UI file in HEAD commit + no UI-SPEC -> blocks with message',
-    git: true,
+    fossil: true,
     setup(dir, h) {
       h.w(dir, '.planning/ROADMAP.md', ['# Roadmap', '', '### Phase 1: Dashboard frontend', '**Goal**: Build the React dashboard UI for operators', ''].join('\n'));
       h.w(dir, '.planning/phases/01-dashboard/01-01-PLAN.md', '# p\n');
       h.w(dir, 'src/components/Button.tsx', 'export const B = 1;\n');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'feat: add button');
+      h.commit(dir, 'feat: add button');
     },
     args() { return ['1']; },
     outcome: 'block',
@@ -80,13 +83,12 @@ const CASES = [
   {
     id: 'U4b',
     title: 'UI-SPEC present -> does not block, no message',
-    git: true,
+    fossil: true,
     setup(dir, h) {
       h.w(dir, '.planning/ROADMAP.md', ['# Roadmap', '', '### Phase 1: Dashboard frontend', '**Goal**: Build the React dashboard UI for operators', ''].join('\n'));
       h.w(dir, '.planning/phases/01-dashboard/01-UI-SPEC.md', '# spec\n');
       h.w(dir, 'src/components/Button.tsx', 'export const B = 1;\n');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'feat: add button');
+      h.commit(dir, 'feat: add button');
     },
     args() { return ['1']; },
     outcome: 'pass',
@@ -106,13 +108,12 @@ const CASES = [
   {
     id: 'U4c',
     title: 'HEAD commit touches no UI file -> hasUiFiles false, does not block',
-    git: true,
+    fossil: true,
     setup(dir, h) {
       h.w(dir, '.planning/ROADMAP.md', ['# Roadmap', '', '### Phase 1: Dashboard frontend', '**Goal**: Build the React dashboard UI for operators', ''].join('\n'));
       h.w(dir, '.planning/phases/01-dashboard/01-01-PLAN.md', '# p\n');
       h.w(dir, 'notes.md', 'x\n');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'docs: notes');
+      h.commit(dir, 'docs: notes');
     },
     args() { return ['1']; },
     outcome: 'pass',
@@ -132,13 +133,12 @@ const CASES = [
   {
     id: 'U4d',
     title: 'non-frontend phase -> frontend false',
-    git: true,
+    fossil: true,
     setup(dir, h) {
       h.w(dir, '.planning/ROADMAP.md', ['# Roadmap', '', '### Phase 1: Database migration', '**Goal**: Move rows between tables', ''].join('\n'));
       h.w(dir, '.planning/phases/01-database/01-01-PLAN.md', '# p\n');
       h.w(dir, 'src/components/Button.tsx', 'export const B = 1;\n');
-      h.git(dir, 'add', '-A');
-      h.git(dir, 'commit', '-m', 'feat: add button');
+      h.commit(dir, 'feat: add button');
     },
     args() { return ['1']; },
     outcome: 'pass',
@@ -158,7 +158,7 @@ const CASES = [
   {
     id: 'U4e',
     title: 'ROADMAP present but phase absent -> phaseLookupFailed appended last',
-    git: true,
+    fossil: true,
     setup(dir, h) {
       h.w(dir, '.planning/ROADMAP.md', ['# Roadmap', '', '### Phase 1: Dashboard frontend', '**Goal**: Build the React dashboard UI for operators', ''].join('\n'));
     },
@@ -182,7 +182,7 @@ const CASES = [
   },
   {
     id: 'U4f',
-    title: 'no git repository -> hasUiFiles false, and the unreadable scope is reported (unreadable), not passed',
+    title: 'no Fossil checkout -> hasUiFiles false, and the unreadable scope is reported (unreadable), not passed',
     setup(dir, h) {
       h.w(dir, '.planning/ROADMAP.md', ['# Roadmap', '', '### Phase 1: Dashboard frontend', '**Goal**: Build the React dashboard UI for operators', ''].join('\n'));
     },
@@ -197,7 +197,7 @@ const CASES = [
         hasUiSpec: false,
         block: false,
         scopeStatus: 'unresolvable',
-        scopeReason: 'git-failed:rev-parse',
+        scopeReason: 'not-a-checkout',
       };
     },
   },
@@ -210,7 +210,8 @@ const CASES = [
 ];
 
 function run(c) {
-  const dir = c.git ? createTempGitProject('gate-u4-') : createTempProject('gate-u4-');
+  current = c.fossil ? createFossilProject({ prefix: 'gate-u4-' }) : null;
+  const dir = current ? current.dir : createTempProject('gate-u4-');
   const real = fs.realpathSync(dir);
   const aliases = tempRootAliases(dir);
   const writes = [];
@@ -220,6 +221,7 @@ function run(c) {
   let result;
   try {
     restore = c.setup ? c.setup(dir, h) : undefined;
+    const evaluate = () => gate.evaluateUiSafetyGate({ ctx: resolveProjectContext(dir), args: c.args(dir) });
     process.stdout.write = (chunk) => {
       writes.push({ stream: 'stdout', chunk: String(chunk) });
       return true;
@@ -228,19 +230,21 @@ function run(c) {
       writes.push({ stream: 'stderr', chunk: String(chunk) });
       return true;
     };
-    result = gate.evaluateUiSafetyGate({ ctx: resolveProjectContext(dir), args: c.args(dir) });
+    result = current ? withFossilEnv(current, evaluate) : evaluate();
   } finally {
     process.stdout.write = outWrite;
     process.stderr.write = errWrite;
     if (typeof restore === 'function') restore();
-    cleanup(dir);
+    if (current) cleanupFossilProject(current);
+    else cleanup(dir);
+    current = null;
   }
   return { result, writes, dir, real, aliases };
 }
 
 describe('U4 evaluateUiSafetyGate', () => {
   for (const c of CASES) {
-    test(`${c.id}: ${c.title}`, () => {
+    test(`${c.id}: ${c.title}`, { skip: c.fossil ? FOSSIL_SKIP : false }, () => {
       const { result, writes, dir, real, aliases } = run(c);
       const unexpected = writes.filter(
         (w) => !(c.stderrPrefix && w.stream === 'stderr' && w.chunk.startsWith(c.stderrPrefix)),

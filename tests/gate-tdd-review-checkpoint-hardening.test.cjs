@@ -6,7 +6,7 @@
  *   H1  `type: tdd` detection is byte-equivalent to the old `^type:\s*tdd\s*$` multiline regex in
  *       its three pathological forms (a duplicate `type:` key with tdd second, the value on the
  *       next line, and `type : tdd`, which does NOT match).
- *   H2  the plan id (a plan FILE NAME) reaches `git log --grep` as a LITERAL: a metacharacter in it
+ *   H2  the plan id (a plan FILE NAME) reaches the commit-subject pattern as a LITERAL: a metacharacter in it
  *       can no longer satisfy RED/GREEN with an unrelated commit, while an ordinary id like
  *       `03.1-02` still matches its own commits.
  */
@@ -15,38 +15,30 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
 const { evaluateTddReviewCheckpoint } = require('../gsd-core/bin/lib/gate-tdd-review-checkpoint.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
-function git(dir, ...args) {
-  return execFileSync(
-    'git',
-    ['-c', 'user.name=gate-test', '-c', 'user.email=gate-test@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-    { cwd: dir, encoding: 'utf-8', stdio: 'pipe', timeout: GIT_TIMEOUT_MS, windowsHide: true },
-  );
-}
+const FOSSIL_SKIP = skipUnless('fossil');
 
 function withProject(planFiles, commits, fn) {
-  const dir = createTempGitProject('gate-tdd-hardening-');
+  const fx = createFossilProject({ prefix: 'gate-tdd-hardening-' });
+  const dir = fx.dir;
   try {
     for (const [name, content] of Object.entries(planFiles)) {
       const file = path.join(dir, '.planning', 'phases', '01-x', name);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, content);
     }
-    // The gate scopes `git log` to `-- .`, so each commit must touch a file (an empty one is invisible).
+    // The gate scopes the history to the project, so each commit must touch a file (an empty one is invisible).
     commits.forEach((message, index) => {
-      fs.writeFileSync(path.join(dir, `commit-${index}.txt`), `${message}\n`);
-      git(dir, 'add', '-A');
-      git(dir, 'commit', '-m', message);
+      commitFiles(fx, message, { [`commit-${index}.txt`]: `${message}\n` });
     });
-    return fn(dir);
+    return withFossilEnv(fx, () => fn(dir));
   } finally {
-    cleanup(dir);
+    cleanupFossilProject(fx);
   }
 }
 
@@ -58,7 +50,7 @@ function review(dir) {
   return result.payload;
 }
 
-describe('H1 type: tdd detection equals the old regex in its pathological forms', () => {
+describe('H1 type: tdd detection equals the old regex in its pathological forms', { skip: FOSSIL_SKIP }, () => {
   const CASES = [
     ['a duplicate type key with tdd second', 'type: execute\ntype: tdd', 1],
     ['the value on the next line', 'type:\ntdd', 1],
@@ -76,7 +68,7 @@ describe('H1 type: tdd detection equals the old regex in its pathological forms'
   }
 });
 
-describe('H2 the plan id is matched literally in the git --grep pattern', () => {
+describe('H2 the plan id is matched literally in the commit-subject pattern', { skip: FOSSIL_SKIP }, () => {
   // `*` and `?` are not valid in a Windows file name, so the POSIX-only ids are skipped there.
   const posixOnly = { skip: process.platform === 'win32' };
 

@@ -652,12 +652,12 @@ describe('the batch 8 contracts hold on the real files, and fail when a contract
         // agent-tracked-source-rule
         ['the tracked_source_paths block gone from plan-phase (#3645)', 'gsd-core/workflows/plan-phase.md', eraseAll('<tracked_source_paths>'), 'agent-tracked-source-rule', /marker .*tracked_source_paths.* not found/],
         ...[
-          [/files_modified/g, /block must govern files_modified paths/], [/must_haves/g, /block must govern must_haves paths/], [/git ls-files/g, /block must instruct git ls-files verification/],
-          [/\.gsd\/capabilities/g, /block must name the gitignored install-mirror shape/], [/plugins\//g, /block must point at tracked plugin-source fallback locations/],
+          [/files_modified/g, /block must govern files_modified paths/], [/must_haves/g, /block must govern must_haves paths/], [/gsd_run vcs tracked/g, /block must instruct gsd_run vcs tracked verification/],
+          [/\.gsd\/capabilities/g, /block must name the ignored install-mirror shape/], [/plugins\//g, /block must point at tracked plugin-source fallback locations/],
           [/PATTERNS_PATH/g, /block must cover paths inherited from \{PATTERNS_PATH\}/], [/inherit/g, /block must cover paths inherited from prior phases/],
         ].map(([pattern, why]) => [`${pattern} gone from the plan-phase tracked_source_paths block (#3645)`, 'gsd-core/workflows/plan-phase.md', within('<tracked_source_paths>', '</tracked_source_paths>', erase(pattern)), 'agent-tracked-source-rule', why]),
         ...[
-          [/git ls-files/g, /pattern-mapper\.md must verify analog paths via git ls-files/], [/gitignored install\/runtime mirror/g, /mapper must name the gitignored-mirror rejection explicitly/],
+          [/gsd_run vcs tracked/g, /pattern-mapper\.md must verify analog paths via gsd_run vcs tracked/], [/ignored install\/runtime mirror/g, /mapper must name the ignored-mirror rejection explicitly/],
           [/never emit mirror paths/g, /must be required to never carry mirror paths/], [/plugins\//g, /mapper must name the plugins\/ tracked-origin fallback location/], [/capabilities\//g, /mapper must name the capabilities\/ tracked-origin fallback location/],
         ].map(([pattern, why]) => [`${pattern} gone from the pattern-mapper (#3645)`, 'agents/gsd-pattern-mapper.md', erase(pattern), 'agent-tracked-source-rule', why]),
         ['"Tracked-source" added to the frozen planner (#3645)', 'agents/gsd-planner.md', append('Tracked-source rule'), 'agent-tracked-source-rule', /belongs in the spawn contract, not the frozen agent file/],
@@ -866,18 +866,18 @@ describe('the batch 8 contracts hold on the real files, and fail when a contract
           (text) => { const pkg = JSON.parse(text); delete pkg.files; return JSON.stringify(pkg, null, 2); }, 'package-manifest', /package\.json has no "files" array/],
         ['package.json no longer valid JSON (#1852)', 'package.json', (text) => `${text}}`, 'package-manifest', /package\.json is not valid JSON/],
         // ---- ship-note
-        ['the ship-note push gone from track_shipping (#2138)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', erase(/git push origin \$\{CURRENT_BRANCH\}/g)), 'ship-note', /must push the ship-note commit onto the PR branch/],
+        ['the ship-note sync gone from track_shipping (#2138)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', erase(/gsd_run vcs sync/g)), 'ship-note', /must sync the ship-note check-in to the remote/],
         // One row per alternative of the contract's token pattern, in both cases; the tokens are assembled so this file
         // carries no literal one.
         // The trailer rows cover the bare pattern's spacings: none, one, two spaces and a tab.
         ...[...SHIP_NOTE_SKIP_TOKENS.map((t) => `[${t}]`), `skip-checks:${'true'}`, `skip-checks: ${'true'}`, `skip-checks:  ${'true'}`, `skip-checks:\t${'true'}`]
           .flatMap((token) => [token, token.toUpperCase()])
           .map((token) => [`the CI skip token ${token} back on the ship-note commit (#6173)`, 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', (step) => `${step}\ngit commit -m "docs: ship-note ${token}"\n`), 'ship-note', /must carry no CI skip token/]),
-        ['the merge-state polling back in track_shipping (#6173)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', (step) => `${step}\ngh pr view --json mergeStateStatus\n`), 'ship-note', /must not poll the PR merge state or push an empty recovery commit/],
-        ['the empty recovery commit back in track_shipping (#6173)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', (step) => `${step}\ngit commit --allow-empty -m "ci: retrigger"\n`), 'ship-note', /must not poll the PR merge state or push an empty recovery commit/],
-        ['the phase + PR-number ship-note gone from track_shipping (#2138)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', erase(/ship phase \$\{PHASE_NUMBER\}[^\n]{0,500}PR #\$\{PR_NUMBER\}/g)), 'ship-note', /must still commit the phase \+ PR-number ship-note into STATE/],
+        ['the merge-state polling back in track_shipping (#6173)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', (step) => `${step}\ngh pr view --json mergeStateStatus\n`), 'ship-note', /must not poll a merge state or commit an empty recovery check-in/],
+        ['the empty recovery commit back in track_shipping (#6173)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', (step) => `${step}\ngit commit --allow-empty -m "ci: retrigger"\n`), 'ship-note', /must not poll a merge state or commit an empty recovery check-in/],
+        ['the phase + target-branch ship-note gone from track_shipping (#2138)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', erase(/ship phase \$\{PHASE_NUMBER\}[^\n]{0,500}\$\{BASE_BRANCH\}/g)), 'ship-note', /must still commit the phase \+ target-branch ship-note into STATE/],
         ['the activity-line update gone from track_shipping (#5165)', 'gsd-core/workflows/ship.md',
-          within('<step name="track_shipping">', '</step>', erase(/state\.update \$\{GSD_WS:\+--ws=\$\{GSD_WS##\* \}\} "Last Activity" "\$\(date \+%Y-%m-%d\) -- Phase \$\{PHASE_NUMBER\} shipped as PR #\$\{PR_NUMBER\}"/g)), 'ship-note', /activity line must carry the phase \+ PR description/],
+          within('<step name="track_shipping">', '</step>', erase(/state\.update \$\{GSD_WS:\+--ws=\$\{GSD_WS##\* \}\} "Last Activity" "\$\(date \+%Y-%m-%d\) -- Phase \$\{PHASE_NUMBER\} shipped to \$\{BASE_BRANCH\}/g)), 'ship-note', /activity line must carry the phase \+ target-branch description/],
         ['a Status update back in track_shipping (#5165)', 'gsd-core/workflows/ship.md', within('<step name="track_shipping">', '</step>', (step) => `${step}\nstate.update "Status" "shipped"\n`), 'ship-note', /must write the activity line only, no Status/],
         ['the track_shipping step renamed (#2138)', 'gsd-core/workflows/ship.md', swap('<step name="track_shipping">', '<step name="track">'), 'ship-note', /marker .*track_shipping.* not found/],
         // ---- external-job-waiting
@@ -1729,9 +1729,9 @@ describe('the batch 8 contracts hold on the real files, and fail when a contract
       gapCases('characters between "reject" and ".." in the thread workflow', 'gsd-core/workflows/thread.md', 'thread-session-management',
         (text, gap) => `${text.replace(/reject[^\n]*\.\.|\.\.[^\n]*reject/g, 'x').split('..').join('.')}\nreject${'y'.repeat(gap)}..\n`, 200, /missing path traversal rejection for slugs/);
 
-      // ship-note: the phase and PR number on one ship-note line, within 500 characters.
-      gapCases('characters between "ship phase ${PHASE_NUMBER}" and "PR #${PR_NUMBER}" in track_shipping', 'gsd-core/workflows/ship.md', 'ship-note',
-        (text, gap) => within('<step name="track_shipping">', '</step>', (step) => `${step.replace(/ship phase \$\{PHASE_NUMBER\}[^\n]*PR #\$\{PR_NUMBER\}/g, 'x')}\nship phase \${PHASE_NUMBER}${'y'.repeat(gap)}PR #\${PR_NUMBER}\n`)(text), 500, /must still commit the phase \+ PR-number ship-note into STATE/);
+      // ship-note: the phase and target branch on one ship-note line, within 500 characters.
+      gapCases('characters between "ship phase ${PHASE_NUMBER}" and "${BASE_BRANCH}" in track_shipping', 'gsd-core/workflows/ship.md', 'ship-note',
+        (text, gap) => within('<step name="track_shipping">', '</step>', (step) => `${step.replace(/ship phase \$\{PHASE_NUMBER\}[^\n]*\$\{BASE_BRANCH\}/g, 'x')}\nship phase \${PHASE_NUMBER}${'y'.repeat(gap)}\${BASE_BRANCH}\n`)(text), 500, /must still commit the phase \+ target-branch ship-note into STATE/);
 
       // partial-init-routing: the windows of the recovery branch (1200 characters after init_incomplete), the planning_exists check
       // (the 600 characters before the no-planning branch), the parse list (400 after "Parse JSON for") and the project_exists gate (1500).

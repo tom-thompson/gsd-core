@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const fc = require('fast-check');
 const { runHook: runHookSeam, runNode } = require('./helpers/process-seam.cjs');
-const { QUICK_SPAWN_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { QUICK_SPAWN_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const {
   HOOK_PATH,
   hookApi,
@@ -1418,12 +1419,12 @@ describe('readings: an error, the block reported, and the heredoc tag', () => {
 });
 
 
-describe('gsd-secret-read-guard: hooks.secret_read_exempt (#4432)', () => {
+describe('gsd-secret-read-guard: hooks.secret_read_exempt (#4432)', { skip: skipUnless('fossil') }, () => {
   const fs = require('node:fs');
-  const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-  const { createTempGitProject, cleanup } = require('./helpers.cjs');
+  const { createFossilProject, cleanupFossilProject, commitFiles } = require('./helpers/fossil-project.cjs');
   const KEY = 'hooks.secret_read_exempt';
 
+  let fx;
   let repo;
   const abs = (rel) => path.join(repo, rel);
   // A Bash command must single-quote an absolute path: on Windows it contains
@@ -1433,20 +1434,6 @@ describe('gsd-secret-read-guard: hooks.secret_read_exempt (#4432)', () => {
   // The shipping-caller shape: the runtime puts the session cwd in the payload.
   const withCwd = (payload) => ({ ...payload, cwd: repo });
   const run = (payload) => runHook(withCwd(payload));
-
-  function git(args) {
-    gitOrThrow(['-c', 'commit.gpgsign=false', ...args], {
-      cwd: repo,
-      timeoutMs: GIT_TIMEOUT_MS,
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: 't',
-        GIT_AUTHOR_EMAIL: 't@t',
-        GIT_COMMITTER_NAME: 't',
-        GIT_COMMITTER_EMAIL: 't@t',
-      },
-    });
-  }
 
   /** `undefined` removes the config; a string is written verbatim; else the entries list. */
   function configure(value, { raw = false } = {}) {
@@ -1462,18 +1449,19 @@ describe('gsd-secret-read-guard: hooks.secret_read_exempt (#4432)', () => {
   const listed = (...entries) => configure({ hooks: { secret_read_exempt: entries } });
 
   before(() => {
-    repo = fs.realpathSync(createTempGitProject('gsd-4432-hook-'));
-    fs.writeFileSync(abs('.env.production'), 'KEY=CHANGE_ME\n');
-    fs.writeFileSync(abs('.secrets'), 'KEY=CHANGE_ME\n');
-    git(['add', '-f', '.env.production', '.secrets']);
-    git(['commit', '-m', 'fixture: committed secret-named templates']);
+    fx = createFossilProject({ prefix: 'gsd-4432-hook-' });
+    repo = fs.realpathSync(fx.dir);
+    commitFiles(fx, 'fixture: committed secret-named templates', {
+      '.env.production': 'KEY=CHANGE_ME\n',
+      '.secrets': 'KEY=CHANGE_ME\n',
+    });
     fs.writeFileSync(abs('.env'), 'KEY=real\n');
     fs.mkdirSync(abs('apps/api'), { recursive: true });
     fs.writeFileSync(abs('apps/api/.env.production'), 'KEY=real\n');
   });
 
   after(() => {
-    cleanup(repo);
+    if (fx) cleanupFossilProject(fx);
   });
 
   // Row 1.

@@ -38,6 +38,6 @@ gsd_run query commit "" --files .planning/codebase/*.md --amend
 ## When to Skip
 
 - `commit_docs: false` in config
-- `.planning/` is gitignored
+- `.planning/` matches the checkout's Fossil ignore-glob
 - `phase_commit_docs.<phase-id>` resolves `false` for the phase being committed — overrides the project-wide `commit_docs` for that phase only (reason `skipped_commit_docs_phase_false`)
-- No changes to commit (check with `git status --porcelain .planning/`)
+- No changes to commit (check with `gsd_run vcs status --raw | grep " \.planning/"`)

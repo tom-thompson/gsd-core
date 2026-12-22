@@ -256,7 +256,7 @@ All 3 checks passed. Phase 1 verified.
 /gsd-ship 1
 ```
 
-GSD Core が自動生成された本文付きのプルリクエストを作成します。PR の本文には常に Summary、Changes、Requirements Addressed、Verification、Key Decisions が含まれます。
+GSD Core が作業ブランチを `trunk` にマージして `fossil sync` します。マージチェックインのコメントとなる出荷ノートには常に Summary、Changes、Requirements Addressed、Verification、Key Decisions が含まれます。
 
 以下のような出力が表示されます:
 
@@ -266,7 +266,7 @@ Pull request created: https://github.com/your-org/your-repo/pull/1
 Title: feat(phase-1): core CLI — add / list / done commands
 ```
 
-これが1つのフェーズにおける完全なループです。アイデアからマージされた PR まで。
+これが1つのフェーズにおける完全なループです。アイデアから `trunk` へのマージまで。
 
 ---
 
@@ -278,7 +278,7 @@ Title: feat(phase-1): core CLI — add / list / done commands
 - `/gsd-plan-phase` が並行リサーチャーを生成してアトミックなタスクプランを作成する仕組み。
 - `/gsd-execute-phase` がプランを並行ウェーブで実行し各タスクをコミットする仕組み。
 - `/gsd-verify-work` が成功基準を確認し、必要に応じて修正プランを生成する仕組み。
-- `/gsd-ship` が検証済みフェーズをプルリクエストに変換する仕組み。
+- `/gsd-ship` が検証済みフェーズを `trunk` にマージする仕組み。
 
 マルチフェーズプロジェクトの場合は、各フェーズでステップ 4〜8 を繰り返し、`/gsd-progress --next` を実行して GSD Core に次のステップを自動検出させてください。
 

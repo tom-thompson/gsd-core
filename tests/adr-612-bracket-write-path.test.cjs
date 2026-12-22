@@ -6,17 +6,21 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { runGsdTools, createTempProject, cleanup, toPosixPath } = require('./helpers.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { createFixture } = require('./fixtures/index.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { createFossilProject, cleanupFossilProject, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { openCheckout } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { extractCurrentMilestone } = require('../gsd-core/bin/lib/roadmap-parser.cjs');
 const { tokenizeHeadings } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 const projects = new Set();
+const fossilFixtures = new Map(); // project dir -> Fossil fixture
 
 afterEach(() => {
   for (const dir of projects) cleanup(dir);
   projects.clear();
+  for (const fx of fossilFixtures.values()) cleanupFossilProject(fx);
+  fossilFixtures.clear();
 });
 
 function project(prefix = 'adr-612-write-') {
@@ -25,10 +29,11 @@ function project(prefix = 'adr-612-write-') {
   return dir;
 }
 
-function gitProject(prefix) {
-  const dir = createFixture({ prefix, git: true });
-  projects.add(dir);
-  return dir;
+/** A project inside a committed Fossil checkout; run commands against it inside withFossilEnv(fossilFixtures.get(dir), …). */
+function fossilProject(prefix) {
+  const fx = createFossilProject({ prefix });
+  fossilFixtures.set(fx.dir, fx);
+  return fx.dir;
 }
 
 function planning(dir, ...parts) {
@@ -1817,17 +1822,17 @@ describe('#4304 / ADR-612 PR-4 bracket writers', () => {
   // empty-slug or all-digit description crashed with an uncaught
   // "toDir: slug sanitizes to empty" throw instead of the wrapper's clean
   // "Cannot create a phase directory for ..." refusal. Both controls use
-  // committed git fixtures so their result cannot depend on HOME's global git
-  // discovery/configuration state before they reach that refusal.
-  test('phase insert refuses an empty-slug description through the SAME wrapper phase add uses, before any mutation', () => {
-    const dir = gitProject('adr-612-bracket-insert-emptyslug-');
+  // committed Fossil fixtures so their result cannot depend on the host's
+  // checkout discovery state before they reach that refusal.
+  test('phase insert refuses an empty-slug description through the SAME wrapper phase add uses, before any mutation', { skip: skipUnless('fossil') }, () => {
+    const dir = fossilProject('adr-612-bracket-insert-emptyslug-');
     writeBracketFixture(dir);
     const before = snapshotTree(planning(dir));
 
-    const insertResult = runGsdTools(['phase', 'insert', '1', '!!!'], dir);
-    const addDir = gitProject('adr-612-bracket-insert-emptyslug-add-control-');
+    const insertResult = withFossilEnv(fossilFixtures.get(dir), () => runGsdTools(['phase', 'insert', '1', '!!!'], dir));
+    const addDir = fossilProject('adr-612-bracket-insert-emptyslug-add-control-');
     writeBracketFixture(addDir);
-    const addResult = runGsdTools(['phase', 'add', '!!!'], addDir);
+    const addResult = withFossilEnv(fossilFixtures.get(addDir), () => runGsdTools(['phase', 'add', '!!!'], addDir));
 
     assert.equal(insertResult.success, false, insertResult.output);
     assert.match(insertResult.error, /Cannot create a phase directory for "!!!"/);
@@ -2176,10 +2181,11 @@ test('#4304 byte identity: non-bracket phase-plan-index and init execute-phase o
 
 describe('#4304 M-1 bracket dependencies use declared milestone phases', () => {
   for (const command of ['add', 'add-batch']) {
-    for (const scenario of ['orphan-directory', 'sibling-worktree reservation', 'gap', 'no declared phases']) {
-      test(`${command}: ${scenario} writes the nearest declared dependency`, () => {
-        const dir = scenario === 'sibling-worktree reservation'
-          ? gitProject('adr-612-dependency-sibling-')
+    for (const scenario of ['orphan-directory', 'sibling-checkout reservation', 'gap', 'no declared phases']) {
+      const sibling = scenario === 'sibling-checkout reservation';
+      test(`${command}: ${scenario} writes the nearest declared dependency`, { skip: sibling ? skipUnless('fossil') : false }, () => {
+        const dir = sibling
+          ? fossilProject('adr-612-dependency-sibling-')
           : project('adr-612-dependency-');
         writeEmptyBracketFixture(dir);
         const declared = scenario === 'no declared phases' ? [] : scenario === 'gap' ? ['03', '01'] : ['01', '02'];
@@ -2191,9 +2197,9 @@ describe('#4304 M-1 bracket dependencies use declared milestone phases', () => {
         fs.appendFileSync(planning(dir, 'ROADMAP.md'),
           '\n```md\n### [CK.02] 04: Example\n```\n\n### [CK.02] 999: Icebox\n\n## [CK.03] v3.0 — Future\n\n### [CK.03] 05: Future\n');
         let reservationDir = dir;
-        if (scenario === 'sibling-worktree reservation') {
-          reservationDir = path.join(dir, 'sibling');
-          gitOrThrow(['worktree', 'add', '--detach', reservationDir, 'HEAD'], { cwd: dir });
+        if (sibling) {
+          // A second checkout of the same repository: phase allocation reads every checkout the repository lists.
+          reservationDir = openCheckout(fossilFixtures.get(dir), 'sibling');
           writeEmptyBracketFixture(reservationDir);
           fs.appendFileSync(planning(reservationDir, 'ROADMAP.md'), '\n### [CK.02] 05: Reserved\n');
         } else {
@@ -2203,7 +2209,7 @@ describe('#4304 M-1 bracket dependencies use declared milestone phases', () => {
         const args = command === 'add'
           ? ['phase', 'add', 'New Work']
           : ['phase', 'add-batch', '--descriptions', '["New Work","Following Work"]'];
-        const out = run(args, dir);
+        const out = sibling ? withFossilEnv(fossilFixtures.get(dir), () => run(args, dir)) : run(args, dir);
         const phases = command === 'add' ? [out] : out.phases;
         assert.deepEqual(phases.map((phase) => phase.phase_number), command === 'add' ? [6] : [6, 7]);
         const roadmap = fs.readFileSync(planning(dir, 'ROADMAP.md'), 'utf8');

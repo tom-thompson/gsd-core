@@ -409,10 +409,10 @@ describe('#2544 regression: install must not clobber the config-root package.jso
     // Actually require a staged CommonJS helper. Without a marker inside
     // hooks/, the walk-up lands on the user's "type": "module" and this throws
     // ERR_REQUIRE_ESM / "require is not defined" — the regression AC3 forbids.
-    const target = path.join(root, 'hooks', 'lib', 'git-cmd.js');
-    assert.ok(fs.existsSync(target), 'hooks/lib/git-cmd.js must be staged');
+    const target = path.join(root, 'hooks', 'lib', 'vcs-cmd.js');
+    assert.ok(fs.existsSync(target), 'hooks/lib/vcs-cmd.js must be staged');
     const probe = runNode(
-      ['-e', `const m = require(${JSON.stringify(target)}); if (typeof m.isGitSubcommand !== 'function') { throw new Error('unexpected exports'); } console.log('loaded');`],
+      ['-e', `const m = require(${JSON.stringify(target)}); if (typeof m.isVcsSubcommand !== 'function') { throw new Error('unexpected exports'); } console.log('loaded');`],
       { cwd: root },
     );
     assert.equal(

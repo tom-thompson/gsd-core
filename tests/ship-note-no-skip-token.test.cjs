@@ -4,12 +4,12 @@
  * #6173 — the ship-note commit written by ship.md's track_shipping step must
  * not carry a CI skip token.
  *
- * GitHub honors the skip tokens anywhere in a commit message, and a squash
- * (default message) or rebase merge copies the PR branch's commit messages onto
- * the default branch, where the token suppresses the merge push's workflow runs.
- * Without the token there is no wedge to recover from, so the empty recovery
- * commit and the mergeStateStatus polling (#2783) that existed only for it are
- * gone too. One docs-only pipeline on the PR branch is accepted.
+ * CI hosts honor the skip tokens anywhere in a commit message; on the default
+ * branch the token would suppress the runs the merge should trigger. Without the
+ * token there is no wedge to recover from, so the empty recovery commit and the
+ * mergeStateStatus polling (#2783) that existed only for it are gone too. After
+ * the Fossil port the ship-note is committed on the default branch and synced
+ * with `gsd_run vcs sync` (there is no PR branch to push onto).
  */
 
 const { test, describe } = require('node:test');
@@ -42,13 +42,13 @@ function extractTrackShippingScript() {
   const blocks = scanFencedBlocks(lines)
     .filter((b) => b.closeLineIdx !== -1 && (b.infoString || '').trim() === 'bash')
     .map((b) => lines.slice(b.openLineIdx + 1, b.closeLineIdx).join('\n'));
-  assert.ok(blocks.some((block) => block.includes('git push')), 'track_shipping must contain an executable bash block that pushes the ship-note');
-  // Every bash block of the step, in order: the activity-line update, then the commit and push.
+  assert.ok(blocks.some((block) => block.includes('vcs sync')), 'track_shipping must contain an executable bash block that syncs the ship-note');
+  // Every bash block of the step, in order: the activity-line update, then the commit and sync.
   return blocks.join('\n');
 }
 
-// Runs the step's bash block with gsd_run / git / gh stubbed; records every call.
-function runTrackShipping({ failPush = false } = {}) {
+// Runs the step's bash block with gsd_run / fossil / git / gh stubbed; records every call.
+function runTrackShipping({ failSync = false, remote = 'https://example.invalid/repo' } = {}) {
   const tmpDir = createTempDir('gsd-ship-note-');
   const callsPath = path.join(tmpDir, 'calls.log');
   try {
@@ -56,8 +56,9 @@ function runTrackShipping({ failPush = false } = {}) {
     const preamble = [
       // `query planning.inspect --pick generated_from.planning_root` returns the fixture's absolute
       // `.planning` dir (#5861); every call is recorded.
-      'gsd_run() { printf "gsd_run %s\\n" "$*" >> "$CALLS"; if [ "$2" = "planning.inspect" ]; then printf "%s" "$PWD/.planning"; fi; }',
-      'git() { printf "git %s\\n" "$*" >> "$CALLS"; if [ "$1" = push ] && [ -n "$FAIL_PUSH" ]; then return 1; fi; }',
+      'gsd_run() { printf "gsd_run %s\\n" "$*" >> "$CALLS"; if [ "$2" = "planning.inspect" ]; then printf "%s" "$PWD/.planning"; fi; if [ "$1 $2" = "vcs sync" ] && [ -n "$FAIL_SYNC" ]; then return 1; fi; }',
+      'fossil() { printf "fossil %s\\n" "$*" >> "$CALLS"; }',
+      'git() { printf "git %s\\n" "$*" >> "$CALLS"; }',
       'gh() { printf "gh %s\\n" "$*" >> "$CALLS"; }',
     ].join('\n');
     const result = spawnSync('bash', ['-c', `${preamble}\n${extractTrackShippingScript()}`], {
@@ -67,10 +68,11 @@ function runTrackShipping({ failPush = false } = {}) {
       env: {
         ...process.env,
         CALLS: callsPath,
-        FAIL_PUSH: failPush ? '1' : '',
+        FAIL_SYNC: failSync ? '1' : '',
+        REMOTE_URL: remote,
         CURRENT_BRANCH: 'fix/ship-note',
+        BASE_BRANCH: 'trunk',
         PHASE_NUMBER: '7',
-        PR_NUMBER: '123',
         padded_phase: '07',
       },
     });
@@ -91,7 +93,7 @@ describe('#6173 ship.md track_shipping ship-note carries no CI skip token', () =
       assert.match(`docs: ship-note ${token}`, SKIP_TOKEN_RE);
       assert.match(`docs: ship-note ${token.toUpperCase()}`, SKIP_TOKEN_RE);
     }
-    assert.doesNotMatch('docs(07): ship phase 7 — PR #123', SKIP_TOKEN_RE);
+    assert.doesNotMatch('docs(07): ship phase 7 to trunk', SKIP_TOKEN_RE);
   });
 
   test('track_shipping and the following step remain outside balanced code fences', () => {
@@ -107,32 +109,39 @@ describe('#6173 ship.md track_shipping ship-note carries no CI skip token', () =
 });
 
 describe('#6173 executing track_shipping', { skip: process.platform === 'win32' }, () => {
-  test('commits the ship-note without a skip token, with phase and PR number, and pushes it', () => {
+  test('commits the ship-note without a skip token, with phase and target branch, and syncs it', () => {
     const { calls } = runTrackShipping();
     const commits = calls.filter((c) => c.startsWith('gsd_run query commit '));
     assert.strictEqual(commits.length, 1, `expected exactly one ship-note commit; calls: ${calls.join(' | ')}`);
     assert.doesNotMatch(commits[0], SKIP_TOKEN_RE);
-    assert.match(commits[0], /^gsd_run query commit docs\(07\): ship phase 7 .*PR #123 --files /);
+    assert.match(commits[0], /^gsd_run query commit docs\(07\): ship phase 7 to trunk --files /);
     assert.match(commits[0], /--files \S*\/\.planning\/STATE\.md$/);
-    const pushIdx = calls.indexOf('git push origin fix/ship-note');
-    assert.notStrictEqual(pushIdx, -1, `the ship-note must still be pushed to the PR branch; calls: ${calls.join(' | ')}`);
-    // #2138: the push only carries the ship-note if it follows the commit; the activity line is written before both.
+    const pushIdx = calls.indexOf('gsd_run vcs sync');
+    assert.notStrictEqual(pushIdx, -1, `the ship-note must be synced to the remote; calls: ${calls.join(' | ')}`);
+    // #2138: the sync only carries the ship-note if it follows the commit; the activity line is written before both.
     const stateIdx = calls.findIndex((c) => c.startsWith('gsd_run query state.update ') && c.includes('Last Activity'));
     const commitIdx = calls.indexOf(commits[0]);
     assert.ok(stateIdx !== -1 && stateIdx < commitIdx && commitIdx < pushIdx,
-      `order must be state.update, then commit, then push; calls: ${calls.join(' | ')}`);
+      `order must be state.update, then commit, then sync; calls: ${calls.join(' | ')}`);
   });
 
-  test('a failed push leaves the commit in place, warns and does not fail the step (control)', () => {
-    const { calls, stdout } = runTrackShipping({ failPush: true });
+  test('a failed sync leaves the commit in place, warns and does not fail the step (control)', () => {
+    const { calls, stdout } = runTrackShipping({ failSync: true });
     assert.strictEqual(calls.filter((c) => c.startsWith('gsd_run query commit ')).length, 1);
-    assert.match(stdout, /track_shipping: ship-note push failed — it is local-only; rerun: git push origin fix\/ship-note/);
+    assert.match(stdout, /track_shipping: ship-note sync failed — it is local-only; rerun: gsd_run vcs sync/);
   });
 
-  test('issues no recovery commit and never queries the PR merge state', () => {
+  test('with no remote configured, commits the ship-note and skips the sync', () => {
+    const { calls } = runTrackShipping({ remote: '' });
+    assert.strictEqual(calls.filter((c) => c.startsWith('gsd_run query commit ')).length, 1);
+    assert.ok(!calls.includes('gsd_run vcs sync'), `no sync without a remote; calls: ${calls.join(' | ')}`);
+  });
+
+  test('issues no recovery commit and never queries a merge state', () => {
     const { calls } = runTrackShipping();
     assert.deepStrictEqual(calls.filter((c) => c.startsWith('gh ')), [], 'no gh polling');
     assert.deepStrictEqual(calls.filter((c) => c.startsWith('git commit')), [], 'no direct git commit (recovery)');
+    assert.deepStrictEqual(calls.filter((c) => c.startsWith('fossil commit')), [], 'no direct fossil commit (recovery)');
     assert.ok(!calls.some((c) => c.includes('--allow-empty')), 'no empty recovery commit');
   });
 });

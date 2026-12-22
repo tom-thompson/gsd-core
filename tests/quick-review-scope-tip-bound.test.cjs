@@ -21,9 +21,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile, commitAll } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempDir, cleanup } = require('./helpers.cjs');
 
 const WORKFLOW_PATH = path.join(__dirname, '..', 'gsd-core', 'workflows', 'quick.md');
 const TOOLS_PATH = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
@@ -42,19 +42,9 @@ function extractFirstBashBlockAfter(content, startAnchor, stopAnchor) {
   return region.slice(fenceStart + '```bash'.length, fenceEnd);
 }
 
-function seedFixtureRepo(dir) {
-  gitOrThrow(['init', '-q'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['config', 'user.email', 't@example.com'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['config', 'user.name', 'T'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['config', 'commit.gpgsign', 'false'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-}
-
-function writeAndCommit(dir, relPath, content, message) {
-  const abs = path.join(dir, relPath);
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  fs.writeFileSync(abs, content);
-  gitOrThrow(['add', '-A'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['commit', '-q', '-m', message], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
+function writeAndCommit(fx, relPath, content, message) {
+  writeFile(fx, relPath, content);
+  commitAll(fx, message, [relPath]);
 }
 
 // Matches the issue's own fixture exactly: init, then the quick task's own
@@ -62,16 +52,15 @@ function writeAndCommit(dir, relPath, content, message) {
 // commit landing on the same tree before the review step runs.
 const QUICK_ID = '260906-abc';
 
-function buildFixture(tmpDir) {
-  seedFixtureRepo(tmpDir);
-  writeAndCommit(tmpDir, 'README.md', '# init\n', 'chore: init');
-  writeAndCommit(tmpDir, 'src/quick-a.js', 'quick-a\n', `feat(quick-${QUICK_ID}): the quick task's own work`);
-  writeAndCommit(tmpDir, 'src/interleaved.js', 'interleaved\n', 'fix: an unrelated commit interleaved inside the task window');
-  writeAndCommit(tmpDir, 'src/quick-b.js', 'quick-b\n', `feat(quick-${QUICK_ID}): the quick task's second commit`);
-  writeAndCommit(tmpDir, 'src/unrelated.js', 'unrelated\n', 'fix: an unrelated commit from another session on the shared tree');
+function buildFixture(fx) {
+  writeAndCommit(fx, 'src/quick-a.js', 'quick-a\n', `feat(quick-${QUICK_ID}): the quick task's own work`);
+  writeAndCommit(fx, 'src/interleaved.js', 'interleaved\n', 'fix: an unrelated commit interleaved inside the task window');
+  writeAndCommit(fx, 'src/quick-b.js', 'quick-b\n', `feat(quick-${QUICK_ID}): the quick task's second commit`);
+  writeAndCommit(fx, 'src/unrelated.js', 'unrelated\n', 'fix: an unrelated commit from another session on the shared tree');
 }
 
-function runScopingFence(tmpDir) {
+function runScopingFence(fx) {
+  const tmpDir = fx.main;
   const content = fs.readFileSync(WORKFLOW_PATH, 'utf-8');
   const fence = extractFirstBashBlockAfter(content, "**Scope files from executor's commits:**", '**Invoke review:**');
 
@@ -92,6 +81,7 @@ function runScopingFence(tmpDir) {
 
   const result = spawnSync('bash', [scriptPath], {
     cwd: tmpDir,
+    env: { ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user },
     encoding: 'utf8',
     timeout: GIT_FIXTURE_TIMEOUT_MS,
   });
@@ -112,21 +102,21 @@ describe('#4466 / #5164: quick.md review scoping is the union of the quick task\
   test('the fence asks the evaluation-scope resolver and derives no commit range of its own', () => {
     assert.ok(/gsd_run check evaluation-scope --quick "\$\{quick_id\}"/.test(fence), 'the scoping fence must call the resolver for the quick task');
     assert.ok(!/\.\.\s*(?:HEAD|\$\{)/.test(fence), 'the scoping fence must not diff a base..tip range');
-    assert.ok(!/git (?:diff|log)/.test(fence), 'the scoping fence must not run its own git diff / git log');
+    assert.ok(!/(?:git|fossil) (?:diff|log|timeline)/.test(fence), 'the scoping fence must not run its own diff / log');
   });
 
-  test('real execution: unrelated commits — interleaved inside the window or landed later — are excluded from scope (issue #4466 repro)', () => {
-    const tmpDir = fs.realpathSync.native(createTempDir('gsd-4466-'));
+  test('real execution: unrelated commits — interleaved inside the window or landed later — are excluded from scope (issue #4466 repro)', { skip: skipUnless('fossil') }, () => {
+    const fx = createFossilRepo({ prefix: 'gsd-4466-' });
     try {
-      buildFixture(tmpDir);
-      const { files, diagnostics } = runScopingFence(tmpDir);
+      buildFixture(fx);
+      const { files, diagnostics } = runScopingFence(fx);
       assert.deepEqual(
         files,
         ['src/quick-a.js', 'src/quick-b.js'],
         `quick task's review scope must be exactly its own commits' files, got: ${JSON.stringify(files)}\ndiagnostics:\n${diagnostics || '(none)'}`,
       );
     } finally {
-      cleanup(tmpDir);
+      cleanupFossilRepo(fx);
     }
   });
 });

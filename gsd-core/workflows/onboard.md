@@ -30,7 +30,7 @@ Parse JSON fields from `INIT`:
 - `is_brownfield`, `fast_mode`, `has_codebase_map`, `has_fast_codebase_map`
 - `missing_codebase_map_files`, `missing_fast_codebase_map_files`
 - `has_docs_candidates`, `doc_candidate_count`, `onboarding_summary_exists`
-- `commit_docs`, `text_mode`, `has_git`, `git_worktree_root`, `in_nested_subdir`
+- `commit_docs`, `text_mode`, `has_git`, `git_worktree_root`, `in_nested_subdir` (`has_git` and `git_worktree_root` keep their historical names: they report whether the directory is inside a Fossil checkout and that checkout's root)
 - `response_language`
 
 **If `response_language` is set:** All user-facing output of this workflow — narration between tool calls, status updates, progress notes, findings, questions, prompts, and explanations — MUST be presented in `{response_language}`. Technical terms, code, file paths, and subagent prompts stay in English — only user-facing output is translated.
@@ -39,7 +39,15 @@ Set:
 - `TEXT_MODE=true` if `--text` is present or `text_mode` is true. When `TEXT_MODE` is active, replace every `AskUserQuestion` call below with a plain-text numbered list and ask the user to type their choice number — required for non-Claude runtimes (OpenAI Codex, Antigravity, etc.) where `AskUserQuestion` is not available.
 - `ONBOARDING_ROOT={git_worktree_root || _GSD_RUNTIME_ROOT}`.
 
-If `has_git` and `in_nested_subdir` are true, warn that onboarding artifacts belong to the outer worktree at `git_worktree_root`. Do not run `git init`.
+If `has_git` and `in_nested_subdir` are true, warn that onboarding artifacts belong to the outer checkout root at `git_worktree_root`. Do not run `fossil init` or `fossil open`.
+
+If `has_git` is false, the codebase has no Fossil checkout yet. Run `INIT_REPO=$(gsd_run vcs init-project)`, which creates `<parent>/<name>.fossil` beside the project and opens it here without changing any file, then branch on `action`:
+- `created`: continue with `ONBOARDING_ROOT` set to its `checkout_root`.
+- `git_project`: an existing git project. GSD does not run git and created nothing. Show `migration_hint` (`git fast-export --all | fossil import --git <repo> && fossil open --keep <repo>`) and ask whether the user will import the history themselves and re-run `/gsd:onboard`, or start an empty repository (`gsd_run vcs init-project --ignore-git`).
+- `repository_exists`: ask whether to open it (`--use-existing`) or name another file (`--repository <path>` / `--repo-dir <dir>`).
+- `ok: false`: show `reason` and stop.
+
+Once a checkout exists (new or already present), install the ticket schema as `/gsd:tickets` apply does: `TICKET_CHECK=$(gsd_run tickets check) || true`; when `schema.installed` is null, run `gsd_run tickets apply` and report the result. A failure is reported but never fatal (`/gsd:tickets` can install it later), and an outdated schema is left for `/gsd:tickets` to migrate.
 
 ## 2. Execute `next_action`
 
@@ -53,7 +61,7 @@ If `next_action.kind == "map-codebase"`:
 {next_action.reason}
 Missing map files: {fast_mode ? missing_fast_codebase_map_files : missing_codebase_map_files}
 
-1. Map codebase first — run {next_action.command} from worktree root {ONBOARDING_ROOT} (Recommended)
+1. Map codebase first — run {next_action.command} from checkout root {ONBOARDING_ROOT} (Recommended)
 2. Skip mapping — continue with weaker onboarding context
 
 Enter number:
@@ -63,17 +71,17 @@ Enter number:
   - header: "Codebase"
   - question: "{next_action.reason} Map it first?"
   - options:
-    - "Map codebase first" — Run `{next_action.command}` from worktree root `{ONBOARDING_ROOT}` (Recommended)
+    - "Map codebase first" — Run `{next_action.command}` from checkout root `{ONBOARDING_ROOT}` (Recommended)
     - "Skip mapping" — Continue with weaker onboarding context
 
 If the user chooses mapping, do not nest the interactive workflow. Print:
 
 ```text
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {next_action.command}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit. If the user skips mapping:
@@ -98,11 +106,11 @@ Exit.
 ```text
 Skipping codebase mapping may give downstream steps weaker context, but existing ADR/PRD/SPEC/RFC documents should still be ingested before {handoff_commands.new_project}.
 
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {handoff_commands.ingest_docs}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit.
@@ -112,11 +120,11 @@ Exit.
 ```text
 Skipping codebase mapping may give {handoff_commands.new_project} weaker context.
 
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {handoff_commands.new_project}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit.
@@ -131,7 +139,7 @@ If `next_action.kind == "ingest-docs"`:
 {next_action.reason}
 Detected {doc_candidate_count} possible ADR/PRD/SPEC/RFC document(s).
 
-1. Ingest docs first — run {next_action.command} from worktree root {ONBOARDING_ROOT} (Recommended)
+1. Ingest docs first — run {next_action.command} from checkout root {ONBOARDING_ROOT} (Recommended)
 2. Skip docs ingest — continue to {handoff_commands.new_project}
 
 Enter number:
@@ -141,17 +149,17 @@ Enter number:
   - header: "Docs"
   - question: "Detected {doc_candidate_count} possible ADR/PRD/SPEC/RFC document(s). Ingest them first?"
   - options:
-    - "Ingest docs first" — Run `{next_action.command}` from worktree root `{ONBOARDING_ROOT}` (Recommended)
+    - "Ingest docs first" — Run `{next_action.command}` from checkout root `{ONBOARDING_ROOT}` (Recommended)
     - "Skip docs ingest" — Continue to `{handoff_commands.new_project}`
 
 If the user chooses ingest, print:
 
 ```text
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {next_action.command}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit. If the user skips docs ingest, print:
@@ -159,11 +167,11 @@ Exit. If the user skips docs ingest, print:
 ```text
 Skipping docs ingest may omit existing ADR/PRD/SPEC/RFC context from {handoff_commands.new_project}.
 
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {handoff_commands.new_project}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit.
@@ -175,11 +183,11 @@ If `next_action.kind == "complete-map-before-new-project"`, print:
 ```text
 {next_action.reason}
 
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {next_action.command}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit.
@@ -191,11 +199,11 @@ If `next_action.kind == "new-project"`, print:
 ```text
 {next_action.reason}
 
-Run from worktree root {ONBOARDING_ROOT}:
+Run from checkout root {ONBOARDING_ROOT}:
 
 {next_action.command}
 
-Then rerun {handoff_commands.onboard} from the same worktree root.
+Then rerun {handoff_commands.onboard} from the same checkout root.
 ```
 
 Exit.

@@ -7,36 +7,43 @@
  * Goal says "interface" and whose commits touch a weak-signal file (an `.html` fixture, a Python file
  * under a `ui/` directory) was halted at `execute:wave:post` after the plan gate had cleared it.
  *
- * Real git repositories, real gate modules; the verdict fields are asserted, not their prose.
+ * Real Fossil repositories, real gate modules; the verdict fields are asserted, not their prose.
  */
 
-const { describe, test, after } = require('node:test');
+const { describe, test, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { cleanup, createTempDir } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { computeUiSafetyGate } = require('../gsd-core/bin/lib/gate-ui-safety.cjs');
 const { computeUiPlanGate } = require('../gsd-core/bin/lib/check-command-router.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
-const GIT_ENV = {
-  ...process.env,
-  GIT_AUTHOR_NAME: 'Test',
-  GIT_AUTHOR_EMAIL: 'test@test.com',
-  GIT_COMMITTER_NAME: 'Test',
-  GIT_COMMITTER_EMAIL: 'test@test.com',
-};
+const FOSSIL_SKIP = skipUnless('fossil');
 const FRONTEND_GOAL = 'Expose an interface for the nightly report.';
 const BACKEND_GOAL = 'Build the backend API endpoints only.';
 const PY = 'def handler():\n    return 1\n';
 
-const tmpDirs = [];
-after(() => { for (const d of tmpDirs) { try { cleanup(d); } catch { /* best-effort */ } } });
+// The gates spawn fossil with the inherited env: FOSSIL_HOME/FOSSIL_USER point at a fixture for the test.
+const fixtures = [];
+let savedEnv = null;
+afterEach(() => {
+  if (savedEnv) {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    savedEnv = null;
+  }
+  while (fixtures.length > 0) cleanupFossilRepo(fixtures.pop());
+});
 
-function git(dir, ...args) {
-  return gitOrThrow(args, { cwd: dir, env: GIT_ENV });
+/** Add every new file (dotfiles included) and commit the checkout's changes. */
+function commitAllChanges(fx, message) {
+  fossilOrThrow(fx, ['addremove', '--dotfiles']);
+  fossilOrThrow(fx, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash', '--allow-empty']);
 }
 
 function write(dir, rel, content) {
@@ -46,26 +53,26 @@ function write(dir, rel, content) {
 }
 
 /**
- * A git project for phase 1. Commit 1 holds the planning files and `rootFiles`; commit 2 adds
+ * A Fossil project for phase 1. Commit 1 holds the planning files and `rootFiles`; commit 2 adds
  * `phaseFiles` (the phase's own work). The phase carries a committed PLAN so the evaluation-scope
  * resolver can anchor the phase at a commit.
  */
 function project({ goal = FRONTEND_GOAL, rootFiles = {}, phaseFiles = {}, uiSpec = false } = {}) {
-  const dir = createTempDir('gsd-5646-');
-  tmpDirs.push(dir);
-  git(dir, 'init');
-  git(dir, 'config', 'commit.gpgsign', 'false');
+  const fx = createFossilRepo({ prefix: 'gsd-5646-' });
+  fixtures.push(fx);
+  if (!savedEnv) savedEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fx.home;
+  process.env.FOSSIL_USER = fx.user;
+  const dir = fx.main;
   write(dir, '.planning/config.json', '{}');
   write(dir, '.planning/ROADMAP.md', `## Phase 1: Report\n\n${goal}\n`);
   write(dir, '.planning/phases/01-phase/01-01-PLAN.md', '# Plan\n');
   if (uiSpec) write(dir, '.planning/phases/01-phase/01-UI-SPEC.md', '# UI Spec\n');
   write(dir, 'README.md', '# Project\n');
   for (const [rel, content] of Object.entries(rootFiles)) write(dir, rel, content);
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '-m', 'initial');
+  commitAllChanges(fx, 'initial');
   for (const [rel, content] of Object.entries(phaseFiles)) write(dir, rel, content);
-  git(dir, 'add', '-A');
-  git(dir, 'commit', '--allow-empty', '-m', 'phase work');
+  commitAllChanges(fx, 'phase work');
   return dir;
 }
 
@@ -76,7 +83,7 @@ const REACT_PACKAGE = { 'package.json': JSON.stringify({ name: 'fixture', depend
 const SWIFTUI = { 'Sources/ContentView.swift': 'import SwiftUI\nstruct ContentView: View {}\n' };
 const BROKEN_PACKAGE = { 'package.json': '{ not json' };
 
-describe('ui-safety-gate requires static frontend evidence, as ui-plan-gate does (#5646)', () => {
+describe('ui-safety-gate requires static frontend evidence, as ui-plan-gate does (#5646)', { skip: FOSSIL_SKIP }, () => {
   test('a Python-only phase with an .html fixture does not block (#5646)', () => {
     const dir = project({ phaseFiles: { ...HTML_FIXTURE, 'src/app.py': PY } });
     const r = computeUiSafetyGate(resolveProjectContext(dir), '1');

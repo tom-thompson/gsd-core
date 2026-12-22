@@ -1,6 +1,6 @@
 # Como conduzir o GSD Core a partir de uma issue do rastreador
 
-**Objetivo:** Levar uma única issue bem delimitada do GitHub, Linear ou Jira por todo o pipeline do GSD — desde o workspace isolado até o PR mesclado — usando apenas comandos já existentes no GSD Core, sem scripts customizados ou integrações com rastreadores.
+**Objetivo:** Levar uma única issue bem delimitada do GitHub, Linear ou Jira por todo o pipeline do GSD — desde o workspace isolado até a mesclagem em `trunk` — usando apenas comandos já existentes no GSD Core, sem scripts customizados ou integrações com rastreadores.
 
 **Pré-requisitos:** GSD Core está instalado. A issue tem escopo delimitado, critérios de aceitação observáveis e nenhum bloqueador upstream.
 
@@ -31,7 +31,7 @@ Copie a URL da issue do rastreador. Você irá colá-la no `CONTEXT.md` no Passo
 
 ## Passo 2: Criar um workspace isolado
 
-Cada issue recebe seu próprio workspace — um git worktree com um diretório `.planning/` independente. Trabalhos parciais, planos abandonados e commits exploratórios ficam fora do `main`.
+Cada issue recebe seu próprio workspace — um checkout Fossil adicional com um diretório `.planning/` independente. Trabalhos parciais, planos abandonados e check-ins exploratórios ficam fora do `trunk`.
 
 ```bash
 /gsd-workspace --new --name my-issue-slug --repos . --strategy worktree
@@ -124,20 +124,20 @@ Trate `verification_failed` como um bloqueador mesmo quando o código parece cor
 
 ## Passo 7: Revisar e publicar
 
-Execute uma revisão de código antes de abrir o PR:
+Execute uma revisão de código antes de mesclar em `trunk`:
 
 ```bash
 /gsd-code-review N
 /gsd-code-review N --fix
 ```
 
-Em seguida, crie o PR:
+Em seguida, entregue (mescla em `trunk` + `fossil sync`; o Fossil não tem PRs):
 
 ```bash
 /gsd-ship N
 ```
 
-O GSD monta o corpo do PR a partir dos seus artefatos de planejamento: objetivo da fase, resumo das mudanças, requisitos atendidos, status de verificação e decisões-chave. Inclua `Closes #NNN` ou `Fixes #NNN` no corpo do PR (ou configure via `/gsd-config`) para que a issue do rastreador seja fechada automaticamente quando o PR for mesclado.
+O GSD monta a nota de entrega (comentário do check-in de mesclagem) a partir dos seus artefatos de planejamento: objetivo da fase, resumo das mudanças, requisitos atendidos, status de verificação e decisões-chave. Inclua a referência à issue (por exemplo `Closes #NNN`) na nota (ou configure via `/gsd-config`) para que a issue do rastreador seja fechada automaticamente quando o PR for mesclado.
 
 ---
 

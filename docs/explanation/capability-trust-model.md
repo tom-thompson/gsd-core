@@ -331,12 +331,9 @@ whose bytes were verified against a commitment from one that was not
 ([#3514](https://github.com/open-gsd/gsd-core/issues/3514)). A computed
 sha512 of what was actually fetched is still recorded in the ledger at
 install, so a later `trust` inspection shows exactly which bytes landed.
-Prompt claims are exact per kind: a sha512 `--integrity` pin renders as
-*supplied and verified*, a git source checked out at a `#sha:<commit>` ref
-renders as *pinned to a git commit* (never as a sha512 pin — none was
-supplied). A `#sha:<branch>` value is rejected: typed SHA pins require a complete
-40- or 64-hex object ID. The remote must permit fetching that object ID; a refusal
-fails the install, and typed pins never use a shallow-clone fallback.
+A sha512 `--integrity` pin renders as *supplied and verified*. Git sources
+are no longer supported (GSD manages Fossil projects only): a git spec is
+refused before any fetch or consent prompt.
 
 ### Fetch-host denylist
 
@@ -410,7 +407,7 @@ implicit trust in the GSD namespace.
 Teams or enterprises that want to constrain which capability sources are
 permissible set `capabilities.strict_known_registries` in config. Its semantics:
 
-- **unset / `null`** *(default)* — permissive: external installs (git / npm /
+- **unset / `null`** *(default)* — permissive: external installs (npm /
   tarball) are allowed, each still passing the consent + integrity gate. Local
   filesystem installs are always allowed.
 - **`[]`** *(explicit empty array)* — lockdown: **all external installs are
@@ -541,7 +538,7 @@ a gatekeeper for an unbounded tail of stack-specific and house-style
 capabilities, and replicates exactly the bottleneck that makes Obsidian's
 plugin system painful.
 
-The compromise: URL/git/npm/tarball import ships in 1.6.0 without a curated
+The compromise: URL/git/npm/tarball import ships in 1.6.0 (git sources were later removed by the Fossil port) without a curated
 registry. Whether GSD later operates or advertises a community registry is an
 open question (PRD-1244 §8). If it does, the intent is to separate "official"
 (curated) from "community" (consented-but-not-reviewed) tiers, mirroring the

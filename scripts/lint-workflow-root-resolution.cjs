@@ -4,15 +4,16 @@
 /**
  * lint-workflow-root-resolution.cjs (ADR-4908 §6, #6047): the shell half of the
  * `local/no-raw-root-resolution` ratchet. Workflows are Markdown that agents execute, so
- * ESLint never sees them. A workflow asks the Project Context seam for a root with
- * `gsd_run query project-context --raw` (worktree root) or `--pick gitCommonDir`; it does not
- * spell `git rev-parse --show-toplevel` / `--git-common-dir` itself.
- *
+ * ESLint never sees them. A workflow asks `gsd_run query project-context --raw` or `gsd_run vcs root --raw`
+ * for a root; it never parses `fossil info`'s `local-root:` itself, and the retired git spellings
+ * (`git rev-parse --show-toplevel` / `--git-common-dir`) stay reported so they cannot return.
  * Scope: every `*.md` and `*.sh` under `gsd-core/workflows/`, except the launcher snippet.
  * Not reported: comment lines (first non-blank character `#`); the runtime-launcher
  * assignments (`_GSD_RUNTIME_ROOT=`, `_gsd_rt=`, `_GSD_RT=`), which locate the install that
- * provides `gsd_run` before any query can run; and ALLOWED_PROMPT_SITES, text a subagent
- * receives verbatim where `gsd_run` is not guaranteed to exist.
+ * provides `gsd_run` before any query can run; the cross-step handoff directory
+ * (`_GSD_HANDOFF=`), which must resolve the same key in every step, with or without
+ * `gsd_run`; and ALLOWED_PROMPT_SITES, text a subagent receives verbatim where `gsd_run` is
+ * not guaranteed to exist (currently none: executor prompts pin their root as a literal).
  * Known limit: line-oriented and literal. A command assembled at run time is not seen.
  */
 
@@ -22,38 +23,22 @@ const path = require('node:path');
 const WORKFLOWS_DIR = path.join('gsd-core', 'workflows');
 const LAUNCHER_SNIPPET = '_runtime-launcher.snippet.sh';
 
-const RAW_ROOT_QUERY = /\brev-parse\b[^\n]*--(?:show-toplevel|git-common-dir)\b/;
-const LAUNCHER_ASSIGNMENT = /(?:_GSD_RUNTIME_ROOT|_gsd_rt|_GSD_RT)=/;
+const RAW_ROOT_QUERY = /\brev-parse\b[^\n]*--(?:show-toplevel|git-common-dir)\b|\bfossil\s+(?:info|status)\b[^\n]*local-root/;
+const LAUNCHER_ASSIGNMENT = /(?:_GSD_RUNTIME_ROOT|_gsd_rt|_GSD_RT|_GSD_HANDOFF)=/;
 
 /** Subagent-prompt text that names the raw query. Each entry must still match a line. */
-const ALLOWED_PROMPT_SITES = Object.freeze([
-  Object.freeze({
-    file: 'gsd-core/workflows/execute-phase.md',
-    needle: 'PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)',
-    reason: 'required_reading line copied into a worktree-mode executor prompt; its own toplevel is its root',
-  }),
-  Object.freeze({
-    file: 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md',
-    needle: 'PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)',
-    reason: 'required_reading line inside the isolated-executor prompt; the executor has no gsd_run',
-  }),
-  Object.freeze({
-    file: 'gsd-core/workflows/execute-phase/steps/sequential-root-pin.md',
-    needle: 'PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)',
-    reason: 'names the prompt line the sequential dispatch replaces with a pinned literal',
-  }),
-]);
+const ALLOWED_PROMPT_SITES = Object.freeze([]);
 
 function isComment(line) {
   return line.trimStart().startsWith('#');
 }
 
-function allowedBy(relPath, line) {
-  return ALLOWED_PROMPT_SITES.find((site) => site.file === relPath && line.includes(site.needle));
+function allowedBy(relPath, line, sites = ALLOWED_PROMPT_SITES) {
+  return sites.find((site) => site.file === relPath && line.includes(site.needle));
 }
 
 /** The violations of one file: `[{ file, line, text }]`. */
-function scanText(text, relPath) {
+function scanText(text, relPath, sites = ALLOWED_PROMPT_SITES) {
   const found = [];
   const shellFile = relPath.endsWith('.sh');
   let inFence = false;
@@ -62,7 +47,7 @@ function scanText(text, relPath) {
     if (!RAW_ROOT_QUERY.test(line)) return;
     // A `#` line is a shell comment only in code; in Markdown prose it is a heading.
     const comment = (shellFile || inFence) && isComment(line);
-    if (comment || LAUNCHER_ASSIGNMENT.test(line) || allowedBy(relPath, line)) return;
+    if (comment || LAUNCHER_ASSIGNMENT.test(line) || allowedBy(relPath, line, sites)) return;
     found.push({ file: relPath, line: index + 1, text: line.trim().slice(0, 140) });
   });
   return found;
@@ -90,8 +75,8 @@ function scanRepo(root) {
 }
 
 /** Allowlist entries that no longer match a line: the list may only shrink. */
-function staleAllowlist(root) {
-  return ALLOWED_PROMPT_SITES.filter((site) => {
+function staleAllowlist(root, sites = ALLOWED_PROMPT_SITES) {
+  return sites.filter((site) => {
     const file = path.join(root, site.file);
     return !fs.existsSync(file) || !fs.readFileSync(file, 'utf8').split(/\r?\n/).some((l) => l.includes(site.needle));
   });

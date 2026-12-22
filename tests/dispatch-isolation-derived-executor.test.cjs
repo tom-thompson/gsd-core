@@ -15,9 +15,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { runGsdTools, createTempProject, createTempGitProject, homeSandboxEnv, cleanup, TOOLS_PATH } = require('./helpers.cjs');
-const { GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { runNode, runGit, formatSeamResult, OUTCOME } = require('./helpers/process-seam.cjs');
+const { runGsdTools, homeSandboxEnv, cleanup, TOOLS_PATH } = require('./helpers.cjs');
+const { runNode, formatSeamResult, OUTCOME } = require('./helpers/process-seam.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+const { openCheckout } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { SENTINEL_RELATIVE_PATH, SENTINEL_MAX_BYTES, readSentinel } = require('../hooks/lib/isolation-sentinel.js');
 const { REASON_CODE } = require('../hooks/lib/isolation-deny-reason.js');
 const guard = require('../hooks/gsd-agent-isolation-guard.js');
@@ -26,23 +28,42 @@ const cursor = require('../hooks/gsd-cursor-subagent-start.js');
 const HINTED = 'acme-rails-executor';
 const WRITTEN_AT = 1_000_000;
 const fresh = { now: () => WRITTEN_AT + 1000 };
-const FLAG_ARG = { isolation: 'worktree' };
+// Fossil port: each project is a real Fossil checkout; an executor dispatch is allowed only when
+// pinned (here through tool_input.cwd) to an executor checkout whose marker names the project.
+const FOSSIL = { skip: skipUnless('fossil') };
+const fixtures = new Map();
+function fossilProject(prefix) {
+  const fx = createFossilProject({ prefix, projectDoc: false });
+  fixtures.set(fx.dir, fx);
+  return fx.dir;
+}
+const fossilEnv = (root) => ({ FOSSIL_HOME: fixtures.get(root).home, FOSSIL_USER: fixtures.get(root).user });
+const dropProject = (root) => { if (fixtures.has(root)) cleanupFossilProject(fixtures.get(root)); };
+/** Tool-input extras pinning a dispatch to an executor checkout of `root`. */
+function pinnedArg(root) {
+  const fx = fixtures.get(root);
+  if (!fx.executor) {
+    fx.executor = openCheckout(fx, 'exec');
+    fs.writeFileSync(path.join(fx.executor, '.gsd-checkout.json'), JSON.stringify({ main: root, branch: 'gsd/x', plan: '02-01' }));
+  }
+  return { cwd: fx.executor };
+}
 const PHASE = '02';
 // Carries no canonical marker, so a dispatch is classified an executor dispatch only by the record.
 const PLAIN_PROMPT = 'Execute the plan.';
 
-describe('#6213 dispatch-isolation derives the recorded executor from the plan', () => {
+describe('#6213 dispatch-isolation derives the recorded executor from the plan', FOSSIL, () => {
   let root;
   let agentsDir;
   let env;
 
   before(() => {
-    root = createTempProject('gsd-derived-exec-');
+    root = fossilProject('gsd-derived-exec-');
     agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-derived-exec-agents-'));
     for (const name of [HINTED, 'gsd-verifier', 'gsd-executor']) {
       fs.writeFileSync(path.join(agentsDir, `${name}.md`), `---\nname: ${name}\n---\nbody\n`);
     }
-    env = { ...homeSandboxEnv(root), GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
+    env = { ...homeSandboxEnv(root), ...fossilEnv(root), GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
     fs.mkdirSync(path.join(root, '.planning', 'phases', '02-api'), { recursive: true });
   });
   // The tests share one fixture, and one of them records a forced `none`: a caller's decision that a later
@@ -52,7 +73,7 @@ describe('#6213 dispatch-isolation derives the recorded executor from the plan',
     cleanup(path.join(root, SENTINEL_RELATIVE_PATH));
     cleanup(path.join(root, '.gsd', 'dispatch-isolation'));
   });
-  after(() => { cleanup(root); cleanup(agentsDir); });
+  after(() => { dropProject(root); cleanup(agentsDir); });
 
   function setConfig(config) {
     fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude', ...config }));
@@ -150,7 +171,7 @@ describe('#6213 dispatch-isolation derives the recorded executor from the plan',
     }
   });
 
-  test('end to end: the CLI-written record makes the guard block the hinted Agent() without the flag', () => {
+  test('end to end: the CLI-written record makes the guard block the hinted Agent() without a checkout pin', () => {
     setConfig({});
     writePlan('01', `agent_hint: ${HINTED}`);
     assert.strictEqual(recordedFor('02-01'), HINTED);
@@ -161,8 +182,8 @@ describe('#6213 dispatch-isolation derives the recorded executor from the plan',
       tool_input: { subagent_type: subagentType, prompt: PLAIN_PROMPT, ...extra },
     }, { clock: fresh });
 
-    assert.strictEqual(decide(HINTED).action, 'block', 'hinted executor without the flag');
-    assert.strictEqual(decide(HINTED, FLAG_ARG).action, 'allow', 'hinted executor with the flag');
+    assert.strictEqual(decide(HINTED).action, 'block', 'hinted executor without a pin');
+    assert.strictEqual(decide(HINTED, pinnedArg(root)).action, 'allow', 'hinted executor pinned');
     const decideTexted = (subagentType, text) => guard.evaluateDispatch({
       tool_name: 'Agent', cwd: root, tool_input: { subagent_type: subagentType, prompt: text },
     }, { clock: fresh });
@@ -183,7 +204,7 @@ describe('#6213 dispatch-isolation derives the recorded executor from the plan',
   });
 });
 
-describe('#6213 a phase-level record, and a plan given without its phase, still name the hinted executor', () => {
+describe('#6213 a phase-level record, and a plan given without its phase, still name the hinted executor', FOSSIL, () => {
   const OTHER = 'acme-go-executor';
   const MARKER = `[gsd:dispatch phase="${PHASE}" plan="02-01"] Execute plan 01 of phase ${PHASE}.`;
   let root;
@@ -191,20 +212,15 @@ describe('#6213 a phase-level record, and a plan given without its phase, still 
   let env;
 
   before(() => {
-    root = createTempGitProject('gsd-phase-level-exec-');
-    // This branch re-derives the #683 base-check degrade on a query with no --plan (#4222): a git fixture
-    // with no fork base reads `fork-ref-unknown` and records `none`. Give it a fork base at HEAD, so the
-    // phase-level records stay on the natural capability these tests are about.
-    const forkBase = runGit(['update-ref', 'refs/remotes/origin/HEAD', 'HEAD'], { cwd: root, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-    assert.equal(forkBase.exitCode, 0, forkBase.stderr);
+    root = fossilProject('gsd-phase-level-exec-');
     agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-phase-level-exec-agents-'));
     for (const name of [HINTED, OTHER, 'gsd-verifier', 'gsd-executor']) {
       fs.writeFileSync(path.join(agentsDir, `${name}.md`), `---\nname: ${name}\n---\nbody\n`);
     }
-    env = { ...homeSandboxEnv(root), GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
+    env = { ...homeSandboxEnv(root), ...fossilEnv(root), GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
     setConfig({});
   });
-  after(() => { cleanup(root); cleanup(agentsDir); });
+  after(() => { dropProject(root); cleanup(agentsDir); });
 
   function setConfig(config) {
     fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude', ...config }));
@@ -259,7 +275,7 @@ describe('#6213 a phase-level record, and a plan given without its phase, still 
     assert.ok(!('executor_types' in body));
   });
 
-  test('end to end: the CLI-written phase-level record blocks the hinted Agent() without the flag and allows it with the flag', () => {
+  test('end to end: the CLI-written phase-level record blocks the hinted Agent() unpinned and allows it pinned', () => {
     const body = record(['--phase', PHASE]);
     assert.strictEqual(body.isolation, 'harness-worktree');
     // Seed the plan-scoped record by hand AFTER the phase-level write, with the same written_at, so
@@ -275,10 +291,10 @@ describe('#6213 a phase-level record, and a plan given without its phase, still 
       tool_name: 'Agent', cwd: root, tool_input: { subagent_type: subagentType, prompt, ...extra },
     }, { clock: fresh });
     const blocked = decide(HINTED);
-    assert.strictEqual(blocked.action, 'block', 'hinted executor without the flag');
-    assert.strictEqual(blocked.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING);
+    assert.strictEqual(blocked.action, 'block', 'hinted executor without a pin');
+    assert.strictEqual(blocked.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
     assert.strictEqual(decide(OTHER).action, 'block', 'every listed executor is guarded');
-    assert.strictEqual(decide(HINTED, FLAG_ARG).action, 'allow', 'hinted executor with the flag');
+    assert.strictEqual(decide(HINTED, pinnedArg(root)).action, 'allow', 'hinted executor pinned');
     assert.strictEqual(decide('gsd-executor').action, 'block', 'gsd-executor stays guarded');
     assert.strictEqual(decide('gsd-verifier').action, 'allow', 'a non-executor without the marker is not guarded');
     assert.strictEqual(decide(OTHER, {}, MARKER).action, 'block', 'marker-bearing dispatch');
@@ -333,9 +349,9 @@ describe('#6213 a phase-level record, and a plan given without its phase, still 
     const decide = (subagentType, extra = {}) => guard.evaluateDispatch({
       tool_name: 'Agent', cwd: root, tool_input: { subagent_type: subagentType, prompt: PLAIN_PROMPT, ...extra },
     }, { clock: fresh });
-    assert.strictEqual(decide(HINTED).action, 'block', 'hinted executor without the flag');
-    assert.strictEqual(decide(OTHER).action, 'block', 'a hinted executor of another phase, without the flag');
-    assert.strictEqual(decide(HINTED, FLAG_ARG).action, 'allow', 'with the flag');
+    assert.strictEqual(decide(HINTED).action, 'block', 'hinted executor without a pin');
+    assert.strictEqual(decide(OTHER).action, 'block', 'a hinted executor of another phase, without a pin');
+    assert.strictEqual(decide(HINTED, pinnedArg(root)).action, 'allow', 'pinned');
     assert.strictEqual(decide('gsd-verifier').action, 'allow', 'a non-executor is not guarded');
     setConfig({ workflow: { agent_hint_routing: false } });
     try {
@@ -367,7 +383,7 @@ describe('#6213 a phase-level record, and a plan given without its phase, still 
   });
 });
 
-describe('#6213 an executor_types list that cannot fit the record is truncated visibly', () => {
+describe('#6213 an executor_types list that cannot fit the record is truncated visibly', FOSSIL, () => {
   const COUNT = 40;
   const nn = (i) => String(i + 1).padStart(2, '0');
   const agentName = (i) => `acme-${nn(i)}-`.padEnd(128, 'x');
@@ -377,12 +393,7 @@ describe('#6213 an executor_types list that cannot fit the record is truncated v
   let env;
 
   before(() => {
-    root = createTempGitProject('gsd-phase-level-trunc-');
-    // This branch re-derives the #683 base-check degrade on a query with no --plan (#4222): a git fixture
-    // with no fork base reads `fork-ref-unknown` and records `none`. Give it a fork base at HEAD, so the
-    // phase-level records stay on the natural capability these tests are about.
-    const forkBase = runGit(['update-ref', 'refs/remotes/origin/HEAD', 'HEAD'], { cwd: root, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-    assert.equal(forkBase.exitCode, 0, forkBase.stderr);
+    root = fossilProject('gsd-phase-level-trunc-');
     agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-phase-level-trunc-agents-'));
     fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
     const phaseDir = path.join(root, '.planning', 'phases', '02-api');
@@ -395,9 +406,9 @@ describe('#6213 an executor_types list that cannot fit the record is truncated v
       const body = '<objective>\nDo it\n</objective>\n\n<tasks>\n<task type="auto"><name>t</name><action>x</action><done>y</done></task>\n</tasks>\n';
       fs.writeFileSync(path.join(phaseDir, `02-${nn(i)}-PLAN.md`), frontmatter + body);
     }
-    env = { ...process.env, ...homeSandboxEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
+    env = { ...process.env, ...homeSandboxEnv(root), ...fossilEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
   });
-  after(() => { cleanup(root); cleanup(agentsDir); });
+  after(() => { dropProject(root); cleanup(agentsDir); });
 
   function dispatch(args) {
     const r = runNode([TOOLS_PATH, 'dispatch-isolation', '--raw', ...args], { cwd: root, env });
@@ -461,23 +472,23 @@ describe('#6213 an executor_types list that cannot fit the record is truncated v
   });
 });
 
-describe('#6213 the routing block prints only an executor name the record can carry', () => {
+describe('#6213 the routing block prints only an executor name the record can carry', FOSSIL, () => {
   const UNRECORDABLE = ['_acme-exec', '.acme', 'acme exec', `a${'b'.repeat(128)}`];
   let root;
   let agentsDir;
   let env;
 
   before(() => {
-    root = createTempGitProject('gsd-unrecordable-exec-');
+    root = fossilProject('gsd-unrecordable-exec-');
     agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-unrecordable-exec-agents-'));
     for (const name of [...UNRECORDABLE, 'gsd-executor']) {
       fs.writeFileSync(path.join(agentsDir, `${name}.md`), `---\nname: ${name}\n---\nbody\n`);
     }
     fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
     fs.mkdirSync(path.join(root, '.planning', 'phases', '02-api'), { recursive: true });
-    env = { ...process.env, ...homeSandboxEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
+    env = { ...process.env, ...homeSandboxEnv(root), ...fossilEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
   });
-  after(() => { cleanup(root); cleanup(agentsDir); });
+  after(() => { dropProject(root); cleanup(agentsDir); });
 
   function tools(args) {
     const r = runNode([TOOLS_PATH, ...args], { cwd: root, env });
@@ -510,7 +521,7 @@ describe('#6213 the routing block prints only an executor name the record can ca
   });
 });
 
-describe('#6213 the executor_types byte budget and entry cap (limit-1 / limit / limit+1)', () => {
+describe('#6213 the executor_types byte budget and entry cap (limit-1 / limit / limit+1)', FOSSIL, () => {
   const nn = (i) => String(i + 1).padStart(2, '0');
   const ENTRY_MIN = 8; // `acme-NN-`
   let root;
@@ -519,14 +530,14 @@ describe('#6213 the executor_types byte budget and entry cap (limit-1 / limit / 
   let baseBytes;
 
   before(() => {
-    root = createTempGitProject('gsd-budget-exec-');
+    root = fossilProject('gsd-budget-exec-');
     agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-budget-exec-agents-'));
     fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
-    env = { ...process.env, ...homeSandboxEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
+    env = { ...process.env, ...homeSandboxEnv(root), ...fossilEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(WRITTEN_AT) };
     fs.mkdirSync(path.join(root, '.planning', 'phases', '02-api'), { recursive: true });
     baseBytes = dispatch().size;
   });
-  after(() => { cleanup(root); cleanup(agentsDir); });
+  after(() => { dropProject(root); cleanup(agentsDir); });
 
   function dispatch() {
     const r = runNode([TOOLS_PATH, 'dispatch-isolation', '--raw', '--phase', PHASE], { cwd: root, env });

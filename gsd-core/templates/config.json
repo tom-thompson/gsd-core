@@ -29,7 +29,7 @@
     "search_gitignored": false,
     "sub_repos": []
   },
-  "git": {
+  "vcs": {
     "create_tag": true,
     "repo_tagging": "single"
   },

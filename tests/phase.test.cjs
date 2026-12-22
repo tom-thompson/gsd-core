@@ -16,7 +16,6 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('node:os');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 
 const { runGsdTools, runGsdToolsCaptured, createTempProject, cleanup } = require('./helpers.cjs');
@@ -17411,10 +17410,6 @@ describe('custom phase add-then-resolve regressions (#5186)', () => {
     return r.stdout;
   }
 
-  function git(cwd, ...args) {
-    gitOrThrow(args, { cwd });
-  }
-
   /** A project whose phases 1-2 are shipped (dirs still on disk) and 3-4 verified. */
   function makeProject({ roadmap = roadmapText(), state = stateText() } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5165-'));
@@ -17431,16 +17426,9 @@ describe('custom phase add-then-resolve regressions (#5186)', () => {
     fs.writeFileSync(path.join(phases, '04.1-hotfix', '04.1-CONTEXT.md'), '# context\n');
     fs.writeFileSync(path.join(dir, '.planning', 'ROADMAP.md'), roadmap);
     fs.writeFileSync(path.join(dir, '.planning', 'STATE.md'), state);
-    git(dir, 'init', '-q');
-    git(dir, 'config', 'user.email', 'test@example.com');
-    git(dir, 'config', 'user.name', 'Test');
-    git(dir, 'add', '-A');
-    git(dir, 'commit', '-q', '-m', 'base');
     // Prime STATE once with a write that changes no value, so later diffs leave
     // out gsd-core's own one-time re-derivation.
     gsd(dir, 'state.record-session', '--stopped-at', 'Plan 04-01 complete', '--resume-file', 'None');
-    git(dir, 'add', '-A');
-    git(dir, 'commit', '-q', '-m', 'primed');
     return dir;
   }
 
@@ -18251,11 +18239,6 @@ describe('#5676: phase.complete under milestone-prefixed', () => {
       'Status: In progress',
       '',
     ]);
-    gitOrThrow(['init', '-q'], { cwd: tmp });
-    gitOrThrow(['config', 'user.email', 'test@example.com'], { cwd: tmp });
-    gitOrThrow(['config', 'user.name', 'Test'], { cwd: tmp });
-    gitOrThrow(['add', '-A'], { cwd: tmp });
-    gitOrThrow(['commit', '-qm', 'init'], { cwd: tmp });
     return tmp;
   };
 

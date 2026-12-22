@@ -30,11 +30,12 @@ describe('quick workflow commit boundary (#1503)', () => {
     );
   });
 
-  test('Step 8 explicitly stages artifacts with git add before commit', () => {
+  test('Step 8 commits the named file list (Fossil has no staging index)', () => {
     assert.ok(
-      content.includes('git add ${file_list}'),
-      'Step 8 should explicitly git add the file list before gsd-tools commit'
+      content.includes('gsd_run query commit "docs(quick-${quick_id}): ${DESCRIPTION}" --files ${file_list}'),
+      'Step 8 must commit the explicit file list through the planning-docs commit verb'
     );
+    assert.ok(!/\bgit add\b/.test(content), 'quick.md must not stage with git');
   });
 
   test('Step 8 includes PLAN.md in file list', () => {
@@ -152,19 +153,16 @@ describe('quick.md pre-dispatch PLAN.md commit (#2432)', () => {
       'Step 5.6 must reference PLAN.md in the pre-dispatch commit'
     );
     assert.ok(
-      step56Block.includes('git add') || step56Block.includes('git commit'),
-      'Step 5.6 must include git add/commit to stage and commit PLAN.md'
+      step56Block.includes('gsd_run vcs commit --files'),
+      'Step 5.6 must commit PLAN.md with gsd_run vcs commit --files'
     );
   });
 
-  test('Step 5.6 uses --no-verify to avoid hook interference', () => {
+  test('Step 5.6 never bypasses commit hooks', () => {
     const step56Start = content.indexOf('Step 5.6');
     const step6Start  = content.indexOf('Step 6:', step56Start);
     const step56Block = content.slice(step56Start, step6Start);
-    assert.ok(
-      step56Block.includes('--no-verify'),
-      'Step 5.6 pre-dispatch commit must use --no-verify to avoid hook interference'
-    );
+    assert.ok(!step56Block.includes('--no-verify'), 'Fossil commit hooks run on every check-in (#2924)');
   });
 
   test('executor prompt references PLAN.md via relative (worktree-rooted) path', () => {
@@ -207,7 +205,7 @@ describe('quick.md pre-dispatch PLAN.md commit (#2432)', () => {
     );
   });
 
-  test('#1265 executor materializes PLAN.md from the plan commit when worktree starts at parent', () => {
+  test('#1265 executor materializes PLAN.md from the main checkout when its checkout lacks it', () => {
     const executorTask = content.indexOf('subagent_type="gsd-executor"');
     assert.ok(executorTask !== -1, 'executor Task() spawn must exist');
     const promptStart = content.lastIndexOf('prompt="', executorTask);
@@ -215,11 +213,11 @@ describe('quick.md pre-dispatch PLAN.md commit (#2432)', () => {
     const executorPrompt = content.slice(promptStart, promptEnd);
 
     assert.ok(
-      executorPrompt.includes('git show') && executorPrompt.includes('QUICK_PLAN_COMMIT'),
-      'executor prompt must materialize PLAN.md from git show <plan-commit>:<plan-path> when absent (#1265)'
+      executorPrompt.includes('cp "$QUICK_MAIN_ROOT/$QUICK_PLAN_PATH" "$QUICK_PLAN_PATH"'),
+      'executor prompt must materialize PLAN.md from the main checkout when absent (#1265)'
     );
     assert.ok(
-      executorPrompt.indexOf('git show') < executorPrompt.indexOf('<required_reading>'),
+      executorPrompt.indexOf('cp "$QUICK_MAIN_ROOT') < executorPrompt.indexOf('<required_reading>'),
       'PLAN.md materialization must be a first action before files_to_read can prime paths (#1265)'
     );
   });
@@ -305,11 +303,14 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
 // the primary checkout, so the orchestrator's later `${QUICK_DIR}` check holds.
 {
   const { runHook } = require('./helpers/process-seam.cjs');
-  const { createTempGitProject, cleanup } = require('./helpers.cjs');
+  const { cleanup } = require('./helpers.cjs');
   const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
+  const { createFossilRepo, cleanupFossilRepo } = require('./helpers/fossil-repo.cjs');
+  const { skipUnless } = require('./helpers/bash-probe.cjs');
+  const TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
   const quickMd = fs.readFileSync(path.join(WORKFLOWS_DIR, 'quick.md'), 'utf-8');
 
-  describe('#5085: quick executor SUMMARY path under worktree isolation', () => {
+  describe('#5085: quick executor SUMMARY path under checkout isolation', () => {
     // The shell block that derives QUICK_DIR_REL: from its first `_QTOP=` line to its one-line fallback.
     function derivationBlock() {
       const lines = splitLines(quickMd);
@@ -320,21 +321,23 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
       return lines.slice(start, end + 1).join('\n');
     }
 
-    test('Step 4 derives a repo-relative QUICK_DIR_REL by asking git, not by string-stripping a path', () => {
+    test('Step 4 derives a repo-relative QUICK_DIR_REL by asking fossil, not by string-stripping a path', () => {
       const block = derivationBlock();
-      assert.match(block, /git -C "\$QUICK_DIR" rev-parse --show-prefix/);
+      assert.match(block, /cd "\$QUICK_DIR" 2>\/dev\/null && gsd_run vcs prefix --raw/);
       assert.match(block, /^QUICK_DIR_REL=/m);
     });
 
-    test('the derivation yields .planning-relative paths however the path is spelled, and leaves a path outside the checkout alone', (t) => {
+    test('the derivation yields .planning-relative paths however the path is spelled, and leaves a path outside the checkout alone', { skip: skipUnless('fossil') }, (t) => {
       const block = derivationBlock();
-      const dir = createTempGitProject('gsd-5085-');
-      t.after(() => cleanup(dir));
-      const root = fs.realpathSync(dir);
+      const fx = createFossilRepo({ prefix: 'gsd-5085-' });
+      t.after(() => cleanupFossilRepo(fx));
+      const root = fx.main;
+      fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
+      fs.writeFileSync(path.join(root, '.planning', 'config.json'), '{}\n');
       const taskDir = path.join(root, '.planning', 'quick', '261016-abc-x');
       fs.mkdirSync(taskDir, { recursive: true });
-      const run = (quickDir) => runHook('-c', [`QUICK_DIR="$1"\n${block}\nprintf '%s' "$QUICK_DIR_REL"`, 'sh', quickDir], {
-        interpreter: 'bash', cwd: root,
+      const run = (quickDir) => runHook('-c', [`gsd_run() { node "$GSD_TOOLS_TEST" "$@"; }\nQUICK_DIR="$1"\n${block}\nprintf '%s' "$QUICK_DIR_REL"`, 'sh', quickDir], {
+        interpreter: 'bash', cwd: root, env: { ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user, GSD_TOOLS_TEST: TOOLS },
       });
       assert.strictEqual(run(taskDir).stdout, '.planning/quick/261016-abc-x', 'plain spelling');
       if (process.platform !== 'win32') {
@@ -360,10 +363,10 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
   });
 }
 
-// #5209: the shipped step-5.6 shell must record the plan commit's immediate
+// #5209: the shipped step-5.6 shell must record the plan check-in's immediate
 // parent as QUICK_PLAN_PARENT in BOTH orderings (planner already committed the
-// plan / step 5.6 creates the commit). It is the value the worktree branch
-// guard accepts as the alternate base and that quick.md lists in allowed_bases.
+// plan / step 5.6 creates the check-in). It is the value the checkout branch
+// guard accepts as the alternate base. Runs against real Fossil repositories.
 {
   const { describe, test } = require('node:test');
   const assert = require('node:assert/strict');
@@ -371,8 +374,10 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
   const path = require('path');
   const os = require('os');
   const { runHook } = require('./helpers/process-seam.cjs');
-  const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-  const { createTempGitProject, cleanup, TEST_ENV_BASE } = require('./helpers.cjs');
+  const { cleanup, TEST_ENV_BASE } = require('./helpers.cjs');
+  const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+  const { skipUnless } = require('./helpers/bash-probe.cjs');
+  const TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
 
   const STEP_PATH = path.join(__dirname, '..', 'gsd-core', 'workflows', 'quick', 'steps', 'worktree-pre-dispatch-commit.md');
   const OPEN = '```bash\n';
@@ -385,11 +390,11 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
     return body.slice(body.indexOf('QUICK_PLAN_PARENT=""'));
   }
 
-  /** Run the step in `dir`; returns { parent, commit } as the script left them. */
-  function runStep(dir, { commitDocs = 'true' } = {}) {
+  /** Run the step in the fixture's checkout; returns { parent, commit } as the script left them. */
+  function runStep(fx, { commitDocs = 'true' } = {}) {
     const script = [
       'set -u',
-      'gsd_run() { case "$*" in *config-get\\ commit_docs*) echo "$STUB_COMMIT_DOCS";; *config-get\\ workflow.worktree_skip_hooks*) echo "true";; esac; }',
+      'gsd_run() { case "$*" in *config-get\\ commit_docs*) echo "$STUB_COMMIT_DOCS";; *) node "$GSD_TOOLS_TEST" "$@";; esac; }',
       stepScript(),
       'printf "PARENT=%s\\nCOMMIT=%s\\n" "${QUICK_PLAN_PARENT}" "${QUICK_PLAN_COMMIT}"',
     ].join('\n');
@@ -398,10 +403,13 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
     try {
       const r = runHook(file, [], {
         interpreter: 'bash',
-        cwd: dir,
+        cwd: fx.main,
         env: {
           ...process.env,
           ...TEST_ENV_BASE,
+          FOSSIL_HOME: fx.home,
+          FOSSIL_USER: fx.user,
+          GSD_TOOLS_TEST: TOOLS,
           USE_WORKTREES: 'true',
           QUICK_DIR: '.planning/quick',
           quick_id: '261021-abc',
@@ -412,7 +420,6 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
         },
       });
       assert.equal(r.exitCode, 0, `step 5.6 script failed: ${r.stderr}`);
-      // The step also prints git/info chatter; read only the two marker lines.
       const lines = r.stdout.split(/\r?\n/);
       const pick = (key) => (lines.find((l) => l.startsWith(`${key}=`)) || `${key}=`).slice(key.length + 1);
       return { parent: pick('PARENT'), commit: pick('COMMIT') };
@@ -421,72 +428,63 @@ describe('bug #2523: quick-task final commit includes deferred-items.md', () => 
     }
   }
 
-  const git = (dir, ...args) => gitOrThrow(args, { cwd: dir }).trim();
-  const writePlan = (dir) => {
-    fs.mkdirSync(path.join(dir, '.planning', 'quick'), { recursive: true });
-    fs.writeFileSync(path.join(dir, '.planning', 'quick', '261021-abc-PLAN.md'), '# Plan\n');
+  // Full check-in hash (`fossil info` abbreviates to 40 characters on SHA3 repositories).
+  const head = (fx) => require('node:child_process').spawnSync(process.execPath, [TOOLS, 'vcs', 'head', '--raw'], {
+    cwd: fx.main, encoding: 'utf8', env: { ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user }, timeout: require('./helpers/timeouts.cjs').SEAM_DEFAULT_TIMEOUT_MS,
+  }).stdout.trim();
+  const commitFiles = (fx, msg, ...files) => {
+    fossilOrThrow(fx, ['add', '--', ...files]);
+    fossilOrThrow(fx, ['commit', '-m', msg, '--no-warnings', '--nosync', '--', ...files]);
   };
+  const writePlan = (fx) => {
+    fs.mkdirSync(path.join(fx.main, '.planning', 'quick'), { recursive: true });
+    fs.writeFileSync(path.join(fx.main, '.planning', 'quick', '261021-abc-PLAN.md'), '# Plan\n');
+  };
+  const PLAN = '.planning/quick/261021-abc-PLAN.md';
 
-  describe('quick step 5.6 records the plan commit\'s parent as QUICK_PLAN_PARENT (#5209)', () => {
-    test('planner-committed plan: the alternate is the plan commit\'s parent and differs from HEAD', (t) => {
-      const dir = createTempGitProject();
-      t.after(() => cleanup(dir));
-      const before = git(dir, 'rev-parse', 'HEAD');
-      writePlan(dir);
-      git(dir, 'add', '.planning/quick/261021-abc-PLAN.md');
-      git(dir, 'commit', '-m', 'docs(261021-abc): create phase plan');
-      const head = git(dir, 'rev-parse', 'HEAD');
-      const { parent, commit } = runStep(dir);
-      assert.equal(commit, head, 'the plan commit is HEAD');
-      assert.equal(parent, before, 'the alternate must be the plan commit\'s immediate parent');
-      assert.notEqual(parent, head);
+  describe('quick step 5.6 records the plan check-in\'s parent as QUICK_PLAN_PARENT (#5209)', { skip: skipUnless('fossil') }, () => {
+    test('planner-committed plan: the alternate is the plan check-in\'s parent and differs from the current check-in', (t) => {
+      const fx = createFossilRepo({ prefix: 'gsd-5209-' });
+      t.after(() => cleanupFossilRepo(fx));
+      const before = head(fx);
+      writePlan(fx);
+      commitFiles(fx, 'docs(261021-abc): create phase plan', PLAN);
+      const tip = head(fx);
+      const { parent, commit } = runStep(fx);
+      assert.equal(commit, tip, 'the plan check-in is the current check-in');
+      assert.equal(parent, before, 'the alternate must be the plan check-in\'s immediate parent');
+      assert.notEqual(parent, tip);
     });
 
-    test('pre-dispatch-created plan commit: the alternate is that commit\'s parent', (t) => {
-      const dir = createTempGitProject();
-      t.after(() => cleanup(dir));
-      const before = git(dir, 'rev-parse', 'HEAD');
-      writePlan(dir);
-      const { parent, commit } = runStep(dir);
-      assert.equal(git(dir, 'rev-parse', 'HEAD'), commit, 'step 5.6 created the plan commit');
+    test('pre-dispatch-created plan check-in: the alternate is that check-in\'s parent', (t) => {
+      const fx = createFossilRepo({ prefix: 'gsd-5209-' });
+      t.after(() => cleanupFossilRepo(fx));
+      const before = head(fx);
+      writePlan(fx);
+      const { parent, commit } = runStep(fx);
+      assert.equal(head(fx), commit, 'step 5.6 created the plan check-in');
       assert.notEqual(commit, before);
       assert.equal(parent, before);
     });
 
     test('docs commits disabled: the alternate stays empty', (t) => {
-      const dir = createTempGitProject();
-      t.after(() => cleanup(dir));
-      writePlan(dir);
-      const { parent } = runStep(dir, { commitDocs: 'false' });
+      const fx = createFossilRepo({ prefix: 'gsd-5209-' });
+      t.after(() => cleanupFossilRepo(fx));
+      writePlan(fx);
+      const { parent } = runStep(fx, { commitDocs: 'false' });
       assert.equal(parent, '');
     });
 
-    test('a root plan commit yields an empty alternate without failing the step', (t) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5209-root-'));
-      t.after(() => cleanup(dir));
-      git(dir, 'init', '-q');
-      git(dir, 'config', 'user.email', 't@example.com');
-      git(dir, 'config', 'user.name', 'T');
-      writePlan(dir);
-      git(dir, 'add', '.planning/quick/261021-abc-PLAN.md');
-      git(dir, 'commit', '-q', '-m', 'docs(261021-abc): create phase plan');
-      const { parent, commit } = runStep(dir);
-      assert.equal(commit, git(dir, 'rev-parse', 'HEAD'));
-      assert.equal(parent, '');
-    });
-
-    test('the plan was committed earlier and a later commit sits on top: the alternate is still the plan commit\'s parent', (t) => {
-      const dir = createTempGitProject();
-      t.after(() => cleanup(dir));
-      const before = git(dir, 'rev-parse', 'HEAD');
-      writePlan(dir);
-      git(dir, 'add', '.planning/quick/261021-abc-PLAN.md');
-      git(dir, 'commit', '-m', 'docs(261021-abc): create phase plan');
-      fs.writeFileSync(path.join(dir, 'later.txt'), 'later\n');
-      git(dir, 'add', 'later.txt');
-      git(dir, 'commit', '-m', 'chore: unrelated later commit');
-      const { parent } = runStep(dir);
-      assert.equal(parent, before, 'the alternate must follow the commit that added PLAN.md, not HEAD^');
+    test('the plan was committed earlier and a later check-in sits on top: the alternate is still the plan check-in\'s parent', (t) => {
+      const fx = createFossilRepo({ prefix: 'gsd-5209-' });
+      t.after(() => cleanupFossilRepo(fx));
+      const before = head(fx);
+      writePlan(fx);
+      commitFiles(fx, 'docs(261021-abc): create phase plan', PLAN);
+      fs.writeFileSync(path.join(fx.main, 'later.txt'), 'later\n');
+      commitFiles(fx, 'chore: unrelated later commit', 'later.txt');
+      const { parent } = runStep(fx);
+      assert.equal(parent, before, 'the alternate must follow the check-in that added PLAN.md, not prev');
     });
   });
 }

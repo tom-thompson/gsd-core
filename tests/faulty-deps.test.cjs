@@ -2,8 +2,9 @@
 
 /**
  * Phase 2 test matrix for issue #3056 (fault-injection adapter) and #3071
- * (execGit normalization, folded in). See
- * .gsd/phase/test-3056-fault-injection-adapter/50-test-matrix.md.
+ * (spawn-result normalization, folded in), ported to the Fossil seam
+ * (ADR-XXXX): execFossil replaces execGit and FaultyFossil replaces FaultyGit.
+ * See .gsd/phase/test-3056-fault-injection-adapter/50-test-matrix.md.
  *
  * Section D (row 24 — injection through the process seam is unsupported) has
  * no runtime assertion: it is documented in tests/helpers/faulty-deps.cjs's
@@ -15,56 +16,45 @@
 
 const { describe, test, mock } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 
 const {
-  execGit,
+  execFossil,
   execNpm,
   execTool,
   isSpawnTimeout,
 } = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'shell-command-projection.cjs'));
 
 const { resolveProjectContext } = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'project-context.cjs'));
-const { trySymbolicRef } = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'git-base-branch.cjs'));
-const { evaluateWorktreeBaseDegrade } = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'worktree-base-ref.cjs'));
 const { defaultPhaseCleanCommitTimesMs } = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'verification.cjs'));
+const vcs = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'vcs.cjs'));
 
-const { createTempGitProject, createTempDir, cleanup } = require('./helpers.cjs');
-const { makeFaultyGit, withFaultyFs } = require('./helpers/faulty-deps.cjs');
+const { createTempDir, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo } = require('./helpers/fossil-repo.cjs');
+const { makeFaultyFossil, withFaultyFs } = require('./helpers/faulty-deps.cjs');
 
 // A bound so small process creation cannot complete inside it, making the
-// ETIMEDOUT kill path deterministic on a real (unmocked) git call; used at
+// ETIMEDOUT kill path deterministic on a real (unmocked) fossil call; used at
 // both sentinel sites in this file.
 const DETERMINISTIC_TIMEOUT_SENTINEL_MS = 1;
 
-// Bounds a real (unmocked) `git var GIT_EDITOR` call proving env passthrough;
-// deliberately not GIT_TIMEOUT_MS (15000ms) since this site's pre-existing
-// value differs and this migration never raises a bound without a fresh
-// bench citation.
-const GIT_VAR_PROBE_TIMEOUT_MS = 5000;
+const skipNoFossil = skipUnless('fossil');
 
-// ─── A. execGit normalization (#3071) ──────────────────────────────────────
+// ─── A. execFossil normalization (#3071) ───────────────────────────────────
 
-describe('A. execGit normalization (#3071)', () => {
-  let tmpDir;
-
-  test('1. execGit result carries timedOut', (t) => {
-    tmpDir = createTempGitProject();
-    t.after(() => cleanup(tmpDir));
-    const result = execGit(['status', '--porcelain'], { cwd: tmpDir });
+describe('A. execFossil normalization (#3071)', () => {
+  test('1. execFossil result carries timedOut', { skip: skipNoFossil }, () => {
+    const result = execFossil(['version']);
     assert.strictEqual(result.timedOut, false);
     assert.strictEqual(typeof result.exitCode, 'number');
   });
 
   test('2. every exec* result carries timedOut', () => {
     // #5498: this test is about the SHAPE of the result, not how fast a real
-    // npm starts. `timedOut` is true only when the child outlives the seam's
-    // default bound, so asserting `=== false` on a real `npm --version` failed on
-    // a slow Windows runner (15 063 ms against the 15 000 ms default) with no
-    // fault in the code under test. Whether the field is a boolean is what
-    // matters; the field's value is pinned deterministically by test 2b
-    // (a completed mocked spawn), test 3 (ENOENT) and test 4 (a 1 ms bound).
+    // npm starts; the value is pinned deterministically by 2b, 3 and 4.
     const npmResult = execNpm(['--version']);
     const toolResult = execTool(process.execPath, ['--version']);
     assert.strictEqual(typeof npmResult.timedOut, 'boolean');
@@ -72,9 +62,6 @@ describe('A. execGit normalization (#3071)', () => {
   });
 
   test('2b. a completed execNpm/execTool call reports timedOut:false (mocked spawn, speed-independent)', (t) => {
-    // Replaces the `=== false` half of test 2 deterministically: a spawn that
-    // finished (status 0, no ETIMEDOUT error) must never be reported as a
-    // timeout by either wrapper, whatever speed the runner starts npm at.
     mock.method(childProcess, 'spawnSync', () => ({
       status: 0,
       stdout: '1.0.0\n',
@@ -93,39 +80,25 @@ describe('A. execGit normalization (#3071)', () => {
   });
 
   test('3. ENOENT path still sets timedOut:false', () => {
-    // Reached via a real execTool call to a nonexistent binary — the early
-    // ENOENT return in _spawnResult (shell-command-projection.cts) must not
-    // omit the field the rest of the shape now always carries.
+    // The early ENOENT return in _spawnResult (shell-command-projection.cts)
+    // must not omit the field the rest of the shape always carries.
     const result = execTool('definitely-not-a-real-program-fault-3056', []);
     assert.strictEqual(result.exitCode, 127);
     assert.strictEqual(result.timedOut, false);
   });
 
-  test('4. a timed-out git reports timedOut', (t) => {
-    tmpDir = createTempGitProject();
-    t.after(() => cleanup(tmpDir));
-    // timeout:1 is real (no mocking) — process creation alone cannot
-    // complete inside 1ms, so the kill path is deterministic, matching the
-    // existing "wall-clock timeout" pattern used for dispatchGsdCommand in
-    // shell-command-projection-dispatch.test.cjs.
-    const result = execGit(['status', '--porcelain'], { cwd: tmpDir, timeout: DETERMINISTIC_TIMEOUT_SENTINEL_MS });
+  test('4. a timed-out fossil reports timedOut', { skip: skipNoFossil }, () => {
+    // timeout:1 is real (no mocking) — process creation alone cannot complete
+    // inside 1ms, so the kill path is deterministic.
+    const result = execFossil(['version'], { timeout: DETERMINISTIC_TIMEOUT_SENTINEL_MS });
     assert.strictEqual(result.timedOut, true);
     assert.strictEqual(result.error && result.error.code, 'ETIMEDOUT');
   });
 
   test('5. an external SIGTERM is not reported as a timeout', (t) => {
-    // Direct predicate check: a SIGTERM with no accompanying ETIMEDOUT error
-    // (the shape an externally-delivered kill produces) must not trip
-    // isSpawnTimeout — proves dropping the SIGTERM conjunct (#3050) did not
-    // widen the predicate into a false positive.
+    // A SIGTERM with no ETIMEDOUT error (an externally delivered kill) must not
+    // trip isSpawnTimeout (#3050), directly or through the real execFossil seam.
     assert.strictEqual(isSpawnTimeout({ error: null }), false);
-
-    // End-to-end: mock spawnSync to return the externally-killed shape and
-    // confirm the real execGit seam reports timedOut:false. Same
-    // mock.method(childProcess, 'spawnSync', ...) technique already
-    // established in shell-command-projection-dispatch.test.cjs for the
-    // Windows-shaped-timeout case, exercising the same non-destructured
-    // childProcess import for the opposite direction.
     mock.method(childProcess, 'spawnSync', () => ({
       status: null,
       stdout: '',
@@ -135,176 +108,127 @@ describe('A. execGit normalization (#3071)', () => {
     }));
     t.after(() => mock.restoreAll());
 
-    const result = execGit(['status', '--porcelain']);
+    const result = execFossil(['status']);
     assert.strictEqual(result.signal, 'SIGTERM');
     assert.strictEqual(result.timedOut, false);
   });
 
-  test('6. execGit env opt actually reaches the child process', (t) => {
-    tmpDir = createTempGitProject();
-    t.after(() => cleanup(tmpDir));
-    // worktree-safety.cts's execGitDefault is now a thin passthrough to this
-    // exact seam (see worktree-safety.cts:38 docstring), and its widened opts
-    // type ({cwd, env, timeout} together) is proven at build time by the
-    // strict tsc build, not here. This test instead proves the runtime
-    // behavior the type describes: `git var GIT_EDITOR` reflects the
-    // GIT_EDITOR env var, so a sentinel value passed via opts.env must come
-    // back verbatim on stdout — a real proof env reaches the child, not a
-    // liveness check that passes regardless of whether env is wired through.
-    const result = execGit(['var', 'GIT_EDITOR'], {
-      cwd: tmpDir,
-      env: { GIT_EDITOR: 'fault-3056-sentinel-editor' },
-      timeout: GIT_VAR_PROBE_TIMEOUT_MS,
-    });
-    assert.strictEqual(result.exitCode, 0);
-    assert.strictEqual(result.stdout, 'fault-3056-sentinel-editor');
+  test('6. execFossil env opt actually reaches the child process', { skip: skipNoFossil }, (t) => {
+    // `fossil all list` reads the checkout registry under FOSSIL_HOME, so the
+    // fixture's repository is listed only when that env value reaches the child.
+    const repo = createFossilRepo({ commit: false });
+    const emptyHome = createTempDir('gsd-3056-home-');
+    t.after(() => { cleanupFossilRepo(repo); cleanup(emptyHome); });
+    const listed = execFossil(['all', 'list'], { env: { FOSSIL_HOME: repo.home } });
+    const empty = execFossil(['all', 'list'], { env: { FOSSIL_HOME: emptyHome } });
+    assert.strictEqual(listed.exitCode, 0, listed.stderr);
+    assert.match(listed.stdout.replace(/\\/g, '/'), /repo\.fossil/);
+    assert.doesNotMatch(empty.stdout, /repo\.fossil/);
   });
 
-  test('7. exitCode is always a number', (t) => {
-    tmpDir = createTempGitProject();
-    t.after(() => cleanup(tmpDir));
-    const success = execGit(['status', '--porcelain'], { cwd: tmpDir });
+  test('7. exitCode is always a number', { skip: skipNoFossil }, () => {
+    const success = execFossil(['version']);
     const enoent = execTool('definitely-not-a-real-program-fault-3056', []);
-    const timeout = execGit(['status', '--porcelain'], { cwd: tmpDir, timeout: DETERMINISTIC_TIMEOUT_SENTINEL_MS });
+    const timeout = execFossil(['version'], { timeout: DETERMINISTIC_TIMEOUT_SENTINEL_MS });
     assert.strictEqual(typeof success.exitCode, 'number');
     assert.strictEqual(typeof enoent.exitCode, 'number');
     assert.strictEqual(typeof timeout.exitCode, 'number');
   });
 
-  test('8. one git stub satisfies every ExecGitFn seam', (t) => {
-    tmpDir = createTempDir();
+  test('8. one fossil stub satisfies every execFossil seam', (t) => {
+    const tmpDir = createTempDir();
     t.after(() => cleanup(tmpDir));
+    // ONE benign stub (exit 0, empty stdout) is accepted everywhere; the point
+    // is the shared shape, not what any one fault produces.
+    const sharedStub = makeFaultyFossil();
 
-    // Single shared stub, deliberately configured with only the default
-    // benign passthrough — the point of this row is that ONE value is
-    // accepted everywhere, not what any one fault produces.
-    const sharedStub = makeFaultyGit();
-
-    // project-context.cts — resolveProjectContext threads deps.execGit into
-    // every git query it makes. Derived: the shared stub's benign passthrough
-    // (exitCode:0, empty stdout) makes `rev-parse --show-toplevel` answer an
-    // empty path, which the resolver reads as "not a git repository" and
-    // degrades to the lexical start directory without throwing — a
-    // `typeof === 'string'` check would still pass if a shape regrowth returned
-    // some other reason.
-    const ctx = resolveProjectContext(tmpDir, { deps: { readGitLayout: () => null, execGit: sharedStub } });
+    // project-context.cts: `fossil info` answering nothing reads as "not a
+    // checkout", so the resolver degrades to the start directory.
+    const ctx = resolveProjectContext(tmpDir, { deps: { readCheckoutLayout: () => null, execFossil: sharedStub } });
     assert.strictEqual(ctx.worktreeRoot, tmpDir);
     assert.strictEqual(ctx.repoRoot, tmpDir);
-    assert.strictEqual(ctx.gitCommonDir, null);
     assert.strictEqual(ctx.isLinkedWorktree, false);
-    assert.strictEqual(ctx.provenance.reason, 'not_git_repo');
+    assert.strictEqual(ctx.provenance.reason, 'not_checkout');
 
-    // git-base-branch.cts:32 — trySymbolicRef takes execGit directly as its
-    // second positional argument (no deps wrapper). Derived: the stub
-    // answers `git symbolic-ref ...` with exitCode:0 but empty stdout, and
-    // trySymbolicRef treats an empty stdout as "unset" regardless of exit
-    // code (src/git-base-branch.cts:105) — it must return null, not merely
-    // return without throwing.
-    assert.strictEqual(trySymbolicRef(resolveProjectContext(tmpDir), sharedStub), null);
+    // vcs.cts: every query takes the same stub through deps.exec.
+    assert.strictEqual(vcs.stampDivergence(tmpDir, 'abcd', { exec: sharedStub }).ok, false);
 
-    // worktree-base-ref.cts:88 — evaluateWorktreeBaseDegrade threads
-    // deps.execGit. Derived: `git rev-parse HEAD` answers exitCode:0 with
-    // empty stdout, which is the explicit exit0-empty-stdout branch
-    // (src/worktree-base-ref.cts:401-403) — shouldDegrade:false,
-    // reason:'no-head', headAbsenceVerified:false (NOT the exit-128
-    // "definitive no-head" case, which would report headAbsenceVerified:true).
-    // A `typeof shouldDegrade === 'boolean'` check would still pass on a
-    // fail-closed flip to shouldDegrade:true.
-    const wbrResult = evaluateWorktreeBaseDegrade({ execGit: sharedStub, cwd: tmpDir });
-    assert.deepStrictEqual(wbrResult, {
-      shouldDegrade: false,
-      reason: 'no-head',
-      message: null,
-      headSha: null,
-      forkRef: null,
-      forkSha: null,
-      headAbsenceVerified: false,
-    });
-
-    // verification.cts:226 — defaultPhaseCleanCommitTimesMs takes execGitFn
-    // directly as its third positional argument, typed `= typeof execGit`.
-    // Derived: `git log ...` answers exitCode:0 with empty stdout, which
-    // trips the early `logRes.stdout.length === 0` return (empty Map) at
-    // src/verification.cts:247 — `map instanceof Map` alone would also pass
-    // for a non-empty map.
-    const map = defaultPhaseCleanCommitTimesMs(tmpDir, ['a.md', 'b.md'], sharedStub);
+    // verification.cts: a checkout marker makes the resolver ask fossil; an
+    // empty answer is "no history", an empty map (the caller times by mtime).
+    fs.writeFileSync(path.join(tmpDir, vcs.CHECKOUT_DB_NAMES[0]), '');
+    const map = defaultPhaseCleanCommitTimesMs(tmpDir, ['a.md', 'b.md'], { exec: sharedStub });
     assert.deepStrictEqual(map, new Map());
+    assert.ok(sharedStub.calls.some((c) => c.args[0] === 'sql'), 'the resolver must have queried fossil');
   });
 });
 
-// ─── B. FaultyGit ───────────────────────────────────────────────────────────
+// ─── B. FaultyFossil ────────────────────────────────────────────────────────
 
-describe('B. FaultyGit', () => {
-  test('9. FaultyGit timeout trips isSpawnTimeout', () => {
-    const faultyGit = makeFaultyGit({ faults: [{ kind: 'timeout' }] });
-    const result = faultyGit(['status']);
+describe('B. FaultyFossil', () => {
+  test('9. FaultyFossil timeout trips isSpawnTimeout', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'timeout' }] });
+    const result = faulty(['status']);
     assert.strictEqual(result.exitCode, 1);
     assert.strictEqual(result.timedOut, true);
     assert.strictEqual(result.error && result.error.code, 'ETIMEDOUT');
     assert.strictEqual(isSpawnTimeout(result), true);
   });
 
-  test('10. FaultyGit non-zero exit', () => {
-    const faultyGit = makeFaultyGit({ faults: [{ kind: 'exit', exitCode: 3, stderr: 'boom' }] });
-    const result = faultyGit(['status']);
+  test('10. FaultyFossil non-zero exit', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'exit', exitCode: 3, stderr: 'boom' }] });
+    const result = faulty(['status']);
     assert.strictEqual(result.exitCode, 3);
     assert.strictEqual(result.stderr, 'boom');
     assert.strictEqual(result.timedOut, false);
   });
 
-  test('11. FaultyGit spawn failure', () => {
-    const faultyGit = makeFaultyGit({ faults: [{ kind: 'spawnFail' }] });
-    const result = faultyGit(['status']);
+  test('11. FaultyFossil spawn failure', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'spawnFail' }] });
+    const result = faulty(['status']);
     assert.strictEqual(result.exitCode, 127);
     assert.strictEqual(result.error && result.error.code, 'ENOENT');
     assert.strictEqual(result.timedOut, false);
   });
 
-  test('12. FaultyGit faults only what it was told to', () => {
-    const faultyGit = makeFaultyGit({
-      faults: [{ kind: 'timeout', when: ['worktree', 'list'] }],
-    });
-    const unmatched = faultyGit(['status', '--porcelain']);
+  test('12. FaultyFossil faults only what it was told to', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'timeout', when: ['all', 'list'] }] });
+    const unmatched = faulty(['changes', '--differ']);
     assert.strictEqual(unmatched.timedOut, false);
     assert.strictEqual(unmatched.exitCode, 0);
   });
 
-  test('13. FaultyGit scopes a fault to one argv', () => {
-    const faultyGit = makeFaultyGit({
-      faults: [{ kind: 'exit', exitCode: 9, when: ['worktree', 'list'] }],
-    });
-    const matched = faultyGit(['worktree', 'list', '--porcelain']);
-    const unmatched = faultyGit(['status', '--porcelain']);
+  test('13. FaultyFossil scopes a fault to one argv', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'exit', exitCode: 9, when: ['all', 'list'] }] });
+    const matched = faulty(['all', 'list', '--json']);
+    const unmatched = faulty(['changes', '--differ']);
     assert.strictEqual(matched.exitCode, 9);
     assert.strictEqual(unmatched.exitCode, 0);
   });
 
-  test('14. FaultyGit faults the Nth call only', () => {
-    const faultyGit = makeFaultyGit({
-      faults: [{ kind: 'exit', exitCode: 5, onCall: 2 }],
-    });
-    const first = faultyGit(['rev-parse', 'HEAD']);
-    const second = faultyGit(['rev-parse', 'HEAD']);
-    const third = faultyGit(['rev-parse', 'HEAD']);
+  test('14. FaultyFossil faults the Nth call only', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'exit', exitCode: 5, onCall: 2 }] });
+    const first = faulty(['whatis', 'current']);
+    const second = faulty(['whatis', 'current']);
+    const third = faulty(['whatis', 'current']);
     assert.strictEqual(first.exitCode, 0);
     assert.strictEqual(second.exitCode, 5);
     assert.strictEqual(third.exitCode, 0);
   });
 
-  test('15. FaultyGit records its calls', () => {
-    const faultyGit = makeFaultyGit();
-    faultyGit(['rev-parse', 'HEAD'], { cwd: '/a' });
-    faultyGit(['status'], { cwd: '/b' });
-    assert.strictEqual(faultyGit.calls.length, 2);
-    assert.deepStrictEqual(faultyGit.calls[0].args, ['rev-parse', 'HEAD']);
-    assert.strictEqual(faultyGit.calls[0].opts.cwd, '/a');
-    assert.deepStrictEqual(faultyGit.calls[1].args, ['status']);
-    assert.strictEqual(faultyGit.calls[1].opts.cwd, '/b');
+  test('15. FaultyFossil records its calls', () => {
+    const faulty = makeFaultyFossil();
+    faulty(['whatis', 'current'], { cwd: '/a' });
+    faulty(['status'], { cwd: '/b' });
+    assert.strictEqual(faulty.calls.length, 2);
+    assert.deepStrictEqual(faulty.calls[0].args, ['whatis', 'current']);
+    assert.strictEqual(faulty.calls[0].opts.cwd, '/a');
+    assert.deepStrictEqual(faulty.calls[1].args, ['status']);
+    assert.strictEqual(faulty.calls[1].opts.cwd, '/b');
   });
 
-  test('16. FaultyGit result is a valid execGit result', () => {
-    const faultyGit = makeFaultyGit({ faults: [{ kind: 'timeout' }] });
-    const result = faultyGit(['status']);
+  test('16. FaultyFossil result is a valid execFossil result', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'timeout' }] });
+    const result = faulty(['status']);
     for (const key of ['exitCode', 'stdout', 'stderr', 'signal', 'error', 'timedOut']) {
       assert.ok(Object.prototype.hasOwnProperty.call(result, key), `missing ${key}`);
     }
@@ -312,6 +236,13 @@ describe('B. FaultyGit', () => {
     assert.strictEqual(typeof result.stdout, 'string');
     assert.strictEqual(typeof result.stderr, 'string');
     assert.strictEqual(typeof result.timedOut, 'boolean');
+  });
+
+  test('17b. a FaultyFossil fault reaches a vcs.cts caller as an indeterminate failure', () => {
+    const faulty = makeFaultyFossil({ faults: [{ kind: 'timeout', when: ['whatis'] }] });
+    const r = vcs.headId('/anywhere', { exec: faulty });
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.indeterminate, true);
   });
 });
 

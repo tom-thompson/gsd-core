@@ -21,6 +21,8 @@ const path = require('node:path');
 const fc = require('fast-check');
 
 const { createTempGitProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, withFossilEnv } = require('./helpers/fossil-repo.cjs');
 const { withFsFailure, writeMethodFailurePreload } = require('./helpers/fs-failure.cjs');
 const { runTools } = require('./helpers/gsd-tools-cli.cjs');
 
@@ -48,16 +50,21 @@ function write(dir, rel, content) {
 const TDD_PLAN = ['---', 'phase: 1', 'plan: 1', 'wave: 1', 'type: tdd', 'files_modified: []', '---', '# Plan', '<objective>D-01 is honored</objective>', ''].join('\n');
 const NESTED_PLAN = ['---', 'phase: 1', 'plan: 2', 'wave: 1', 'type: execute', 'files_modified: []', '---', '# Nested plan', ''].join('\n');
 
-/** A project whose phase 1 has a root plan, a nested plans/ directory with one plan, a CONTEXT.md and a SUMMARY. */
-function project() {
-  const dir = createTempGitProject('gsd-plan-scan-truncated-');
-  dirs.push(dir);
+/** Phase 1's files: a root plan, a nested plans/ directory with one plan, a CONTEXT.md and a SUMMARY. */
+function seedPhase(dir) {
   write(dir, `${PHASE}/01-01-PLAN.md`, TDD_PLAN);
   write(dir, `${PHASE}/plans/PLAN-02.md`, NESTED_PLAN);
   write(dir, `${PHASE}/01-01-SUMMARY.md`, '# Summary\n');
   write(dir, `${PHASE}/01-CONTEXT.md`, ['<decisions>', '## Implementation Decisions', '- **D-01:** Every gate reads its plans through the typed evidence reader', '</decisions>', ''].join('\n'));
   write(dir, '.planning/REQUIREMENTS.md', '- [ ] **REQ-01** the thing\n');
   return dir;
+}
+
+/** A project holding the phase-1 fixture. */
+function project() {
+  const dir = createTempGitProject('gsd-plan-scan-truncated-');
+  dirs.push(dir);
+  return seedPhase(dir);
 }
 
 const IN_PROCESS_HOSTS = [
@@ -83,14 +90,18 @@ describe('an unreadable nested plans/ is outcome unreadable in every gate that s
     });
   }
 
-  test('check evaluation-scope (phase): the summaries of a truncated scan are not a narrower scope — it is unresolvable', () => {
-    const dir = project();
-    const broken = withFsFailure('readdirSync', isNestedPlansDir, 'EACCES', () => resolveEvaluationScope(resolveProjectContext(dir), { kind: 'phase', phase: '1' }));
+  test('check evaluation-scope (phase): the summaries of a truncated scan are not a narrower scope — it is unresolvable', { skip: skipUnless('fossil') }, (t) => {
+    // The resolver reads history only from a Fossil checkout, so this project is one.
+    const repo = createFossilRepo({ prefix: 'gsd-plan-scan-truncated-' });
+    t.after(() => cleanupFossilRepo(repo));
+    const dir = seedPhase(repo.main);
+    const resolve = () => withFossilEnv(repo, () => resolveEvaluationScope(resolveProjectContext(dir), { kind: 'phase', phase: '1' }));
+    const broken = withFsFailure('readdirSync', isNestedPlansDir, 'EACCES', resolve);
     assert.equal(broken.status, 'unresolvable');
     assert.match(broken.reason, /phase-dir-unreadable/, JSON.stringify(broken));
     // Control: with a readable plans/ the scope resolves the summaries (it may still be unresolvable for
     // lack of commits in this fixture, but never because the phase directory could not be read).
-    const control = resolveEvaluationScope(resolveProjectContext(dir), { kind: 'phase', phase: '1' });
+    const control = resolve();
     assert.doesNotMatch(control.reason ?? '', /phase-dir-unreadable/, JSON.stringify(control));
   });
 });

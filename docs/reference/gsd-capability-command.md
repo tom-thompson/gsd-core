@@ -30,14 +30,14 @@ gsd capability install <spec> [--integrity sha512-<hash>] [--scope global|projec
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--integrity` | `sha512-<base64>` | — | SHA-512 hash of the downloaded artifact, verified before extraction. When supplied, a mismatch aborts the install. **Per-source semantics (a supplied value is never silently ignored):** for **tarball** and **npm** sources it is verified over the downloaded artifact bytes (the fetched `.tgz` for tarball; the `npm pack` `.tgz` for npm — both the same SRI sha512 domain); for **git** and **local** sources there is no single downloadable artifact to hash, so a supplied `--integrity` is **rejected** with an actionable error (git: pin the commit with `#sha:<commit>` instead; local: not supported). When the source registry or `capability.json` already carries an `integrity` field, both must agree. |
+| `--integrity` | `sha512-<base64>` | — | SHA-512 hash of the downloaded artifact, verified before extraction. When supplied, a mismatch aborts the install. **Per-source semantics (a supplied value is never silently ignored):** for **tarball** and **npm** sources it is verified over the downloaded artifact bytes (the fetched `.tgz` for tarball; the `npm pack` `.tgz` for npm — both the same SRI sha512 domain); for **local** sources there is no single downloadable artifact to hash, so a supplied `--integrity` is **rejected** with an actionable error. When the source registry or `capability.json` already carries an `integrity` field, both must agree. |
 | `--scope` | `global` \| `project` | `global` | Installation root (see [Install layout](#install-layout)). |
 | `--yes` | flag | off | Grant consent for the capability's executable surfaces non-interactively. The disclosure is still printed. Without it, an install that declares executable surfaces is **aborted** after printing the disclosure (the CLI is non-interactive — there is no prompt to answer). |
 | `--shared-file` | path (repeatable) | — | A file, **relative to the scope root**, into which the capability's disclosed hooks / MCP servers should be spliced (e.g. a runtime's `settings.json`). Each fragment is marker-isolated so `remove` can strip exactly it. When omitted, the bundle still installs (declaratively); no shared-file edits are made. |
 
 **Behaviour**
 
-Resolves `<spec>` to a versioned, staged capability bundle. The pipeline is: fetch → verify integrity or SHA pin → check `engines.gsd` against the installed GSD version → disclose executable surfaces (hooks, command modules, MCP servers) and instruction surfaces (skills) → obtain consent (a declarative capability needs none; an executable one requires `--yes` — disclosed instruction surfaces do not by themselves trigger this requirement) → validate the incoming manifest against the trust invariants → extract to the scope root → write the ledger entry atomically.
+Resolves `<spec>` to a versioned, staged capability bundle. The pipeline is: fetch → verify integrity → check `engines.gsd` against the installed GSD version → disclose executable surfaces (hooks, command modules, MCP servers) and instruction surfaces (skills) → obtain consent (a declarative capability needs none; an executable one requires `--yes` — disclosed instruction surfaces do not by themselves trigger this requirement) → validate the incoming manifest against the trust invariants → extract to the scope root → write the ledger entry atomically.
 
 An overlay whose `id` uses a reserved first-party prefix (`gsd-`, `gsd-core-`, `anthropic-`) is rejected before extraction. Install never executes capability code; staging is copy-only. A declined install (executable surface, no `--yes`) writes **nothing** — no bundle, no ledger entry, no shared-file edits.
 
@@ -80,7 +80,6 @@ For third-party capabilities, a version whose executable set (hooks, command mod
 
 | Source kind | Re-resolution behaviour |
 |---|---|
-| git (`https://…/repo.git#<tag>`) | Remote tag fetch |
 | npm (`npm:@org/pkg@<range>`) | `npm dist-tags` / range resolution |
 | tarball (`https://…/cap-x.y.z.tgz`) | Re-fetch of the recorded URL |
 | local (`./local/path`) | Re-read of the recorded filesystem path |
@@ -259,17 +258,15 @@ gsd capability outdated [--json] [--scope global|project]
 
 For every installed overlay capability in the chosen scope(s), `outdated` performs a **light remote peek** of the capability's **recorded source** (the `source` stored in its ledger entry at install time) to learn the latest version that re-resolving that source would install, then compares it (numeric `major.minor.patch`) with the installed version. It is a metadata-only read — it never re-clones, re-packs, or re-extracts a bundle. A failing, timed-out, or unsupported peek **degrades** that row to `status: unknown`; it never crashes the command, and a single bad entry never suppresses the others.
 
-A capability is reported `outdated` **only if** re-resolving its recorded source (exactly what `update` does) would fetch a **newer** version than the one installed. A source pinned to an **immutable** ref — a git `#sha:<commit>` or `#tag:<tag>` fragment, or an **exact** npm version (`npm:@org/pkg@1.2.3`) — is never `outdated`: `update` re-resolves to the same commit/tag/version, so the row is reported `status: pinned` instead.
+A capability is reported `outdated` **only if** re-resolving its recorded source (exactly what `update` does) would fetch a **newer** version than the one installed. A source pinned to an **exact** npm version (`npm:@org/pkg@1.2.3`) is never `outdated`: `update` re-resolves to the same version, so the row is reported `status: pinned` instead.
 
-A **bare** git ref fragment (`…repo.git#<ref>`) is **ambiguous** — it may name an immutable tag or a **mutable branch**. `outdated` resolves it at the remote with a bounded `git ls-remote <url> <ref>` (the same safe argv-only seam, no shell): a ref that resolves under `refs/tags/` is an immutable tag → `status: pinned`; a ref that resolves under `refs/heads/` is a **mutable branch** (`update` re-clones and checks out the branch HEAD, which can move) and is therefore **never** reported `pinned`. Because the ledger does not record the commit a git source was installed at, a moved branch HEAD cannot be compared against the installed commit, so a branch-tracked source degrades to `status: unknown`. An unresolvable / ambiguous / errored / timed-out classification also degrades to `unknown`.
+A git source recorded before the Fossil port can no longer be re-resolved, so its row reports `status: unknown`; reinstall it from a tarball or npm source.
 
 The per-source "update available?" matrix (ADR-1244 D6):
 
 | Source kind | Latest-version peek | Bound |
 |---|---|---|
-| git, **unpinned** (`https://…/repo.git`, tracks default branch) | `git ls-remote --tags` → highest **stable** semver tag (`v`-prefix and `^{}` peeled entries handled; prerelease/junk tags ignored) | ≤ 30s |
-| git, **pinned** (`…repo.git#sha:…` / `#tag:…`) | immutable ref → `status: pinned` (no peek; `update` will not move it) | — |
-| git, **bare ref** (`…repo.git#<ref>`) | `git ls-remote <url> <ref>` classifies the ref: `refs/tags/…` → `status: pinned` (immutable tag); `refs/heads/…` → **mutable branch**, never `pinned` (no installed commit recorded to compare against → `status: unknown`); unresolvable/ambiguous → `status: unknown` | ≤ 30s |
+| git (recorded before the Fossil port) | git sources are no longer supported → `status: unknown` | — |
 | npm **range** (`npm:@org/pkg@^1`) | `npm view <pkg>@<range> version` → **highest version matching the recorded range** (npm prints one line per match; the numeric max satisfying the range is what `update` installs) | ≤ 60s |
 | npm **latest** (`npm:@org/pkg`, no version) | `npm view <pkg> version` → the single `latest` dist-tag version | ≤ 60s |
 | npm **exact** (`npm:@org/pkg@1.2.3`) | pinned exact version → `status: pinned` (no peek; `update` re-installs the same version) | — |
@@ -283,7 +280,7 @@ The per-source "update available?" matrix (ADR-1244 D6):
 [
   {
     "id": "string",
-    "sourceKind": "git | npm | local | tarball | registry | unknown",
+    "sourceKind": "npm | local | tarball | registry | unknown",
     "current": "semver | null",
     "latest": "semver | null",
     "status": "outdated | current | pinned | manual | unknown",
@@ -298,9 +295,9 @@ The per-source "update available?" matrix (ADR-1244 D6):
 |---|---|
 | `outdated` | Re-resolving the recorded source would fetch a newer version than the installed one (for an npm range, the latest version **matching the recorded range**). Run `gsd capability update <id>` to upgrade. |
 | `current` | The installed version is the latest the recorded source would resolve to (or newer). |
-| `pinned` | The recorded source is pinned to an **immutable** ref (git `#sha:`/`#tag:`, or a bare git `#<ref>` that resolves to a tag) or an exact npm version; `update` re-resolves to the same commit/tag/version, so it can never be `outdated`. A bare git ref that resolves to a **mutable branch** is never `pinned`. |
+| `pinned` | The recorded source is pinned to an **immutable** ref (an exact npm version); `update` re-resolves to the same version, so it can never be `outdated`. |
 | `manual` | The source (a bare tarball URL) cannot be auto-checked; re-install from a new URL to upgrade. |
-| `unknown` | The peek failed (network error / timeout / non-zero exit / unparseable output), the source kind is not auto-checkable (registry), or the source tracks a mutable git branch whose installed commit was not recorded (so a moved branch HEAD cannot be compared). |
+| `unknown` | The peek failed (network error / timeout / non-zero exit / unparseable output), the source kind is not auto-checkable (registry), or the source is a git source recorded before the Fossil port. |
 
 An empty (or missing) ledger reports nothing: `--json` emits `[]`; the table notes that there are no installed overlay capabilities.
 
@@ -355,21 +352,14 @@ gsd capability trust revoke <id> [--project <path>]
 
 The `install` subcommand accepts the following source specification forms.
 
-Git `#sha:` pins require a complete 40- or 64-hex object ID; short IDs and branch names
-after `sha:` are rejected. Fetching an object ID requires the remote server to permit
-that object to be requested under its unadvertised-object policy. A refusal reports
-`git fetch "<ref>" failed`; typed pins never fall back. A bare ref may use a commit already
-in the shallow clone after any fetch failure, including network, authentication or timeout
-errors. That compatibility fallback emits `GSD_GIT_REF_LOCAL_FALLBACK`; the fetched
-remote target has not been verified, and the installed commit is the locally resolved ref.
+Git sources are no longer supported: GSD manages Fossil projects only. A `git+…` spec, a `…repo.git` URL or any URL with a `#ref` fragment is refused before any fetch or consent prompt. Publish the capability as a `.tgz` and install it from its HTTPS URL with `--integrity sha512-…`.
 
 | Form | Example | Adapter | `--integrity` |
 |---|---|---|---|
-| Git URL with tag | `https://github.com/org/repo.git#v1.2.0` | Git — clones/fetches at the specified tag; `#sha:<40-hex>` pins a specific commit. | **Rejected** — a clone is a directory tree, not a single hashable artifact. Pin the commit with `#sha:<commit>` instead. |
 | npm package | `npm:@org/gsd-capability-foo@^1.0.0` | npm — resolves via `npm dist-tags` / semver range; installs with `--ignore-scripts`. | Verified over the `npm pack` `.tgz` bytes (same SRI sha512 domain as a tarball). |
 | Tarball URL | `https://host/path/cap-x.y.z.tgz` | Tarball — fetches over HTTPS. | Verified over the downloaded `.tgz` bytes. |
 | Local path | `./local/path` (or an absolute path) | Local — copies from the filesystem path. Auto-update detection is not available for this form. | **Rejected** — a local directory has no single hashable artifact; integrity pinning is not supported for local sources. |
-| Registry name | `my-cap@gsd-registry` | **Reserved — not yet implemented.** The spec form parses, but there is no first-party registry endpoint, so resolution throws and the install fails. Use a git, npm, tarball, or local source today. | n/a |
+| Registry name | `my-cap@gsd-registry` | **Reserved — not yet implemented.** The spec form parses, but there is no first-party registry endpoint, so resolution throws and the install fails. Use an npm, tarball, or local source today. | n/a |
 
 Which source forms are *permitted* is governed by the `capabilities.strict_known_registries` policy (see [Configuration](../CONFIGURATION.md) and [the capability trust model](../explanation/capability-trust-model.md)): `null`/absent is permissive, `[]` is lockdown (no third-party sources), and a host allowlist permits only matching registries. This policy is **project-scoped** — it is read from the current project's `.planning/config.json` and applied to installs run in that project regardless of `--scope`; there is no machine-wide source allowlist. (A present-but-unparseable config fails **closed** — external installs are blocked until it is fixed.)
 

@@ -3,12 +3,12 @@
  *
  * Validates that /gsd-quick exposes branch_name from init and that the Step 2.5
  * "Handle quick-task branching" block:
- *   1. Reuses an existing branch as-is (no rebase / no reset).
- *   2. When the branch does not exist, creates it from origin/HEAD's default
- *      branch — never off the previous task's HEAD (#2916).
+ *   1. Reuses an existing branch as-is (no update onto another tip).
+ *   2. When the branch does not exist, creates it from the tip of the project's
+ *      default branch — never off the previous task's check-in (#2916).
  *
- * Assertions are behavioral (run the bash block in a fixture git repo and
- * inspect git state) and structural (parse the markdown for the step's bash
+ * Assertions are behavioral (run the bash block in a fixture Fossil repository
+ * and inspect its state) and structural (parse the markdown for the step's bash
  * block). No `.includes()` / regex grepping of raw markdown content — see
  * CONTRIBUTING.md "no-source-grep" testing standard.
  */
@@ -18,38 +18,18 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { spawnSync } = require('node:child_process');
 const { cleanup, readFileNormalized } = require('./helpers.cjs');
-const { gitOrThrow, throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile, commitAll, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { runHook } = require('./helpers/process-seam.cjs');
-const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { HOOK_FANOUT_TIMEOUT_MS, SEAM_DEFAULT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+
+const TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
+const FOSSIL_SKIP = skipUnless('fossil');
 
 const QUICK_PATH = path.join(__dirname, '..', 'gsd-core', 'workflows', 'quick.md');
-
-/**
- * Bound for every git plumbing subprocess in this file (small mkdtemp fixture
- * repos, including a bare clone and a working clone): 13 argv shapes through the
- * one `git(cwd, ...args)` helper. It is its own constant rather than a
- * tests/helpers/timeouts.cjs class because it bounds only this file's fixture
- * git plumbing. The Step 2.5 bash-script run in runStep() is not bounded by this
- * constant; HOOK_FANOUT_TIMEOUT_MS (./helpers/timeouts.cjs, 60000ms) bounds it. #3144.
- *
- * Evidence: worst observed 89.28ms on darwin (p50 9.72ms, p99 33.05ms), margin 224.01x;
- * harness, 13 call sites x 50 runs (1950 spawns) per platform on darwin (node v26.13.0)
- * and linux (node:24 in docker), 2026-11-08; win32 not measured.
- */
-const QUICK_BRANCHING_GIT_TIMEOUT_MS = 20000;
-
-const GIT_ENV = Object.freeze({
-  ...process.env,
-  GIT_AUTHOR_NAME: 'Test',
-  GIT_AUTHOR_EMAIL: 'test@test.com',
-  GIT_COMMITTER_NAME: 'Test',
-  GIT_COMMITTER_EMAIL: 'test@test.com',
-});
-
-function git(cwd, ...args) {
-  return gitOrThrow(args, { cwd, env: GIT_ENV, timeoutMs: QUICK_BRANCHING_GIT_TIMEOUT_MS }).trim();
-}
 
 /**
  * Structurally extract the bash code under the "Step 2.5: Handle quick-task
@@ -103,67 +83,49 @@ function extractStep25Bash() {
   return bashBlocks.join('\n');
 }
 
-/**
- * Build a fixture: a bare "origin" repo with a non-`main` default branch
- * (`trunk`) so the test fails if the workflow silently falls back to "main"
- * instead of consulting `origin/HEAD`. The clone has `origin/HEAD` pointed at
- * `trunk` and a checked-out previous-task branch carrying its own unmerged
- * commit.
- *
- * Using `trunk` here locks in the symbolic-ref code path: if the
- * implementation skips `git symbolic-ref refs/remotes/origin/HEAD` and just
- * defaults to `main`, every assertion below collapses (#2921 CR nitpick).
- */
-function setupFixture(defaultBranch = 'trunk') {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-quick-branching-'));
-  const seedPath = path.join(root, 'seed');
-  const originPath = path.join(root, 'origin.git');
-  const clonePath = path.join(root, 'clone');
+const envOf = (fx) => ({ ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user, GSD_TOOLS_TEST: TOOLS });
 
-  fs.mkdirSync(seedPath);
-  git(seedPath, 'init', '-b', defaultBranch);
-  git(seedPath, 'config', 'commit.gpgsign', 'false');
-  fs.writeFileSync(path.join(seedPath, 'README.md'), '# seed\n');
-  git(seedPath, 'add', 'README.md');
-  git(seedPath, 'commit', '-m', 'initial');
-
-  git(root, 'clone', '--bare', seedPath, originPath);
-  git(originPath, 'symbolic-ref', 'HEAD', `refs/heads/${defaultBranch}`);
-
-  git(root, 'clone', originPath, clonePath);
-  git(clonePath, 'config', 'commit.gpgsign', 'false');
-  git(clonePath, 'config', 'user.email', 'test@test.com');
-  git(clonePath, 'config', 'user.name', 'Test');
-
-  // Simulate finishing a previous quick task: branch off the default branch,
-  // add a commit, and stay on it (this is the failure scenario from #2916).
-  git(clonePath, 'checkout', '-b', 'quick/01-prev-task');
-  fs.writeFileSync(path.join(clonePath, 'prev.txt'), 'prev work\n');
-  git(clonePath, 'add', 'prev.txt');
-  git(clonePath, 'commit', '-m', 'prev quick task work');
-
-  return { root, clonePath, defaultBranch };
+/** `gsd-tools vcs <op> --raw` in the fixture's checkout. */
+function vcs(fx, ...args) {
+  const r = spawnSync(process.execPath, [TOOLS, 'vcs', ...args, '--raw'], { cwd: fx.main, encoding: 'utf8', env: envOf(fx), timeout: SEAM_DEFAULT_TIMEOUT_MS });
+  if (r.status !== 0) throw new Error(`vcs ${args.join(' ')} failed: ${r.stderr}`);
+  return r.stdout.trim();
 }
 
-function runStep(bash, cwd, branchName) {
-  // Write the script to a sibling tempdir, not inside the repo — putting it in
-  // `cwd` would create an untracked file that trips `git status --porcelain`
-  // and steers the step into the dirty-tree path.
+/** The full id of the parent of check-in `rev`. */
+function parentOf(fx, rev) {
+  const m = /^parent:\s*([0-9a-f]+)/m.exec(fossilOrThrow(fx, ['info', rev]));
+  return m ? vcs(fx, 'resolve', m[1]) : '';
+}
+
+/**
+ * Build a fixture: a Fossil repository whose default branch is `trunk` (or the
+ * main-branch setting when `defaultBranch` differs), with a checked-out
+ * previous-task branch carrying its own unmerged check-in — the #2916 scenario.
+ */
+function setupFixture(defaultBranch = 'trunk') {
+  const fx = createFossilRepo({ prefix: 'gsd-quick-branching-' });
+  if (defaultBranch !== 'trunk') {
+    writeFile(fx, 'base.txt', 'base\n');
+    commitAll(fx, 'start the default branch', ['base.txt'], { branch: defaultBranch });
+    fossilOrThrow(fx, ['settings', 'main-branch', defaultBranch]);
+  }
+  writeFile(fx, 'prev.txt', 'prev work\n');
+  commitAll(fx, 'prev quick task work', ['prev.txt'], { branch: 'quick/01-prev-task' });
+  return { fx, defaultBranch };
+}
+
+function runStep(bash, fx, branchName) {
+  // Write the script to a sibling tempdir, not inside the checkout — an extra
+  // file there would steer the step into its uncommitted-changes path.
   const scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-quick-step-'));
   const scriptPath = path.join(scriptDir, 'step25.sh');
-  const script = `#!/usr/bin/env bash\nset -uo pipefail\nbranch_name="${branchName}"\n${bash}\n`;
+  const script = `#!/usr/bin/env bash\nset -uo pipefail\ngsd_run() { node "$GSD_TOOLS_TEST" "$@"; }\nbranch_name="${branchName}"\n${bash}\n`;
   fs.writeFileSync(scriptPath, script, { mode: 0o755 });
   try {
-    // Step 2.5's script is a bash FAN-OUT (multiple git commands in sequence
-    // under one `bash` interpreter), not a single git plumbing call — the
-    // wrong class for a git-plumbing bound such as QUICK_BRANCHING_GIT_TIMEOUT_MS
-    // (20000ms here). CI hit exactly this at the shared PROBE_TIMEOUT_MS class norm
-    // (15000ms, ./helpers/timeouts.cjs) on PR
-    // #3787 run 32668773524 (`full test (windows-latest, 24, shard 3/3)`,
-    // `new quick-task branch branches off origin/main (#2916)`): SIGTERM,
-    // outcome=timed_out exitCode=null. See HOOK_FANOUT_TIMEOUT_MS in
-    // ./helpers/timeouts.cjs for the class rationale.
-    const r = runHook(scriptPath, [], { interpreter: 'bash', cwd, env: GIT_ENV, timeoutMs: HOOK_FANOUT_TIMEOUT_MS });
+    // A bash fan-out (several fossil and gsd-tools calls under one interpreter): the
+    // HOOK_FANOUT_TIMEOUT_MS class (./helpers/timeouts.cjs), not a single-call bound. #3144.
+    const r = runHook(scriptPath, [], { interpreter: 'bash', cwd: fx.main, env: envOf(fx), timeoutMs: HOOK_FANOUT_TIMEOUT_MS });
     throwIfFailed(r, `runStep: bash ${scriptPath}`);
     return r.stdout;
   } finally {
@@ -232,80 +194,47 @@ describe('quick workflow: branching support', () => {
     );
   });
 
-  // Run against both `main` (the conventional default) and `trunk` (a non-
-  // main default that exercises the symbolic-ref code path). Keeping both
-  // restores main coverage that was removed when the fixture switched
-  // wholesale to trunk in 80f14cac.
+  // Both the stock `trunk` and a main-branch setting naming another branch: the step
+  // must ask for the default branch, never assume one.
   for (const defaultBranch of ['main', 'trunk']) {
-    test(`new quick-task branch branches off origin/${defaultBranch} (#2916)`, () => {
+    test(`new quick-task branch forks off the tip of ${defaultBranch} (#2916)`, { skip: FOSSIL_SKIP }, () => {
       const bash = extractStep25Bash();
-      const { root, clonePath } = setupFixture(defaultBranch);
-
+      const { fx } = setupFixture(defaultBranch);
       try {
-        const upstream = `origin/${defaultBranch}`;
+        const tip = vcs(fx, 'resolve', defaultBranch);
+        assert.equal(vcs(fx, 'branch'), 'quick/01-prev-task');
+        assert.notEqual(vcs(fx, 'head'), tip, 'fixture sits one check-in off the default branch');
 
-        assert.equal(
-          git(clonePath, 'rev-parse', '--abbrev-ref', 'HEAD'),
-          'quick/01-prev-task'
-        );
-        assert.equal(
-          git(clonePath, 'rev-list', '--count', `${upstream}..HEAD`),
-          '1',
-          `fixture should be 1 commit ahead of ${upstream}`
-        );
+        runStep(bash, fx, 'quick/02-new-task');
 
-        runStep(bash, clonePath, 'quick/02-new-task');
-
-        assert.equal(
-          git(clonePath, 'rev-parse', '--abbrev-ref', 'HEAD'),
-          'quick/02-new-task',
-          'Step 2.5 should switch to the new quick-task branch'
-        );
-
-        const inherited = git(clonePath, 'rev-list', '--count', `${upstream}..HEAD`);
-        assert.equal(
-          inherited,
-          '0',
-          `new quick-task branch must branch off ${upstream}, but inherited ${inherited} commit(s) from previous-task HEAD`
-        );
-        assert.equal(
-          git(clonePath, 'rev-parse', 'HEAD'),
-          git(clonePath, 'rev-parse', upstream),
-          `new quick-task branch tip must equal ${upstream} tip`
-        );
+        assert.equal(vcs(fx, 'branch'), 'quick/02-new-task', 'Step 2.5 should switch to the new quick-task branch');
+        // `fossil branch new` records the branch with an empty check-in whose parent is the start point.
+        assert.equal(parentOf(fx, vcs(fx, 'head')), tip,
+          `new quick-task branch must fork off the tip of ${defaultBranch}, not the previous task's check-in`);
+        assert.ok(!fs.existsSync(path.join(fx.main, 'prev.txt')), 'the previous task\'s work must not be inherited');
       } finally {
-        cleanup(root);
+        cleanupFossilRepo(fx);
       }
     });
   }
 
-  test('Step 2.5 reuses an existing quick-task branch instead of forking again', () => {
+  test('Step 2.5 reuses an existing quick-task branch instead of forking again', { skip: FOSSIL_SKIP }, () => {
     const bash = extractStep25Bash();
-    const { root, clonePath } = setupFixture();
-
+    const { fx } = setupFixture();
     try {
-      // Pre-create the target branch off origin/trunk with its own commit, then
-      // walk away to a different branch — the step must switch back to it.
-      git(clonePath, 'checkout', '-B', 'quick/02-new-task', 'origin/trunk');
-      fs.writeFileSync(path.join(clonePath, 'task02.txt'), 'task 2 work\n');
-      git(clonePath, 'add', 'task02.txt');
-      git(clonePath, 'commit', '-m', 'task 02 wip');
-      const task02Sha = git(clonePath, 'rev-parse', 'HEAD');
-      git(clonePath, 'checkout', 'quick/01-prev-task');
+      // Pre-create the target branch with its own check-in, then walk away to a
+      // different branch — the step must switch back to it.
+      fossilOrThrow(fx, ['update', 'trunk']);
+      writeFile(fx, 'task02.txt', 'task 2 work\n');
+      const task02 = commitAll(fx, 'task 02 wip', ['task02.txt'], { branch: 'quick/02-new-task' });
+      fossilOrThrow(fx, ['update', 'quick/01-prev-task']);
 
-      runStep(bash, clonePath, 'quick/02-new-task');
+      runStep(bash, fx, 'quick/02-new-task');
 
-      assert.equal(
-        git(clonePath, 'rev-parse', '--abbrev-ref', 'HEAD'),
-        'quick/02-new-task'
-      );
-      assert.equal(
-        git(clonePath, 'rev-parse', 'HEAD'),
-        task02Sha,
-        'existing-branch tip must be preserved (no rebase/reset)'
-      );
+      assert.equal(vcs(fx, 'branch'), 'quick/02-new-task');
+      assert.equal(vcs(fx, 'head'), vcs(fx, 'resolve', task02), 'existing-branch tip must be preserved (no new fork)');
     } finally {
-      cleanup(root);
+      cleanupFossilRepo(fx);
     }
   });
 });

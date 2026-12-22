@@ -248,9 +248,9 @@ type MergeRouting =
 /**
  * Route a merge attempt's outcome to an item action. Both `merge_failed`
  * (real conflict) and `scope_violation` (undeclared deletion / advisory
- * scope drift escalated to a gate — see `executeWorktreeWaveCleanupPlan`)
- * mark the item `failed` with a `failure_reason` and PRESERVE the worktree
- * for diagnosis — this function never signals worktree removal (row 28,
+ * scope drift escalated to a gate — see `executeCheckoutWaveCleanupPlan`)
+ * mark the item `failed` with a `failure_reason` and PRESERVE the checkout
+ * for diagnosis — this function never signals checkout removal (row 28,
  * 34-35). `merged` completes the item.
  */
 function routeMergeOutcome(outcome: MergeOutcomeKind): MergeRouting {
@@ -320,7 +320,7 @@ function filterAlreadyExecuted(eligibleIds: string[], executedIds: string[] | Se
 
 interface CleanupEntryInput {
   agentId: string | null;
-  worktreePath: string;
+  checkoutPath: string;
   branch: string;
   expectedBase: string;
   allowedBases?: string[];
@@ -330,7 +330,7 @@ interface CleanupEntryInput {
 
 interface CleanupManifestEntry {
   agent_id: string | null;
-  worktree_path: string;
+  checkout_path: string;
   branch: string;
   expected_base: string;
   allowed_bases?: string[];
@@ -339,7 +339,7 @@ interface CleanupManifestEntry {
 }
 
 /**
- * Build one `worktree.cleanup-wave` manifest entry for an item, deriving
+ * Build one `checkout cleanup-wave` manifest entry for an item, deriving
  * `files_modified`/`declared_deletions` FRESH from the item's own PLAN.md via
  * the existing `parsePlanDocument` (never from `BATCH.json`'s `planned_files`
  * alone — Open Question 2's accepted resolution). An empty `declared_deletions`
@@ -352,7 +352,7 @@ function buildCleanupManifestEntry(input: CleanupEntryInput): CleanupManifestEnt
   const parsed = parsePlanDocument(input.planContent);
   const entry: CleanupManifestEntry = {
     agent_id: input.agentId,
-    worktree_path: input.worktreePath,
+    checkout_path: input.checkoutPath,
     branch: input.branch,
     expected_base: input.expectedBase,
     files_modified: parsed.filesModified,
@@ -362,6 +362,15 @@ function buildCleanupManifestEntry(input: CleanupEntryInput): CleanupManifestEnt
     entry.allowed_bases = input.allowedBases;
   }
   return entry;
+}
+
+/**
+ * The `checkout cleanup-wave` manifest for entries built by
+ * `buildCleanupManifestEntry`, in merge order: the reader
+ * (src/checkout-safety.cts) takes them from the top-level `checkouts` key.
+ */
+function buildCleanupManifest(entries: CleanupManifestEntry[]): { checkouts: CleanupManifestEntry[] } {
+  return { checkouts: [...entries] };
 }
 
 // ─── Exports ────────────────────────────────────────────────────────────────
@@ -374,6 +383,7 @@ const quickBatchDispatch = {
   routeVerificationOutcome,
   routeMergeOutcome,
   buildCleanupManifestEntry,
+  buildCleanupManifest,
   filterAlreadyExecuted,
 };
 

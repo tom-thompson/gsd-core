@@ -1297,7 +1297,7 @@ describe('init plan-phase zero-padded phase number (bug #2391)', () => {
       path.join(tmpDir, '.planning', 'config.json'),
       JSON.stringify({
         project_code: 'CK',
-        git: {
+        vcs: {
           branching_strategy: 'phase',
           phase_branch_template: 'gsd/phase-{phase}-{slug}',
         },
@@ -1326,7 +1326,7 @@ describe('init plan-phase zero-padded phase number (bug #2391)', () => {
     fs.writeFileSync(
       path.join(tmpDir, '.planning', 'config.json'),
       JSON.stringify({
-        git: {
+        vcs: {
           branching_strategy: 'phase',
           phase_branch_template: 'gsd/phase-{phase}-{slug}',
         },
@@ -2200,7 +2200,7 @@ describe('cmdInitQuick', () => {
     fs.writeFileSync(
       path.join(tmpDir, '.planning', 'config.json'),
       JSON.stringify({
-        git: {
+        vcs: {
           quick_branch_template: 'gsd/quick-{num}-{slug}',
         },
       }, null, 2)
@@ -2220,7 +2220,7 @@ describe('cmdInitQuick', () => {
     fs.writeFileSync(
       path.join(tmpDir, '.planning', 'config.json'),
       JSON.stringify({
-        git: {
+        vcs: {
           quick_branch_template: 'gsd/quick-{quick}-{slug}',
         },
       }, null, 2)
@@ -3645,11 +3645,11 @@ describe('#3885 (ADR-3473 §8.5): init callers distinguish unreadable from absen
 // targeted the nested repo instead of the outer one, silently dropping all
 // planning artefacts from the outer repo's history.
 //
-// This test asserts the corrected semantics, mirroring `git rev-parse
-// --is-inside-work-tree`:
+// This test asserts the corrected semantics, now against a Fossil checkout
+// (the payload keys keep their shipped names):
 //
-//   - `has_git: true` is reported whenever the cwd is inside a git worktree,
-//     even when no `.git` entry is in cwd itself.
+//   - `has_git: true` is reported whenever the cwd is inside a Fossil
+//     checkout, even when no checkout database is in cwd itself.
 //   - The init payload surfaces `git_worktree_root` and `in_nested_subdir` so
 //     the workflow can warn the user and skip `git init`.
 //   - The workflow markdown's `git init` step is gated on
@@ -3663,7 +3663,10 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { runGsdTools, cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, withFossilEnv } = require('./helpers/fossil-repo.cjs');
+
+const fossilSkip = skipUnless('fossil');
 
 const WORKFLOW_PATH = path.join(
   __dirname,
@@ -3681,30 +3684,24 @@ const WORKFLOW_PATH = path.join(
 const { toPosixPath: normalizePath } = require('./helpers.cjs');
 
 function createOuterRepoWithSubdir(prefix = 'bug-3491-') {
-  const outer = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  // macOS /tmp -> /private/tmp; on Windows the runner's %TEMP% is the 8.3
-  // short-name (RUNNER~1) and the runtime resolves to the long form.
-  // realpathSync.native handles both; then normalize separators for compare.
-  const outerReal = fs.realpathSync.native(outer);
-  gitOrThrow(['init'], { cwd: outerReal });
-  gitOrThrow(['config', 'user.email', 'test@test.com'], { cwd: outerReal });
-  gitOrThrow(['config', 'user.name', 'Test'], { cwd: outerReal });
-  gitOrThrow(['config', 'commit.gpgsign', 'false'], { cwd: outerReal });
-  fs.writeFileSync(path.join(outerReal, 'README.md'), '# outer\n');
-  gitOrThrow(['add', '-A'], { cwd: outerReal });
-  gitOrThrow(['commit', '-m', 'initial'], { cwd: outerReal });
-
-  const subdir = path.join(outerReal, 'workstreams', 'my-project');
+  // createFossilRepo realpaths its root (macOS /private/tmp, Windows 8.3 names).
+  const fixture = createFossilRepo({ prefix });
+  const subdir = path.join(fixture.main, 'workstreams', 'my-project');
   fs.mkdirSync(subdir, { recursive: true });
-  return { outer: outerReal, subdir };
+  return { fixture, outer: fixture.main, subdir };
+}
+
+/** Run gsd-tools with the fixture's FOSSIL_HOME, in-process and for any spawned child. */
+function runIn(fixture, args, cwd) {
+  return withFossilEnv(fixture, () => runGsdTools(args, cwd, { FOSSIL_HOME: fixture.home, FOSSIL_USER: fixture.user }));
 }
 
 // ─── Behavioural tests against the live `init new-project` handler ─────────
 
-test('bug-3491: init new-project reports has_git: true inside parent git worktree', () => {
-  const { outer, subdir } = createOuterRepoWithSubdir();
+test('bug-3491: init new-project reports has_git: true inside a parent Fossil checkout', { skip: fossilSkip }, () => {
+  const { fixture, outer, subdir } = createOuterRepoWithSubdir();
   try {
-    const result = runGsdTools('init new-project', subdir);
+    const result = runIn(fixture, 'init new-project', subdir);
     assert.ok(result.success, `init new-project failed: ${result.error}`);
 
     const payload = JSON.parse(result.output);
@@ -3714,7 +3711,7 @@ test('bug-3491: init new-project reports has_git: true inside parent git worktre
     assert.strictEqual(
       payload.has_git,
       true,
-      'expected has_git=true when cwd is inside an existing git worktree (parent .git)',
+      'expected has_git=true when cwd is inside an existing checkout (parent checkout db)',
     );
 
     // The workflow needs the worktree root and a nesting flag to decide
@@ -3730,14 +3727,14 @@ test('bug-3491: init new-project reports has_git: true inside parent git worktre
       'expected in_nested_subdir=true when cwd is a subdirectory of the worktree root',
     );
   } finally {
-    cleanup(outer);
+    cleanup(fixture.root);
   }
 });
 
-test('bug-3491: init new-project reports has_git: true at worktree root with in_nested_subdir: false', () => {
-  const { outer } = createOuterRepoWithSubdir();
+test('bug-3491: init new-project reports has_git: true at the checkout root with in_nested_subdir: false', { skip: fossilSkip }, () => {
+  const { fixture, outer } = createOuterRepoWithSubdir();
   try {
-    const result = runGsdTools('init new-project', outer);
+    const result = runIn(fixture, 'init new-project', outer);
     assert.ok(result.success, `init new-project failed: ${result.error}`);
 
     const payload = JSON.parse(result.output);
@@ -3749,11 +3746,11 @@ test('bug-3491: init new-project reports has_git: true at worktree root with in_
       'at the worktree root, in_nested_subdir must be false',
     );
   } finally {
-    cleanup(outer);
+    cleanup(fixture.root);
   }
 });
 
-test('bug-3491: init new-project reports has_git: false outside any git worktree', () => {
+test('bug-3491: init new-project reports has_git: false outside any checkout', () => {
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'bug-3491-bare-')));
   try {
     const result = runGsdTools('init new-project', tmp);
@@ -3767,11 +3764,11 @@ test('bug-3491: init new-project reports has_git: false outside any git worktree
   }
 });
 
-test('bug-3491: init ingest-docs mirrors the same has_git semantics', () => {
+test('bug-3491: init ingest-docs mirrors the same has_git semantics', { skip: fossilSkip }, () => {
   // ingest-docs.md has the same shallow check and the same nested-init risk.
-  const { outer, subdir } = createOuterRepoWithSubdir('bug-3491-ingest-');
+  const { fixture, outer, subdir } = createOuterRepoWithSubdir('bug-3491-ingest-');
   try {
-    const result = runGsdTools('init ingest-docs', subdir);
+    const result = runIn(fixture, 'init ingest-docs', subdir);
     assert.ok(result.success, `init ingest-docs failed: ${result.error}`);
     const payload = JSON.parse(result.output);
     assert.strictEqual(
@@ -3782,7 +3779,7 @@ test('bug-3491: init ingest-docs mirrors the same has_git semantics', () => {
     assert.strictEqual(normalizePath(payload.git_worktree_root), normalizePath(outer));
     assert.strictEqual(payload.in_nested_subdir, true);
   } finally {
-    cleanup(outer);
+    cleanup(fixture.root);
   }
 });
 

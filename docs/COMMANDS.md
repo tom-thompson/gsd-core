@@ -87,19 +87,21 @@ Manage GSD workspaces — create, list, or remove isolated workspace environment
 |------|-------------|
 | `--new` | Create a new workspace (use with `--name`, `--repos`, etc.) |
 | `--list` | List active GSD workspaces and their status |
-| `--remove <name>` | Remove a workspace and clean up git worktrees |
+| `--remove <name>` | Remove a workspace: `fossil close` each of its checkouts, then delete the directory (refused while a checkout has uncommitted changes) |
 | `--name <name>` | Workspace name (used with `--new`) |
 | `--repos repo1,repo2` | Comma-separated repo paths or names (used with `--new`) |
 | `--path /target` | Target directory (default: `~/gsd-workspaces/<name>`) |
-| `--strategy worktree\|clone` | Copy strategy (default: `worktree`) |
-| `--branch <name>` | Branch to checkout (default: `workspace/<name>`) |
+| `--strategy worktree\|clone` | Copy strategy (default: `worktree`): `worktree` is a second `fossil open` of the source repository file on a new branch; `clone` is an independent `fossil clone` that syncs back only on an explicit `fossil sync`. The names are kept for existing `WORKSPACE.md` files |
+| `--branch <name>` | Branch to check out (default: `workspace/<name>`) |
 | `--auto` | Skip interactive questions |
 
 **Use cases:**
 - Multi-repo: work on a subset of repos with isolated GSD state
-- Feature isolation: `--repos .` creates a worktree of the current repo
+- Feature isolation: `--repos .` opens a second checkout of the current repo on its own branch
 
-**Produces:** `WORKSPACE.md`, `.planning/`, repo copies (worktrees or clones)
+**Prerequisites:** `fossil` on `PATH`; every source repo is a Fossil checkout
+
+**Produces:** `WORKSPACE.md`, `.planning/`, repo copies (Fossil checkouts or clones)
 
 ```bash
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
@@ -304,12 +306,12 @@ With a single reviewer configured — the common case — behavior is unchanged.
 
 **What this gate does not do.** It weighs *evidence*, not correctness. A reviewer that had repo access, proved it read the plans and cites source evidence anywhere in its review is never discount-marked, so a **judgment-class finding it invents still counts on its own** — the markers catch "cited nothing", "had no repo access" and "could not prove it read the plans", not "drew the wrong conclusion from a real citation". That is the deliberate side of the trade: the alternative is requiring corroboration for design findings, which suppresses the genuine architectural concern only one reviewer noticed, and would make adding reviewers *weaken* the gate. Existence-class claims are the ones tightened here.
 
-**Citations that do not resolve.** A reviewer that receives several plans joined into one prompt can report a line number that only makes sense as an offset into that prompt, such as `02-32-PLAN.md:2489` for a 386-line plan. After each source-grounded lane runs, on both spawned CLIs and OpenAI-compatible HTTP lanes, every cited file is read from the repo. A review that cites a line past the end of its file, or a file the repo does not have, gets a trailing `[unresolved-citations]` note. The note lists each such citation with the file's real line count. It is not a discount marker: the reviewer's verdict keeps full weight, because a wrong line number is a location error, not missing grounding. Re-locate those findings before acting on their line numbers. A review whose citations all resolve is written unchanged. A bare filename is looked up at the repo root, then among the reviewed plans, then among the files git lists for the repo (tracked, and untracked but not ignored): one match is checked, none is noted as "no file of that name in the repo", and several are noted with a request for the repo-relative path. Prose such as `example.com:443` reads as a bare filename and is noted the same way; the verdict keeps full weight.
+**Citations that do not resolve.** A reviewer that receives several plans joined into one prompt can report a line number that only makes sense as an offset into that prompt, such as `02-32-PLAN.md:2489` for a 386-line plan. After each source-grounded lane runs, on both spawned CLIs and OpenAI-compatible HTTP lanes, every cited file is read from the repo. A review that cites a line past the end of its file, or a file the repo does not have, gets a trailing `[unresolved-citations]` note. The note lists each such citation with the file's real line count. It is not a discount marker: the reviewer's verdict keeps full weight, because a wrong line number is a location error, not missing grounding. Re-locate those findings before acting on their line numbers. A review whose citations all resolve is written unchanged. A bare filename is looked up at the repo root, then among the reviewed plans, then among the files Fossil lists for the checkout (managed, and unmanaged but not ignored): one match is checked, none is noted as "no file of that name in the repo", and several are noted with a request for the repo-relative path. Prose such as `example.com:443` reads as a bare filename and is noted the same way; the verdict keeps full weight.
 
 | What the check cannot see | Why |
 |---|---|
 | A wrong line that is still inside the file | Only lines past the end of the file (and line 0) are provably wrong |
-| A bare filename, when git cannot list the repo's files or the listing is over 64 MiB | Without the listing the name cannot be matched to a file, so it is not checked |
+| A bare filename, when Fossil cannot list the checkout's files or the listing is over 64 MiB | Without the listing the name cannot be matched to a file, so it is not checked |
 | A bare filename in a different letter case from the file | The listing match is case-sensitive; only a file at the repo root can match another case, and only on a filesystem that ignores case |
 | A file over 1 MiB, past 8 MiB read in all, or past 100 distinct cited files | Reads stay bounded; those citations are not checked |
 | A path outside the repo | It is listed as not in the repo and is never read |
@@ -355,7 +357,7 @@ Execute all plans in a phase with wave-based parallelization, or run a specific 
 | `--force-mvp-gate "<reason>"` | No | Record an attributed acceptance for the phase's TDD review violations (reason required) and re-run the review |
 
 **Prerequisites:** Phase has PLAN.md files
-**Produces:** per-plan `{phase}-{N}-SUMMARY.md`, git commits, and `{phase}-VERIFICATION.md` when the phase is fully complete
+**Produces:** per-plan `{phase}-{N}-SUMMARY.md`, per-task Fossil check-ins, and `{phase}-VERIFICATION.md` when the phase is fully complete
 
 **Package install failures (v1.42.1):** If a plan's install step fails, the executor surfaces a `checkpoint:human-verify` and stops. It does not auto-install a similarly-named alternative. This is intentional — silently substituting package names is how slopsquatting spreads. Respond to the checkpoint after verifying the package on its registry page.
 
@@ -418,22 +420,22 @@ The SUMMARY path is required: `--summary <path>`, or `--file <path>` as an alias
 
 ### `/gsd-ship`
 
-Create PR from completed phase work with auto-generated body.
+Ship verified phase work into the Fossil repository: commit what is left (explicit file list), optionally review, merge the work branch into the default branch (`trunk`), run `fossil sync`, and record the ship on the phase ticket.
 
 | Argument | Required | Description |
 |----------|----------|-------------|
 | `N` | No | Phase number or milestone version (e.g., `4` or `v1.0`) |
-| `--draft` | No | Create as draft PR |
 
-**Prerequisites:** Phase verified (`/gsd-verify-work` passed), `gh` CLI installed and authenticated, `jq` installed, phase recorded complete in ROADMAP.md
-**Produces:** GitHub PR with rich body from planning artifacts, STATE.md updated
+**Prerequisites:** Phase verified (`/gsd-verify-work` passed), `jq` installed, phase recorded complete in ROADMAP.md
+**Produces:** a merge check-in on `trunk` whose comment is the ship note, a `fossil sync` when a remote is configured, the phase ticket updated (when tickets are in use), STATE.md updated
+
+With `branching_strategy: none` the work is already on `trunk`; shipping is then commit + sync. Fossil has no pull requests: review happens before the merge (self-review, or stop and sync the branch for a teammate).
 
 ```bash
 /gsd-ship 4                         # Ship phase 4
-/gsd-ship 4 --draft                 # Ship as draft PR
 ```
 
-**PR body includes:**
+**Ship note includes:**
 - Phase goal from ROADMAP.md
 - Changes summary from SUMMARY.md files
 - Requirements addressed (REQ-IDs)
@@ -441,7 +443,7 @@ Create PR from completed phase work with auto-generated body.
 - Key decisions
 - Optional configured PRD-style sections from `ship.pr_body_sections`
 
-**ROADMAP record preflight** (#5221): after the verification check passes and before the gates, `/gsd-ship` runs `roadmap analyze` and reads its `roadmap_record` field with `jq`. The phase ships only when every ROADMAP record of it (checklist entry, progress-table Status) reads complete. Phase numbers match with leading zeros stripped per segment (`03.02` matches `3.2`). Every refusal prints to stderr and stops the workflow with exit 1, before any PR is created:
+**ROADMAP record preflight** (#5221): after the verification check passes and before the gates, `/gsd-ship` runs `roadmap analyze` and reads its `roadmap_record` field with `jq`. The phase ships only when every ROADMAP record of it (checklist entry, progress-table Status) reads complete. Phase numbers match with leading zeros stripped per segment (`03.02` matches `3.2`). Every refusal prints to stderr and stops the workflow with exit 1, before anything is committed or merged:
 
 | Condition | Message (stderr) | Fix |
 |-----------|------------------|-----|
@@ -459,7 +461,7 @@ When `.planning/ROADMAP.md` does not exist, the check is skipped.
 - **Security** (`security` capability): blocks while `SECURITY.md` reports `threats_open > 0`. Resolve via `/gsd-secure-phase {n}`.
 - **Broken-windows ledger** (`broken-windows` capability, issue #1950): when `workflow.windows_enforce=true` is set, blocks while `.planning/WINDOWS.md` reports any `open` entry. The ledger accumulates stubs, TODOs, skipped tests, unrun verifies, and unmet truths across phases. Resolve an entry with `gsd-tools windows fixed <id>` (defect resolved) or `gsd-tools windows waive <id> "<reason>"` (justified deferral — reason is required and recorded). Inspect via `gsd-tools windows status`. Enforcement is **opt-in** (default `workflow.windows_enforce=false`): enable with `gsd config-set workflow.windows_enforce true`; tracking continues regardless.
 
-See [Custom PR Body Sections](ship-pr-body-sections.md) for onboarding, examples, and validation rules.
+See [Custom ship note sections](ship-pr-body-sections.md) (`ship.pr_body_sections`; the key keeps its historical name) for onboarding, examples, and validation rules.
 
 ---
 
@@ -524,7 +526,7 @@ Archive milestone, tag release.
 | `--ws <name>` | No | Scope the milestone to a workstream; skips the shared `PROJECT.md` evolution review and leaves `PROJECT.md` out of the archive commit |
 
 **Prerequisites:** Milestone audit complete (recommended)
-**Produces:** `MILESTONES.md` entry, git tag
+**Produces:** `MILESTONES.md` entry, Fossil tag (`fossil tag add`, when `vcs.create_tag` is on)
 
 > **Note:** for the project's first milestone this command is also the identity *registration* — the version comes from the `<version>` argument, the name from the separate `--name` value the workflow passes alongside it, because nothing recorded them at `/gsd-new-project` time ([the first milestone is implicit](USER-GUIDE.md#the-implicit-first-milestone)). From the second milestone onward, `/gsd-new-milestone` records the identity as well, at cycle start.
 
@@ -802,7 +804,7 @@ node gsd-tools.cjs task resolve-content --plan .planning/phases/03-name/03-1-PLA
 
 ### `/gsd-next`
 
-Open the state-aware smart-entry launcher. It reads `.planning/STATE.md`, `ROADMAP.md`, verification artifacts, and git status, classifies the current situation, shows a short menu, then dispatches exactly one existing GSD command.
+Open the state-aware smart-entry launcher. It reads `.planning/STATE.md`, `ROADMAP.md`, verification artifacts, and Fossil checkout status, classifies the current situation, shows a short menu, then dispatches exactly one existing GSD command.
 
 This is a launcher/router only — it never performs project work directly. Detection is handled by `gsd-tools smart-entry --json`; the markdown workflow presents the menu with `AskUserQuestion` or a numbered `--text` fallback.
 
@@ -1005,7 +1007,7 @@ When the optional research pass runs, each surfaced claim is dispositioned three
 
 ### `/gsd-undo`
 
-Safe git revert — roll back GSD phase or plan commits using the phase manifest with dependency checks and a confirmation gate.
+Safe Fossil revert — roll back GSD phase or plan check-ins (selected within the phase directory's own check-in window) by backing them out with `fossil merge --backout` into one new check-in, with dependency checks and a confirmation gate. History is never rewritten.
 
 | Flag | Required | Description |
 |------|----------|-------------|
@@ -1256,7 +1258,7 @@ that never touched anything STATE.md describes, and the stamp is refreshed by an
 command that writes STATE.md, so a low count means STATE.md was written recently
 rather than that its contents are correct. The advisory never changes health's
 pass/fail status, and stays silent when the stamp is absent or the project isn't
-a git repo — "unknown" is reported as unknown, not as fresh.
+a Fossil checkout — "unknown" is reported as unknown, not as fresh.
 
 **Cross-scope install shadowing (`W028`).** When a runtime is installed at both `global` and `local` scope and the host's trigger-resolution rules make one scope's `/gsd-*` surface unreachable — the Claude Code case: personal skill always beats project command — health adds a WARNING-severity advisory naming the shadowed triggers, the winning scope, and the losing scope. It never changes health's pass/fail status and is never auto-fixable (there is no single correct scope to remove), so `--repair` never touches it. Identical to the same advisory GSD Core prints at install time. See [Interpret install-shadow warnings](how-to/interpret-install-shadow-warnings.md).
 
@@ -1277,14 +1279,15 @@ automatically; the suggested command must be run by hand (ADR-3180,
 split two previously-conflated diagnostic codes: `W021` now covers only the
 phase-id-convention mismatch, with the STATE-vs-ROADMAP milestone-complete
 mismatch it used to also report moving to the new `W026`; likewise `W017` now
-covers only orphan worktrees, with the stale-worktree case moving to the new
-`W027`.
+covers only orphan checkout records (a checkout directory deleted without
+`fossil close`; `gsd-tools checkout reap-orphans` forgets them), with the
+stale-executor-checkout case moving to the new `W027`.
 
 ### `/gsd-cleanup`
 
-Archive accumulated phase directories from completed milestones, prune local branches whose upstream has been deleted, and — when applicable — retroactively archive quick tasks (#2142).
+Archive accumulated phase directories from completed milestones, close the executor branches (`gsd/*`) already merged into the default branch, and — when applicable — retroactively archive quick tasks (#2142).
 
-**Behaviour:** Presents a dry-run summary of phase directories to archive (moved from `.planning/phases/` into `.planning/milestones/v{X.Y}-phases/`) and local branches whose upstream is gone (pruned via `git fetch --prune`). Requires confirmation before writing any changes. The currently checked-out branch is never pruned.
+**Behaviour:** Presents a dry-run summary of phase directories to archive (moved from `.planning/phases/` into `.planning/milestones/v{X.Y}-phases/`) and the open `gsd/*` branches whose tip is an ancestor of the default branch. Requires confirmation before writing any changes. Confirmed branches are **closed** (`fossil branch close`), never deleted, so their check-ins stay in the repository; a branch that still has an executor checkout is closed by removing that checkout (`gsd-tools checkout remove --close-branch`, which refuses uncommitted work). The merge check runs again at close time, so a branch that gained unmerged check-ins since the dry run is skipped. The default branch and the currently checked-out branch are never closed.
 
 **Retroactive quick-task archival (opt-in, #2142).** When `.planning/quick/` contains at least one directory, `/gsd-cleanup` additionally offers to sweep it: `Archive ALL {N} quick-task directories into v{X.Y} — {Milestone Name}? This buckets every remaining quick task into this ONE milestone; there is no way to split them per-milestone.` with options `Yes — archive quick tasks into v{X.Y}` / `Skip`. The target is the single most recent completed milestone (from `MILESTONES.md`) that does not yet have a `v{X.Y}-quick` archive directory. If `.planning/quick/` is empty, this step is not offered at all. Confirming calls the narrower `gsd-tools milestone archive-quick <version>` command — the same move/README-index/table-reset logic `/gsd-complete-milestone`'s `--archive-quick` uses, but without touching `ROADMAP.md`, `REQUIREMENTS.md`, `MILESTONES.md`, or milestone-completion guards, since `/gsd-cleanup` typically targets a milestone that is already closed. See [Archiving quick tasks](how-to/handle-quick-and-fast-tasks.md#archiving-quick-tasks) for the full walkthrough and the silent/failure cases.
 
@@ -1357,12 +1360,12 @@ Post-mortem investigation for failed GSD workflows — diagnoses what went wrong
 **Produces:** `.planning/forensics/report-{timestamp}.md`
 
 **Investigation covers:**
-- Git history analysis (recent commits, stuck patterns, time gaps)
+- Fossil history analysis (recent check-ins, stuck patterns, time gaps)
 - Artifact integrity (expected files for completed phases)
 - STATE.md anomalies and session history
 - Uncommitted work, conflicts, abandoned changes
 - At least 4 anomaly types checked (stuck loop, missing artifacts, abandoned work, crash/interruption)
-- GitHub issue creation offered if actionable findings exist
+- Filing a bug against gsd-core itself (a GitHub issue on `open-gsd/gsd-core`, via `gh`) offered if actionable findings exist
 
 ```bash
 /gsd-forensics                              # Interactive — prompted for problem
@@ -1421,10 +1424,10 @@ compared with the recorded `HEAD`. Nothing invokes the flag automatically; you r
 the static rules (B1 and the rest) decide validity.
 
 **Quarantine.** Replay never starts a shell:
-- Only `grep`, and `git` with `grep`, `ls-files`, `rev-parse` or `rev-list`, may run.
+- Only `grep`, and `fossil` with `grep` (committed history) or `ls`, may run. No Fossil global option (`-R`, `--chdir`, ...) is accepted.
 - Pipes, redirects, globs, `$` expansion and command substitution are `disallowed`.
 - Absolute paths and `..` segments are `disallowed`.
-- Options come from an exact-match allowlist per program, so abbreviations like `--open-files=sh` are `disallowed`.
+- Options come from an exact-match allowlist per program, so abbreviations (`--ignore` for `--ignore-case`) are `disallowed`; Fossil reads `-abc` as one long option, so clustered short flags are `disallowed` for `fossil`.
 - A path that resolves outside the project through a symlink is `disallowed`.
 - Each command gets 10 s and 64 KiB of output. A run replays at most 50 commands within 60 s.
 
@@ -1480,7 +1483,7 @@ the replacement to the planner.
 | `missing_dir` | `blocker` | The resolved directory does not exist, or is not a directory |
 | `no_manifest` | `blocker` | The directory exists but holds no `package.json` / `Makefile` the command needs |
 | `dynamic_path` | `warning` | The path contains `$`, a backtick, `*`, `?`, or `~` — refused, not guessed |
-| `outside_root` | `warning` | A bare ancestor climb (`cd ../..`), or an absolute target outside the project root (#4767); the base differs under worktree execution, and an absolute target is pinned to one checkout — the filesystem is not consulted |
+| `outside_root` | `warning` | A bare ancestor climb (`cd ../..`), or an absolute target outside the project root (#4767); the base differs when an executor runs in its own Fossil checkout, and an absolute target is pinned to one checkout — the filesystem is not consulted |
 | `script_missing` | `warning` | `npm run <script>` names a script the manifest does not define — this phase may add it |
 | `manifest_unreadable` | `warning` | `package.json` is oversized, unparseable, or not a JSON object |
 | `null` | `none` | Nothing to report |
@@ -1619,7 +1622,7 @@ Configure GSD settings interactively — workflow toggles, advanced knobs, integ
 | Execution Tuning | `workflow.node_repair`, `workflow.node_repair_budget`, `workflow.auto_prune_state` |
 | Discussion Tuning | `workflow.max_discuss_passes` |
 | Cross-AI Execution | `workflow.cross_ai_execution`, `workflow.cross_ai_command`, `workflow.cross_ai_timeout` |
-| Git Customization | `git.base_branch`, `git.phase_branch_template`, `git.milestone_branch_template` |
+| Version Control (Fossil) Customization | `vcs.base_branch`, `vcs.phase_branch_template`, `vcs.milestone_branch_template` |
 | Runtime / Output | `response_language`, `context_window`, `search_gitignored`, `graphify.build_timeout` |
 | Runtime Model Tiers | `runtime`, `model_profile_overrides.<runtime>.opus`, `model_profile_overrides.<runtime>.sonnet`, `model_profile_overrides.<runtime>.haiku` |
 | Model Policy | `model_policy.provider`, `model_policy.budget`, `model_policy.high`, `model_policy.medium`, `model_policy.low` |
@@ -1815,8 +1818,7 @@ Print the project context GSD resolved for the current directory: which checkout
 
 ```bash
 gsd-tools query project-context                       # Full context as JSON
-gsd-tools query project-context --raw                 # Print the worktree top level only
-gsd-tools query project-context --pick gitCommonDir   # Print the common git directory; empty outside git
+gsd-tools query project-context --raw                 # Print the checkout top level only
 gsd-tools query project-context --project-dir <dir>   # Resolve as if started from <dir>
 ```
 
@@ -1824,31 +1826,29 @@ gsd-tools query project-context --project-dir <dir>   # Resolve as if started fr
 |-------|---------|
 | `projectRoot` | Directory holding the `.planning` entry |
 | `planningRoot` | Canonical (realpath) location of `.planning` |
-| `worktreeRoot` | Top level of the checkout the process runs in |
-| `repoRoot` | Top level of the main checkout (first non-bare `git worktree list` entry) |
-| `gitCommonDir` | Absolute `git rev-parse --git-common-dir`; `null` outside a git repository |
-| `isLinkedWorktree` | `true` when `worktreeRoot` differs from `repoRoot` |
+| `worktreeRoot` | Top level of the Fossil checkout the process runs in (the field keeps its historical name) |
+| `repoRoot` | Top level of the main checkout: the one named by an executor checkout's `.gsd-checkout.json` marker, else the checkout itself |
+| `isLinkedWorktree` | `true` when `worktreeRoot` differs from `repoRoot` (an executor checkout) |
 | `provenance` | `{ source, layout, reason, degraded, warnings }` — how the answer was reached |
 
-`provenance.source` names the rule that found `projectRoot`: `explicit` (`--project-dir`), `ancestor` (a `.planning` in the start directory or one of its parents), `workspace` (the enclosing `planning.sub_repos` workspace), `main-checkout` (a linked worktree with no `.planning` of its own falls back to the main checkout's), or `none` (no `.planning` found; `projectRoot` is the start directory).
+`provenance.source` names the rule that found `projectRoot`: `explicit` (`--project-dir`), `ancestor` (a `.planning` in the start directory or one of its parents), `workspace` (the enclosing `planning.sub_repos` workspace), `main-checkout` (an executor checkout with no `.planning` of its own falls back to the main checkout's), or `none` (no `.planning` found; `projectRoot` is the start directory).
 
-`provenance.layout` says how the git facts were obtained: `filesystem` when they were read from `.git`, `gitdir` and `commondir` without starting a process, `git` when `git rev-parse` was asked. A plain checkout, a linked worktree of a non-bare repository and a directory outside any repository are read from the filesystem. Git is asked for anything the reader does not answer for: a start inside a git dir or a bare repository, a worktree of a bare repository, a submodule, a repository with `core.worktree` or `core.bare` set, a config include, an unknown repository format or extension, a config or `HEAD` git would reject, a repository another user owns (on Windows, any repository outside your home directory), and any call with `GIT_CEILING_DIRECTORIES`, `GIT_DISCOVERY_ACROSS_FILESYSTEM`, `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS` set. The two paths give the same roots.
+`provenance.layout` says how the checkout facts were obtained: `filesystem` when they were read from the checkout database (`.fslckout`, or `_FOSSIL_`) and GSD's marker without starting a process, `fossil` when `fossil info` was asked (only when the start directory cannot be read). The two paths give the same roots.
 
-`provenance.reason` names the git facts behind the context: `ok`, `bare_main_worktree` (the main repository is bare, so the checkout is its own repo root), `not_git_repo` (not inside a git repository), or one of the degraded reasons `git_timed_out`, `git_unavailable`, `git_error`, `worktree_list_failed`. A degraded context sets `degraded: true` and adds a message to `warnings`; roots fall back to what git had answered or the start directory, and a degraded context never refuses a commit.
+`provenance.reason` names the checkout facts behind the context: `ok`, `not_checkout` (not inside a Fossil checkout), or one of the degraded reasons `fossil_timed_out`, `fossil_unavailable`, `fossil_error`. A degraded context sets `degraded: true` and adds a message to `warnings`; roots fall back to the start directory, and a degraded context never refuses a commit.
 
 ```json
 {
-  "projectRoot": "/work/app-wt",
-  "planningRoot": "/work/app-wt/.planning",
-  "worktreeRoot": "/work/app-wt",
+  "projectRoot": "/work/app",
+  "planningRoot": "/work/app/.planning",
+  "worktreeRoot": "/work/.gsd-checkouts/app/03-01",
   "repoRoot": "/work/app",
-  "gitCommonDir": "/work/app/.git",
   "isLinkedWorktree": true,
-  "provenance": { "source": "ancestor", "layout": "filesystem", "reason": "ok", "degraded": false, "warnings": [] }
+  "provenance": { "source": "main-checkout", "layout": "filesystem", "reason": "ok", "degraded": false, "warnings": [] }
 }
 ```
 
-`gsd-tools commit` uses the same context: it commits in the checkout it runs in and refuses with `reason: "outside_worktree"` when the working directory or a declared path lies outside that checkout, and with `reason: "not_git_repo"` outside a git repository. Both refusals exit non-zero with `committed: false`. The other git-running verbs of this family (`uat complete-session`, `commit-to-subrepo`, `pr-subrepo`, `check-commit`, `commit-docs-guard`, `stats`) take the same context: git runs in the checkout you are in, and a sub-repo named in `planning.sub_repos` is looked up under the project root. The worktree and base-branch verbs (`worktree create`, `worktree cleanup-wave`, `worktree reap-orphans`, `worktree record-agent`, `worktree worker-record|worker-status|worker-complete`, `worktree base-check`, `worktree set-base-ref`, `git base-branch`) and `check verify-codebase-drift` take it as well: git runs in the checkout you are in, and `.planning` files, manifests and settings are read from the project root, so starting one of them from a subdirectory behaves as it does from the project root. The remaining git-running verbs (`verify summary`, `verify plan-structure`, `verify commits`, `stamp-codebase-map`, `validate health`, `init new-project`, `init ingest-docs`, `init onboard`, `phases clear` and `graphify status`) take it too: the checks that read code or compare a commit run in the checkout you are in, and `.planning` files and the repository holding them are read from the project root. The `state` verbs (including `state signal-waiting` and `state signal-resume`), the `phase` verbs (`phase add`, `add-batch`, `insert`, `remove`, `complete`, `next-decimal`, `list-plans`, `uat-passed`, `mvp-mode`, `tdd-applicable`), `requirements mark-complete|ready-ids|revert-phase`, `milestone complete` and `milestone quick-archive` take it as well: every file they write is under the project root (`.planning/`, plus `.gsd/WAITING.json` for `state signal-waiting` and `state signal-resume`), so starting one from a subdirectory behaves as it does from the project root. The `config-*` verbs and `migrate-config`, the `workstream` verbs, `audit-open` (including `audit-open acknowledge`), the writing `quick-batch` verbs (`create`, `update`, `resume`, `complete`) and `learnings copy` take it too: they resolve `.planning/` from the project root, so starting one from a subdirectory behaves as it does from the project root. Not every file they touch is a project `.planning/` file: `learnings copy` writes the knowledge store under `~/.gsd/knowledge`, and the `workstream` verbs read and may write the active-workstream pointer (under the operating system temp directory when a session key is present, otherwise `.planning/active-workstream`); `workstream status`, `list` and `progress` can also rewrite a stale `.verification-ledger.json` inside a workstream directory.
+`gsd-tools commit` uses the same context: it commits in the checkout it runs in and refuses with `reason: "outside_worktree"` when the working directory or a declared path lies outside that checkout, and with `reason: "not_checkout"` outside a Fossil checkout. Both refusals exit non-zero with `committed: false`. The other Fossil-running verbs of this family (`uat complete-session`, `commit-to-subrepo`, `pr-subrepo`, `check-commit`, `commit-docs-guard`, `stats`) take the same context: Fossil runs in the checkout you are in, and a sub-repo named in `planning.sub_repos` is looked up under the project root. The checkout and default-branch verbs (`checkout create`, `checkout merge`, `checkout cleanup-wave`, `checkout reap-orphans`, `checkout record-agent`, `checkout worker-record|worker-status|worker-complete`, `checkout base-check`, `vcs default-branch` and its alias `git base-branch`) and `check verify-codebase-drift` take it as well: Fossil runs in the checkout you are in, and `.planning` files, manifests and settings are read from the project root, so starting one of them from a subdirectory behaves as it does from the project root. The other `vcs` operations run in the invoking checkout. The remaining Fossil-running verbs (`verify summary`, `verify plan-structure`, `verify commits`, `stamp-codebase-map`, `validate health`, `init new-project`, `init ingest-docs`, `init onboard`, `phases clear` and `graphify status`) take it too: the checks that read code or compare a check-in run in the checkout you are in, and `.planning` files and the repository holding them are read from the project root. The `state` verbs (including `state signal-waiting` and `state signal-resume`), the `phase` verbs (`phase add`, `add-batch`, `insert`, `remove`, `complete`, `next-decimal`, `list-plans`, `uat-passed`, `mvp-mode`, `tdd-applicable`), `requirements mark-complete|ready-ids|revert-phase`, `milestone complete` and `milestone quick-archive` take it as well: every file they write is under the project root (`.planning/`, plus `.gsd/WAITING.json` for `state signal-waiting` and `state signal-resume`), so starting one from a subdirectory behaves as it does from the project root. The `config-*` verbs and `migrate-config`, the `workstream` verbs, `audit-open` (including `audit-open acknowledge`), the writing `quick-batch` verbs (`create`, `update`, `resume`, `complete`) and `learnings copy` take it too: they resolve `.planning/` from the project root, so starting one from a subdirectory behaves as it does from the project root. Not every file they touch is a project `.planning/` file: `learnings copy` writes the knowledge store under `~/.gsd/knowledge`, and the `workstream` verbs read and may write the active-workstream pointer (under the operating system temp directory when a session key is present, otherwise `.planning/active-workstream`); `workstream status`, `list` and `progress` can also rewrite a stale `.verification-ledger.json` inside a workstream directory.
 
 ---
 
@@ -1940,13 +1940,13 @@ Review source files changed during a phase for bugs, security vulnerabilities, a
 |----------|----------|-------------|
 | `N` | **Yes** | Phase number whose changes to review (e.g., `2` or `02`) |
 | `--depth=quick\|standard\|deep` | No | Review depth level. Overrides both `workflow.code_review_depth` and any matching `workflow.code_review_depth_overrides` path rule — the flag always wins. `quick`: pattern-matching only (~2 min). `standard`: per-file analysis with language-specific checks (~5–15 min, default). `deep`: cross-file analysis including import graphs and call chains (~15–30 min) |
-| `--files file1,file2,...` | No | Explicit comma-separated file list; skips SUMMARY/git scoping entirely |
+| `--files file1,file2,...` | No | Explicit comma-separated file list; skips SUMMARY/Fossil-history scoping entirely |
 | `--fix` | No | Auto-fix issues after review — reads REVIEW.md, spawns fixer agent, commits each fix atomically |
 | `--fix --all` | No | Include Info and necessity findings in fix scope (default: Critical + Warning, excluding necessity findings). Necessity findings are fixed last, by removing code, and are marked for human verification |
 | `--fix --auto` | No | Fix + re-review iteration loop, capped at 3 iterations. Stops early when the fixer reports no findings left in its scope, leaving out-of-scope findings in `REVIEW.md` |
 | *(reviewer-lane flag)* | No | Any flag `gsd_run review-lane flags` reports for the installed roster (e.g. `--codex`, `--agy`) — see below |
 
-**Prerequisites:** Phase has been executed and has SUMMARY.md or git history
+**Prerequisites:** Phase has been executed and has SUMMARY.md or Fossil check-ins
 **Produces:** `{phase}-REVIEW.md` with severity-classified findings; `{phase}-REVIEW-FIX.md` when `--fix` is used
 **Spawns:** `gsd-code-reviewer` agent; `gsd-code-fixer` agent (with `--fix`); requested external reviewer lane(s) (#4209 — see below)
 
@@ -2084,27 +2084,6 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 
 ---
 
-### `/gsd-pr-branch`
-
-Create a clean PR branch by filtering out `.planning/` commits.
-
-| Argument | Required | Description |
-|----------|----------|-------------|
-| `target branch` | No | Base branch (default: `main`) |
-
-**Purpose:** Reviewers see only code changes, not GSD planning artifacts.
-
-**Prerequisites:** Clean working tree — uncommitted changes are rejected before the PR branch is created.
-
-**Filter mode:** Set by [`planning.pr_strict`](CONFIGURATION.md#planning-settings). Default (`false`) keeps structural planning state — `STATE.md`, `ROADMAP.md`, `MILESTONES.md`, `PROJECT.md`, `REQUIREMENTS.md`, `milestones/**` — and drops the transient subdirectories. Strict (`true`) drops every `.planning/` path. The active mode is printed in the run header and in the verification summary.
-
-```bash
-/gsd-pr-branch                     # Filter against main
-/gsd-pr-branch develop             # Filter against develop
-```
-
----
-
 ### `/gsd-secure-phase`
 
 Retroactively verify threat mitigations for a completed phase.
@@ -2231,26 +2210,46 @@ Threads are lightweight cross-session knowledge stores for work that spans multi
 
 ### `/gsd-inbox`
 
-Triage open GitHub issues and PRs against the project's issue and PR templates and `CONTRIBUTING.md`. Classifies each item (feature, enhancement, bug, chore, fix PR, enhancement PR, feature PR), reports template completeness and gate violations, and optionally labels or closes non-compliant items.
+Triage the project's Fossil ticket inbox: every open ticket assigned to `unassigned`, every external-scope ticket, and every ticket filed without GSD fields (for example through the web UI). Classifies each ticket, scores its completeness, and proposes kind, scope, category, assignee (`clanker` for work the agent can take) and links, as ready-to-run `gsd-tools tickets set` commands.
 
 | Flag | Description |
 |------|-------------|
-| `--issues` | Review only issues (skip PRs) |
-| `--prs` | Review only PRs (skip issues) |
-| `--label` | Apply the recommended labels after review (`needs-triage`, `needs-review`, `gate-violation`) |
-| `--close-incomplete` | Close issues scoring below 50% template completeness and PRs with gate violations, each with an explanatory comment. Asks for confirmation (close all / pick / skip) before closing anything |
-| `--repo owner/repo` | Override the repository (defaults to the current git remote) |
+| `--external` | Triage only external-scope tickets |
+| `--gsd` | Triage only GSD-scope tickets |
+| `--apply` | Apply the proposed field changes, after confirmation (apply all / pick / skip) |
+| `--close-incomplete` | Close tickets scoring below 50% completeness, and named duplicates, each with an explanatory remark. Asks for confirmation first |
+| `--limit N` | Fetch at most N tickets per list (default 100) |
 
-With no flags, both issues and PRs are reviewed and nothing is changed. Requires the `gh` CLI, authenticated.
+With no flags every inbox ticket is triaged and nothing is changed. Every change is made `--as-agent`.
 
-**Prerequisites:** `gh` authenticated; a GitHub remote (or `--repo`)
+**Prerequisites:** a Fossil checkout with the GSD ticket schema (`/gsd-tickets`)
 **Produces:** a triage report, written to `.planning/INBOX-TRIAGE.md` when `.planning/` exists and otherwise printed to the console
 
 ```bash
-/gsd-inbox                                  # Review issues and PRs, report only
-/gsd-inbox --prs                            # PRs only
-/gsd-inbox --issues --label                 # Review issues and apply recommended labels
-/gsd-inbox --repo open-gsd/gsd-core         # Another repository
+/gsd-inbox                                  # Triage, report only
+/gsd-inbox --external                       # External tickets only
+/gsd-inbox --apply                          # Triage and apply the proposed changes
+```
+
+---
+
+### `/gsd-tickets`
+
+Keep the repository's Fossil tickets on the standard, versioned GSD ticket schema: the extra ticket columns, the status set, the assignee list (with `clanker`, the agent's work queue), the ticket page scripts and the `GSD:` reports. The command checks first, explains any drift, and applies or migrates only after you confirm. The guidelines are in `gsd-core/references/ticketing.md`.
+
+| Argument | Description |
+|----------|-------------|
+| `check` | Report drift only (the default) |
+| `apply` | Install the current schema, refresh the assignee list and create the `clanker` user |
+| `migrate` | Upgrade an older installed schema and convert existing tickets |
+
+**Prerequisites:** a Fossil checkout
+**Produces:** ticket configuration in the repository, and `tickets.schema_version` in `.planning/config.json`
+
+```bash
+/gsd-tickets            # Check
+/gsd-tickets apply      # Install or repair the schema
+/gsd-tickets migrate    # Upgrade to the newest schema version
 ```
 
 ---
@@ -2321,9 +2320,9 @@ and is not itself part of the same migration.
 **Prerequisites:** `.planning/ROADMAP.md` exists
 **Produces:** Dry-run JSON plan (default) or in-place ROADMAP/config/STATE/PROJECT updates and phase-directory renames (`--apply`)
 
-An apply refuses a dirty tracked working tree. If a later migration operation
+An apply refuses a checkout with uncommitted changes to managed files. If a later migration operation
 fails, it reverses completed renames and restores the exact files it changed;
-this rollback also works when `.planning/` is ignored by Git.
+this rollback also works when `.planning/` is not committed (an `ignore-glob` entry, or the wiki planning store's local mirror).
 
 ```bash
 node gsd-tools.cjs roadmap upgrade --convention milestone-prefixed         # dry-run
@@ -2480,7 +2479,7 @@ node gsd-tools.cjs state validate
 | `--strict` | Exit non-zero when the report is not `valid: true`. Off by default. |
 
 Without `--strict` the command always exits `0`, including when it reports
-`valid: false` — so a CI step or git hook has to parse the JSON to decide whether
+`valid: false` — so a CI step or Fossil hook has to parse the JSON to decide whether
 state is correct. `--strict` makes the verdict gateable directly:
 
 ```bash
@@ -2597,7 +2596,7 @@ node gsd-tools.cjs state complete-phase --phase 3
 
 Persist, re-read and remove the external-reviewer lane evidence that `/gsd-code-review` carries into
 `code-review-fix --auto` re-reviews (#5019). The state is a file under `$TMPDIR` (`/tmp` when unset, `os.tmpdir()` on Windows) keyed to the
-review file, `<suffix>\n<auto|once>\n<block>`; nothing is written into the project or its git metadata.
+review file, `<suffix>\n<auto|once>\n<block>`; nothing is written into the project or its repository.
 A `--fix --auto` `code-review` run persists at dispatch (an empty block persists nothing and removes the lane directory), and clears at
 `check_empty_scope` (any `--fix` run), in `commit_review` (`--keep-auto` keeps an `--auto` state for the fixer loop only when REVIEW.md is valid; otherwise `commit_review` clears it) and when the
 reviewer agent fails. The first two clears run only when their shell holds `FIX_FLAG=true` or `FIX_AUTO=true` respectively. A run without `--fix --auto` persists nothing and keeps the single lane-directory removal in `commit_review` it had before; `code-review-fix` reads before each re-review and clears at every exit after `REVIEW_PATH`
@@ -2674,11 +2673,11 @@ and [Runtime identity](FEATURES.md#168-runtime-identity) for the rationale.
 
 ### Community Hooks
 
-Optional git and session hooks gated behind `hooks.community: true` in `.planning/config.json`. All are no-ops unless explicitly enabled.
+Optional commit and session hooks gated behind `hooks.community: true` in `.planning/config.json`. All are no-ops unless explicitly enabled.
 
 | Hook | Purpose |
 |------|---------|
-| `gsd-validate-commit.sh` | Enforce Conventional Commits format on git commit messages |
+| `gsd-validate-commit.sh` | Enforce Conventional Commits format on `fossil commit` messages |
 | `gsd-session-state.sh` | Track session state transitions |
 | `gsd-phase-boundary.sh` | Enforce phase boundary checks |
 

@@ -242,9 +242,9 @@ describe('parity: enums, docs and glossary (row 19)', () => {
 
   test('the repo_tagging default in the defaults manifest is single and docs/CONFIGURATION.md lists both modes', () => {
     const defaults = JSON.parse(fs.readFileSync(path.join(ROOT, 'gsd-core', 'bin', 'shared', 'config-defaults.manifest.json'), 'utf8'));
-    assert.equal(defaults.git.repo_tagging, 'single');
-    const rowMatch = /^[^\r\n]{0,2000}`git\.repo_tagging`[^\r\n]{0,2000}$/m.exec(docs);
-    assert.ok(rowMatch, 'docs/CONFIGURATION.md must carry a git.repo_tagging row');
+    assert.equal(defaults.vcs.repo_tagging, 'single');
+    const rowMatch = /^[^\r\n]{0,2000}`vcs\.repo_tagging`[^\r\n]{0,2000}$/m.exec(docs);
+    assert.ok(rowMatch, 'docs/CONFIGURATION.md must carry a vcs.repo_tagging row');
     assert.ok(rowMatch[0].includes('`single`') && rowMatch[0].includes('`per_repo`'), 'the row must list both modes');
   });
 });

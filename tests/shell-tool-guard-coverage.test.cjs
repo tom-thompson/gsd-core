@@ -23,8 +23,9 @@ const path = require('node:path');
 
 const { createTempDir, cleanup, TEST_ENV_BASE } = require('./helpers.cjs');
 const { runHook, OUTCOME } = require('./helpers/process-seam.cjs');
-const { throwIfFailed } = require('./helpers/git-fixture.cjs');
-const { HOOK_FANOUT_TIMEOUT_MS, STAGED_HOOK_SCRIPT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile, commitAll, openCheckout } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { STAGED_HOOK_SCRIPT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { SHELL_TOOL_NAMES, shellToolCommand, normalizeShellToolPayload } = require('../hooks/lib/shell-tool-command.js');
 const { SETTINGS_JSON_HOOK_ROWS } = require('../gsd-core/bin/lib/runtime-hooks-surface.cjs');
 
@@ -96,28 +97,16 @@ describe('regressions: #6982 — the shell-tool mapping', () => {
 
 describe('regressions: #6982 — each guard judges a mapped shell tool as Bash', () => {
   let project;
-  let agentRepo;
-  let mainRepo;
+  const GUARD_CONFIG = JSON.stringify({ hooks: { community: true, workflow_guard: true } });
 
   before(() => {
     project = createTempDir('gsd-6982-project-');
     fs.mkdirSync(path.join(project, '.planning'), { recursive: true });
-    fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ hooks: { community: true, workflow_guard: true } }));
-    const mk = (branch) => {
-      const dir = createTempDir(`gsd-6982-${branch}-`);
-      const init = runHook('-c', [`git init -q -b ${branch} && git config user.email t@t && git config user.name t`],
-        { interpreter: 'bash', cwd: dir, timeoutMs: HOOK_FANOUT_TIMEOUT_MS });
-      throwIfFailed(init, `bash -c <git init for the ${branch} fixture>`);
-      fs.mkdirSync(path.join(dir, '.planning'));
-      fs.writeFileSync(path.join(dir, '.planning', 'config.json'), JSON.stringify({ hooks: { community: true, workflow_guard: true } }));
-      return dir;
-    };
-    agentRepo = mk('worktree-agent-test');
-    mainRepo = mk('main');
+    fs.writeFileSync(path.join(project, '.planning', 'config.json'), GUARD_CONFIG);
   });
 
   after(() => {
-    for (const dir of [project, agentRepo, mainRepo]) cleanup(dir);
+    cleanup(project);
   });
 
   const hook = (script, payload, cwd, interpreter) => {
@@ -150,15 +139,28 @@ describe('regressions: #6982 — each guard judges a mapped shell tool as Bash',
     });
   });
 
-  describe('gsd-workflow-guard.js', () => {
+  describe('gsd-workflow-guard.js', { skip: skipUnless('fossil') }, () => {
+    let fx;
+    let agentRepo; // a GSD executor checkout: its .gsd-checkout.json names the main checkout
+    let mainRepo;
+    before(() => {
+      fx = createFossilRepo({ prefix: 'gsd-6982-' });
+      writeFile(fx, '.planning/config.json', GUARD_CONFIG);
+      commitAll(fx, 'guard config', ['.planning/config.json']);
+      mainRepo = fx.main;
+      agentRepo = openCheckout(fx, 'agent');
+      fs.writeFileSync(path.join(agentRepo, '.gsd-checkout.json'), JSON.stringify({ main: fx.main, branch: 'gsd/agent-test', plan: null }));
+    });
+    after(() => cleanupFossilRepo(fx));
+
     for (const [label, shape] of WITH_BASH) {
-      test(`${label}: git add -f on an agent branch is blocked`, () => {
-        const r = hook(WORKFLOW_GUARD, shape('git add -f secrets.env'), agentRepo);
+      test(`${label}: fossil add -f in an executor checkout is blocked`, () => {
+        const r = hook(WORKFLOW_GUARD, shape('fossil add -f secrets.env'), agentRepo);
         assert.equal(r.exitCode, 2, `stdout=${r.stdout} stderr=${r.stderr}`);
         assert.equal(JSON.parse(r.stdout).code, 'WORKTREE_AGENT_FORCE_ADD_FORBIDDEN');
       });
-      test(`${label}: the same command on a main branch is allowed`, () => {
-        const r = hook(WORKFLOW_GUARD, shape('git add -f secrets.env'), mainRepo);
+      test(`${label}: the same command in the main checkout is allowed`, () => {
+        const r = hook(WORKFLOW_GUARD, shape('fossil add -f secrets.env'), mainRepo);
         assert.equal(r.exitCode, 0, `stdout=${r.stdout} stderr=${r.stderr}`);
       });
     }
@@ -167,12 +169,12 @@ describe('regressions: #6982 — each guard judges a mapped shell tool as Bash',
   describe('gsd-validate-commit.sh', () => {
     for (const [label, shape] of WITH_BASH) {
       test(`${label}: a non-conforming commit message is blocked`, () => {
-        const r = hook(COMMIT_GUARD, shape('git commit -m "bad message no type"'), project, 'bash');
+        const r = hook(COMMIT_GUARD, shape('fossil commit -m "bad message no type"'), project, 'bash');
         assert.equal(r.exitCode, 2, `stdout=${r.stdout} stderr=${r.stderr}`);
         assert.equal(JSON.parse(r.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
       });
       test(`${label}: a conforming message is allowed`, () => {
-        const r = hook(COMMIT_GUARD, shape('git commit -m "fix: ok"'), project, 'bash');
+        const r = hook(COMMIT_GUARD, shape('fossil commit -m "fix: ok"'), project, 'bash');
         assert.equal(r.exitCode, 0, `stdout=${r.stdout} stderr=${r.stderr}`);
       });
     }
@@ -181,7 +183,7 @@ describe('regressions: #6982 — each guard judges a mapped shell tool as Bash',
       try {
         fs.mkdirSync(path.join(bare, '.planning'));
         fs.writeFileSync(path.join(bare, '.planning', 'config.json'), JSON.stringify({}));
-        const r = hook(COMMIT_GUARD, SHAPES[0][1]('git commit -m "bad message no type"'), bare, 'bash');
+        const r = hook(COMMIT_GUARD, SHAPES[0][1]('fossil commit -m "bad message no type"'), bare, 'bash');
         assert.equal(r.exitCode, 0);
       } finally {
         cleanup(bare);

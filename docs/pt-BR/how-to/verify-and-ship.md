@@ -1,6 +1,6 @@
 # Como verificar e publicar uma fase
 
-**Objetivo:** Conduzir o trabalho executado pelo processo de testes de aceitação do usuário, diagnosticar e corrigir eventuais falhas e, em seguida, abrir um pull request com o corpo gerado automaticamente.
+**Objetivo:** Conduzir o trabalho executado pelo processo de testes de aceitação do usuário, diagnosticar e corrigir eventuais falhas e, em seguida, mesclar o trabalho em `trunk` e sincronizar o repositório Fossil com uma nota de entrega gerada automaticamente.
 
 **Pré-requisitos:** A fase deve ter sido executada e possuir arquivos `SUMMARY.md`. Se a execução ainda não foi concluída, consulte [Executar uma fase](execute-a-phase.md).
 
@@ -50,14 +50,9 @@ Quando todos os testes de aceitação passam (ou se esta é a primeira execuçã
 /gsd-ship 1
 ```
 
-O GSD executa verificações de pré-voo (status de verificação, árvore de trabalho limpa, branch, remoto, autenticação da CLI `gh`), envia o branch e cria um PR:
+O GSD executa verificações de pré-voo (status de verificação, checkout, branch, remoto), faz check-in dos arquivos restantes com lista explícita, mescla o branch de trabalho em `trunk`, executa `fossil sync` e registra a entrega no ticket da fase. O Fossil não tem pull requests: a revisão acontece no branch, antes da mesclagem. Com `branching_strategy: none`, o trabalho já está em `trunk` e a entrega é check-in + sync.
 
-```bash
-/gsd-ship 1          # PR pronto para revisão
-/gsd-ship 1 --draft  # PR em rascunho — útil quando mais fases virão a seguir
-```
-
-O corpo do PR é montado automaticamente a partir dos artefatos de planejamento:
+A nota de entrega (comentário do check-in de mesclagem e do ticket da fase) é montada automaticamente a partir dos artefatos de planejamento:
 
 - Objetivo da fase em `ROADMAP.md`
 - Resumos por plano dos arquivos `SUMMARY.md` e seus arquivos principais
@@ -80,7 +75,7 @@ Não é necessário escrever o corpo manualmente.
 /gsd-code-review 1 --fix    # Revisão com correção automática de achados Críticos + Avisos
 ```
 
-**Depois que o PR estiver aberto** (para controlar a qualidade antes do merge):
+**Antes da mesclagem em `trunk`** (para controlar a qualidade no branch):
 
 ```bash
 /gsd-code-review 1 --depth=deep  # Análise entre arquivos incluindo grafos de importação
@@ -90,29 +85,16 @@ Consulte [Configurar revisão entre IAs](set-up-cross-ai-review.md) para configu
 
 ---
 
-## Opcional: criar um branch de PR limpo
-
-Se o seu branch contiver commits de `.planning/` que você não quer que os revisores vejam:
-
-```bash
-/gsd-pr-branch          # Filtrar contra main
-/gsd-pr-branch develop  # Filtrar contra develop
-```
-
-`/gsd-pr-branch` cria um novo branch apenas com mudanças de código — commits de artefatos de planejamento são excluídos. Execute antes de `/gsd-ship` se a política de revisão da sua equipe exclui ruído de planejamento.
-
----
-
 ## Encerrando um marco
 
 Se esta foi a última fase do marco, execute a auditoria do marco e arquive-o:
 
 ```bash
 /gsd-audit-milestone      # Verificar se todos os requisitos foram entregues
-/gsd-complete-milestone   # Arquivar, criar tag git
+/gsd-complete-milestone   # Arquivar, criar tag Fossil
 ```
 
-`/gsd-complete-milestone` é o próximo passo natural após o merge do PR. Consulte [O ciclo de fases](../explanation/the-phase-loop.md) para entender como a verificação e a publicação se encaixam no ciclo de vida completo do projeto.
+`/gsd-complete-milestone` é o próximo passo natural após a entrega das fases. Consulte [O ciclo de fases](../explanation/the-phase-loop.md) para entender como a verificação e a publicação se encaixam no ciclo de vida completo do projeto.
 
 ---
 

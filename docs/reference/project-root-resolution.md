@@ -7,8 +7,8 @@ When `sub_repos` is set and `gsd-tools.cjs` or `gsd-tools query` is invoked from
 
 1. If the starting directory already has its own `.planning/`, it is the project root (no walk-up).
 2. Parent has `.planning/config.json` listing the starting directory's top-level segment in `sub_repos` (or the legacy `planning.sub_repos` shape).
-3. Parent has `.planning/config.json` with legacy `multiRepo: true` and the starting directory is inside a git repo.
-4. Parent has `.planning/` and an ancestor up to the candidate parent contains `.git` (heuristic fallback).
+3. Parent has `.planning/config.json` with legacy `multiRepo: true` and the starting directory is inside a Fossil checkout.
+4. Parent has `.planning/` and an ancestor up to the candidate parent holds a Fossil checkout database (`.fslckout`, or `_FOSSIL_` on Windows) (heuristic fallback); a nested checkout strictly below the parent stops the walk (#2843).
 
 The walk never reads above `$HOME`. When `$HOME` is a symlink, it stops there whether the path is spelled through the link or through its target. A starting directory at `$HOME` itself, with no `.planning/` of its own, resolves to itself.
 

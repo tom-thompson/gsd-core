@@ -1,0 +1,10 @@
+{
+  "from": 1,
+  "to": 2,
+  "description": "Test-only fixture: add gsd_estimate, rename the Review status to In Review.",
+  "steps": [
+    { "op": "apply_templates" },
+    { "op": "remap", "field": "status", "map": { "Review": "In Review" } },
+    { "op": "backfill", "field": "gsd_estimate", "value": "unknown" }
+  ]
+}

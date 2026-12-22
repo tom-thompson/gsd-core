@@ -10,11 +10,9 @@
  * reminder is covered separately by tests/fix-2587-cursor-hook-workspace-roots.test.cjs
  * and is asserted here only where it interacts with the new guard).
  *
- * Cursor's `subagentStart` payload has NO per-call isolation flag (unlike
- * Claude's `Agent(isolation=...)` kwarg) — `--worktree` is a SESSION-level
- * CLI flag. This guard therefore verifies EFFECTIVE isolation state (is the
- * workspace root actually a linked git worktree / under Cursor's managed
- * worktree root) rather than checking for a flag on the call.
+ * Fossil port: a harness-worktree executor dispatch must be PINNED, by a
+ * `<checkout path="…">` block in `task`, to an executor checkout whose
+ * `.gsd-checkout.json` names the workspace root's main checkout.
  *
  * Output contract differs from hooks/gsd-agent-isolation-guard.js's Claude
  * contract ({decision:'block'} + exit 2): this hook always exits 0 and
@@ -27,12 +25,18 @@ const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createTempDir, cleanup, runGsdTools } = require('./helpers.cjs');
+const { createTempDir, cleanup: cleanupDir, runGsdTools } = require('./helpers.cjs');
 const { SENTINEL_RELATIVE_PATH, SENTINEL_STALE_MS } = require('../hooks/lib/isolation-sentinel.js');
 const { REASON_CODE, REMEDY } = require('../hooks/lib/isolation-deny-reason.js');
 const { runNode } = require('./helpers/process-seam.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { gitOrThrow, toLegacyResult } = require('./helpers/git-fixture.cjs');
+const { toLegacyResult } = require('./helpers/git-fixture.cjs');
+const {
+  createFossilRepo, openCheckout, writeFile, commitAll, cleanupFossilRepo,
+} = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+
+const FOSSIL_SKIP = skipUnless('fossil');
 
 const HOOK_PATH = path.join(__dirname, '..', 'hooks', 'gsd-cursor-subagent-start.js');
 
@@ -80,29 +84,42 @@ function subagentPayload(workspaceRoots, overrides = {}) {
   };
 }
 
-function git(args, cwd) {
-  return gitOrThrow(args, { cwd });
+/** Fixtures keyed by the checkout path the tests use, so cleanup(dir) removes the whole fixture root. */
+const FIXTURES = new Map();
+
+function cleanup(dir) {
+  const fx = FIXTURES.get(dir);
+  if (fx) {
+    FIXTURES.delete(dir);
+    cleanupFossilRepo(fx);
+  } else {
+    cleanupDir(dir);
+  }
 }
 
-/** A real git repo with a committed .planning/config.json. */
-function makeGitProject(prefix, configContent) {
-  const dir = createTempDir(prefix);
-  git(['init'], dir);
-  git(['config', 'user.email', 'test@test.com'], dir);
-  git(['config', 'user.name', 'Test'], dir);
-  git(['config', 'commit.gpgsign', 'false'], dir);
-  fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
-  fs.writeFileSync(path.join(dir, '.planning', 'config.json'), configContent);
-  git(['add', '-A'], dir);
-  git(['commit', '-m', 'initial commit'], dir);
+/** A real Fossil repository whose main checkout holds a committed .planning/config.json. Returns the checkout path. */
+function makeFossilProject(prefix, configContent) {
+  const fx = createFossilRepo({ prefix });
+  writeFile(fx, '.planning/config.json', configContent);
+  commitAll(fx, 'initial commit', ['.planning/config.json']);
+  FIXTURES.set(fx.main, fx);
+  return fx.main;
+}
+
+/** Open an executor checkout of `project` named `name`; `marker` overrides its .gsd-checkout.json (null = none). */
+function makeExecutorCheckout(project, name, marker) {
+  const fx = FIXTURES.get(project);
+  const dir = openCheckout(fx, name);
+  const body = marker === undefined ? { main: fx.main, branch: 'gsd/x', plan: null } : marker;
+  if (body !== null) fs.writeFileSync(path.join(dir, '.gsd-checkout.json'), JSON.stringify(body));
   return dir;
 }
 
-describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', () => {
-  let harnessProject; // real git repo, config resolves to harness-worktree (default 'cursor')
-  let linkedWorktree; // real `git worktree add` of harnessProject, NOT under Cursor's managed
-                       // worktree root — a hand-made worktree the user opened themselves.
-                       // #3045 finding 3: this is no longer treated as isolation proof.
+const pinTask = (dir) => `Execute the plan.\n<checkout path="${dir}" branch="gsd/x">`;
+
+describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', { skip: FOSSIL_SKIP }, () => {
+  let harnessProject; // real Fossil checkout, config resolves to harness-worktree (default 'cursor')
+  let linkedCheckout; // an executor checkout of harnessProject (marker names harnessProject)
   let noneProject; // config.json { runtime: 'windsurf' } -> resolves to 'none'
   let orchestratorEnvProject; // exercised via GSD_RUNTIME=codex -> 'orchestrator-worktree'
   let noGsdDir; // no .planning at all
@@ -117,13 +134,10 @@ describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', 
     // describe block still exercises a properly-configured Cursor+GSD
     // project resolving harness-worktree, not the newly-inert unconfigured
     // case (covered separately below).
-    harnessProject = makeGitProject('gsd-cs-harness-', JSON.stringify({ runtime: 'cursor' }));
-    const linkedPath = path.join(fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gsd-cs-wt-parent-')), 'linked');
-    git(['worktree', 'add', linkedPath, '-b', 'agent-gsd-cs-iso-test'], harnessProject);
-    linkedWorktree = linkedPath;
-
-    noneProject = makeGitProject('gsd-cs-none-', JSON.stringify({ runtime: 'windsurf' }));
-    orchestratorEnvProject = makeGitProject('gsd-cs-orch-', JSON.stringify({}));
+    harnessProject = makeFossilProject('gsd-cs-harness-', JSON.stringify({ runtime: 'cursor' }));
+    linkedCheckout = makeExecutorCheckout(harnessProject, 'linked');
+    noneProject = makeFossilProject('gsd-cs-none-', JSON.stringify({ runtime: 'windsurf' }));
+    orchestratorEnvProject = makeFossilProject('gsd-cs-orch-', JSON.stringify({}));
 
     noGsdDir = createTempDir('gsd-cs-nogsd-');
 
@@ -133,37 +147,51 @@ describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', 
 
   after(() => {
     cleanup(harnessProject);
-    cleanup(path.dirname(linkedWorktree));
     cleanup(noneProject);
     cleanup(orchestratorEnvProject);
     cleanup(noGsdDir);
     cleanup(unreadableConfigProject);
   });
 
-  test('hand-made linked git worktree (real `git worktree add`, own .planning/, NOT under managed root) + executor -> DENY (#3045 finding 3)', () => {
-    // A linked git worktree is not, by itself, proof of harness isolation —
-    // the user can open Cursor directly in one and edit it by hand, same as
-    // any other checkout. Only Cursor's OWN managed worktree root
-    // (<CURSOR_CONFIG_DIR>/worktrees) counts; this repo's own
-    // .claude/worktrees/ is the exact real-world shape of this row. This is
-    // a deliberate tightening from the pre-review C1 row, which incorrectly
-    // treated any linked worktree as isolated — see #3045 security review
-    // finding 3.
-    const r = runHook(subagentPayload([linkedWorktree]));
-    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /not an isolated Cursor worktree/);
-  });
-
-  test('not isolated (main checkout, harness-worktree) + executor -> DENY', () => {
+  test('unpinned dispatch (harness-worktree) + executor -> DENY, checkout_not_pinned, pin remedy', () => {
     const r = runHook(subagentPayload([harnessProject]));
     assert.equal(r.status, 0, 'this hook always exits 0 — denial is communicated via stdout JSON');
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /harness-worktree/);
-    assert.match(out.user_message, /not an isolated Cursor worktree/);
-    assert.match(out.user_message, /--worktree/);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.equal(out.remedy, REMEDY.PIN_CHECKOUT);
+  });
+
+  test('task pinned to a marked executor checkout of this project -> allow', () => {
+    const r = runHook(subagentPayload([harnessProject], { task: pinTask(linkedCheckout) }));
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+    assert.equal(JSON.parse(r.stdout).permission, undefined, r.stdout);
+  });
+
+  test('a hand-made checkout opened as the workspace root itself, no pin -> DENY (a root is not a pin)', () => {
+    const r = runHook(subagentPayload([linkedCheckout]));
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.permission, 'deny');
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+  });
+
+  test('pin rejections carry their own reason codes (main checkout, foreign/missing marker, ambiguous, placeholder, missing dir)', () => {
+    const foreign = makeExecutorCheckout(harnessProject, 'foreign', { main: noneProject, branch: 'gsd/x', plan: null });
+    const unmarked = makeExecutorCheckout(harnessProject, 'unmarked', null);
+    const cases = [
+      [pinTask(harnessProject), REASON_CODE.PINNED_MAIN_CHECKOUT],
+      [pinTask(foreign), REASON_CODE.CHECKOUT_MARKER_FOREIGN],
+      [pinTask(unmarked), REASON_CODE.CHECKOUT_MARKER_MISSING],
+      [`${pinTask(linkedCheckout)}\n${pinTask(foreign)}`, REASON_CODE.CHECKOUT_PIN_AMBIGUOUS],
+      [pinTask('<checkout_path>'), REASON_CODE.PINNED_NOT_CHECKOUT],
+      [pinTask(path.join(linkedCheckout, 'no-such-dir')), REASON_CODE.PINNED_NOT_CHECKOUT],
+    ];
+    for (const [task, code] of cases) {
+      const out = JSON.parse(runHook(subagentPayload([harnessProject], { task })).stdout);
+      assert.equal(out.permission, 'deny', task);
+      assert.equal(out.reason_code, code, task);
+      assert.equal(out.remedy, null, 'remedy is only set on checkout_not_pinned');
+    }
   });
 
   test('non-executor subagent_type (Cursor built-in) -> allow, even in main checkout', () => {
@@ -202,8 +230,7 @@ describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', 
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /could not read or resolve/i);
-    assert.match(out.user_message, /#3050/);
+    assert.equal(out.reason_code, REASON_CODE.CONFIG_UNREADABLE);
   });
 
   test('config unreadable + non-executor subagent_type -> allow (never denies a dispatch it would not enforce against)', () => {
@@ -220,8 +247,7 @@ describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', 
     assert.equal(r.status, 0);
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /carries no usable/i);
-    assert.match(out.user_message, /#3050/);
+    assert.equal(out.reason_code, REASON_CODE.NO_SUBAGENT_TYPE);
   });
 
   test('subagent_type absent, not a harness-worktree project -> allow (missing field is only fatal when harness-worktree applies)', () => {
@@ -264,58 +290,22 @@ describe('gsd-cursor-subagent-start.js: isolation guard applicability (#3045)', 
   });
 });
 
-describe('gsd-cursor-subagent-start.js: managed-worktree-root OR-signal (#3045)', () => {
-  let cursorConfigDir;
-  let managedWorktree;
-
-  before(() => {
-    cursorConfigDir = createTempDir('gsd-cs-cursorhome-');
-    // Not a git repo at all — a plain directory under
-    // <CURSOR_CONFIG_DIR>/worktrees, with its own harness-worktree GSD
-    // project. resolveWorktreeLinkage alone would report 'not_git_repo'
-    // (a confident negative); the managed-root signal must still ALLOW.
-    managedWorktree = path.join(cursorConfigDir, 'worktrees', 'agent-1');
-    fs.mkdirSync(path.join(managedWorktree, '.planning'), { recursive: true });
-    // #3045 MAJOR fix: explicit runtime signal required for the fallback to
-    // resolve harness-worktree at all — otherwise this test would trivially
-    // allow for the wrong reason (no runtime signal) instead of exercising
-    // the managed-root evidence path it's actually testing.
-    fs.writeFileSync(path.join(managedWorktree, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
-  });
-
-  after(() => {
-    cleanup(cursorConfigDir);
-  });
-
-  test('non-git directory under CURSOR_CONFIG_DIR/worktrees -> allow (isolated via managed-root signal alone, realpath-verified)', () => {
-    const r = runHook(subagentPayload([managedWorktree]), { CURSOR_CONFIG_DIR: cursorConfigDir });
-    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.permission, undefined);
-  });
-});
-
-describe('gsd-cursor-subagent-start.js: multi-root workspace scan (#3045 finding 1)', () => {
-  let unisolatedProject; // real git repo, harness-worktree, main checkout (not isolated)
+describe('gsd-cursor-subagent-start.js: multi-root workspace scan (#3045 finding 1)', { skip: FOSSIL_SKIP }, () => {
+  let unisolatedProject; // real Fossil checkout, harness-worktree, main checkout (not isolated)
   let benignRoot; // a plain directory with no .planning/ at all
-  let cursorConfigDir;
-  let managedWorktree; // a real isolated root under CURSOR_CONFIG_DIR/worktrees
+  let executorCheckout; // an executor checkout of unisolatedProject
 
   before(() => {
     // #3045 MAJOR fix: explicit runtime signal required — see the note on
     // the first `harnessProject` fixture above.
-    unisolatedProject = makeGitProject('gsd-cs-multiroot-primary-', JSON.stringify({ runtime: 'cursor' }));
+    unisolatedProject = makeFossilProject('gsd-cs-multiroot-primary-', JSON.stringify({ runtime: 'cursor' }));
     benignRoot = createTempDir('gsd-cs-multiroot-benign-');
-
-    cursorConfigDir = createTempDir('gsd-cs-multiroot-cursorhome-');
-    managedWorktree = path.join(cursorConfigDir, 'worktrees', 'agent-1');
-    fs.mkdirSync(managedWorktree, { recursive: true });
+    executorCheckout = makeExecutorCheckout(unisolatedProject, 'exec');
   });
 
   after(() => {
     cleanup(unisolatedProject);
     cleanup(benignRoot);
-    cleanup(cursorConfigDir);
   });
 
   test('root[0] is a benign non-GSD directory, root[1] is the unisolated primary checkout -> DENY', () => {
@@ -323,206 +313,37 @@ describe('gsd-cursor-subagent-start.js: multi-root workspace scan (#3045 finding
     // workspace_roots[0] — a non-GSD root[0] made the guard evaluate nothing
     // and allow, even though root[1] is the exact project this guard exists
     // to protect.
-    const r = runHook(subagentPayload([benignRoot, unisolatedProject]), { CURSOR_CONFIG_DIR: cursorConfigDir });
+    const r = runHook(subagentPayload([benignRoot, unisolatedProject]));
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /not an isolated Cursor worktree/);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
-  test('root[0] is an isolated managed-root directory, root[1] is the unisolated primary checkout -> DENY', () => {
-    // A multi-root workspace where the FIRST root happens to be genuinely
-    // isolated must not let that root's "allow" verdict short-circuit the
-    // scan — every root is independently reachable and writable by the
-    // dispatched subagent.
-    const r = runHook(subagentPayload([managedWorktree, unisolatedProject]), { CURSOR_CONFIG_DIR: cursorConfigDir });
-    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /not an isolated Cursor worktree/);
-  });
-
-  test('every root isolated or benign -> allow', () => {
-    const r = runHook(subagentPayload([benignRoot, managedWorktree]), { CURSOR_CONFIG_DIR: cursorConfigDir });
+  test('benign root + the project root, task pinned to its executor checkout -> allow', () => {
+    const r = runHook(subagentPayload([benignRoot, unisolatedProject], { task: pinTask(executorCheckout) }));
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, undefined);
   });
 });
 
-describe('gsd-cursor-subagent-start.js: realpath verification against symlink/bind-mount spoofing (#3045 finding 2)', () => {
-  let cursorConfigDir;
-  let primaryCheckout; // real git repo, harness-worktree, main checkout (not isolated)
-  let spoofedManagedPath; // <CURSOR_CONFIG_DIR>/worktrees/<name>, a SYMLINK to primaryCheckout
-  let symlinkError = null; // set when fs.symlinkSync('dir') fails (unprivileged Windows)
-
-  before(() => {
-    cursorConfigDir = createTempDir('gsd-cs-symlink-cursorhome-');
-    // #3045 MAJOR fix: explicit runtime signal required — see the note on
-    // the first `harnessProject` fixture above.
-    primaryCheckout = makeGitProject('gsd-cs-symlink-primary-', JSON.stringify({ runtime: 'cursor' }));
-    fs.mkdirSync(path.join(cursorConfigDir, 'worktrees'), { recursive: true });
-    spoofedManagedPath = path.join(cursorConfigDir, 'worktrees', 'spoofed');
-    // Creating a DIRECTORY symlink requires elevated privileges (or Developer
-    // Mode) on Windows and throws EPERM/EACCES/ENOSYS/UNKNOWN in unprivileged
-    // CI. This end-to-end test is the real-symlink pin for the #3045 finding
-    // 2 security property (the in-process, no-symlink coverage of the same
-    // logic lives in the "realpath seam" describe block below, via an
-    // injected realpath); on a platform that cannot create the symlink, the
-    // test below skips rather than silently passing or crashing the suite.
-    try {
-      fs.symlinkSync(primaryCheckout, spoofedManagedPath, 'dir');
-    } catch (err) {
-      symlinkError = err;
-    }
-  });
-
-  after(() => {
-    cleanup(primaryCheckout);
-    cleanup(cursorConfigDir);
-  });
-
-  test('symlink under the managed root pointing OUTSIDE it (at the primary checkout) -> DENY, not isolated', (t) => {
-    if (symlinkError) {
-      t.skip('directory symlinks require elevated privileges on this platform');
-      return;
-    }
-    // Lexical path.relative(managedRoot, root) would find `root` textually
-    // "under" managedRoot and misclassify this as isolated. A process with
-    // the user's permissions (including an agent already running in a
-    // legitimately isolated worktree) can plant exactly this symlink.
-    // realpath-verification must resolve the symlink to primaryCheckout,
-    // see that it is OUTSIDE the realpath'd managed root, and deny.
-    const r = runHook(subagentPayload([spoofedManagedPath]), { CURSOR_CONFIG_DIR: cursorConfigDir });
-    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /not an isolated Cursor worktree/);
-  });
-});
-
-describe('gsd-cursor-subagent-start.js: realpath seam — in-process spoof coverage, no symlink required (#3045 finding 2, Windows-safe)', () => {
-  // Same threat model as the symlink describe block above (a path planted at
-  // <CURSOR_CONFIG_DIR>/worktrees/<name> pointing OUTSIDE the managed root,
-  // at the user's primary checkout, must not be classified as isolated) but
-  // exercised entirely in-process via the `realpath` dependency-injection
-  // seam added to hooks/gsd-cursor-subagent-start.js's
-  // resolveIsolationEvidence/evaluateRootIsolation. No fs.symlinkSync call —
-  // runs identically, unprivileged, on Windows/macOS/Linux.
-  //
-  // `spoofedPath` is a REAL (non-symlink) directory of its own, initialized
-  // as its own tiny git repo — this makes the real `git rev-parse` calls
-  // resolveIsolationEvidence's diagnostic path performs succeed exactly as
-  // they would against a symlink transparently resolved by the OS, so the
-  // test exercises the full evidence-resolution logic, not a shortcut. The
-  // injected `realpath` function is what then proves the resolver is NOT
-  // fooled by this path's own on-disk identity (or by its literal string
-  // being lexically nested under the managed root) and instead follows the
-  // (simulated) symlink-resolved target, exactly as a real spoof would need
-  // to be defeated.
-  const cursorHookModule = require('../hooks/gsd-cursor-subagent-start.js');
-
-  let cursorConfigDir;
-  let managedRootPath;
-  let spoofedPath;
-  let savedCursorConfigDir;
-
-  before(() => {
-    cursorConfigDir = createTempDir('gsd-cs-seam-cursorhome-');
-    managedRootPath = path.join(cursorConfigDir, 'worktrees');
-    spoofedPath = path.join(managedRootPath, 'spoofed');
-    fs.mkdirSync(spoofedPath, { recursive: true });
-    git(['init'], spoofedPath);
-    git(['config', 'user.email', 'test@test.com'], spoofedPath);
-    git(['config', 'user.name', 'Test'], spoofedPath);
-    fs.mkdirSync(path.join(spoofedPath, '.planning'), { recursive: true });
-    fs.writeFileSync(path.join(spoofedPath, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
-
-    // resolveIsolationEvidence/evaluateRootIsolation are called directly
-    // (in-process, no spawned subprocess), so CURSOR_CONFIG_DIR must be set
-    // on THIS process's env, mirroring what the e2e tests pass via spawnSync.
-    savedCursorConfigDir = process.env.CURSOR_CONFIG_DIR;
-    process.env.CURSOR_CONFIG_DIR = cursorConfigDir;
-  });
-
-  after(() => {
-    if (savedCursorConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
-    else process.env.CURSOR_CONFIG_DIR = savedCursorConfigDir;
-    cleanup(cursorConfigDir);
-  });
-
-  function fakeRealpathTo(primaryCheckoutTarget) {
-    return (p) => {
-      if (p === spoofedPath) return primaryCheckoutTarget;
-      if (p === managedRootPath) return managedRootPath;
-      throw Object.assign(new Error(`ENOENT: no such file or directory, realpath '${p}'`), { code: 'ENOENT' });
-    };
-  }
-
-  test('resolveIsolationEvidence: injected realpath resolving the spoofed path OUTSIDE the managed root -> NOT isolated, not merely "cannot determine"', () => {
-    const primaryCheckoutTarget = path.join(require('node:os').tmpdir(), 'gsd-cs-seam-primary-checkout-fake-1');
-    const evidence = cursorHookModule.resolveIsolationEvidence(spoofedPath, { realpath: fakeRealpathTo(primaryCheckoutTarget) });
-    assert.equal(evidence.isolated, false, 'realpath must be consulted, not the literal lexically-nested path');
-    assert.equal(evidence.cannotDetermine, false, 'the spoofed path is a real (decoy) git repo — git can determine it fine');
-    assert.equal(evidence.notApplicable, false);
-  });
-
-  test('evaluateRootIsolation: full pipeline denies through the injected realpath seam (no subprocess, no symlink)', () => {
-    const primaryCheckoutTarget = path.join(require('node:os').tmpdir(), 'gsd-cs-seam-primary-checkout-fake-2');
-    const verdict = cursorHookModule.evaluateRootIsolation(
-      spoofedPath, 'gsd-executor', { realpath: fakeRealpathTo(primaryCheckoutTarget) },
-    );
-    assert.equal(verdict.action, 'deny');
-    assert.match(verdict.reason, /not an isolated Cursor worktree/);
-  });
-
-  test('control: an honest (identity) realpath — no spoof — correctly ALLOWS, proving the deny above comes from the injected spoof mapping, not the fixture itself', () => {
-    // `spoofedPath` is genuinely, physically nested under `managedRootPath`
-    // on disk (it is not a symlink). With an honest identity realpath (i.e.
-    // "no symlink here at all"), the resolver must correctly see it as
-    // isolated and ALLOW — exactly the same as a legitimate worktree Cursor
-    // itself created under its own managed root. This is the control that
-    // proves the DENY in the two tests above is caused specifically by the
-    // injected realpath mapping simulating a symlink pointing outside the
-    // managed root, not by some incidental property of this fixture.
-    const identityRealpath = (p) => p;
-    const verdict = cursorHookModule.evaluateRootIsolation(spoofedPath, 'gsd-executor', { realpath: identityRealpath });
-    assert.equal(verdict.action, 'allow');
-  });
-});
-
-describe('gsd-cursor-subagent-start.js: #6028 — the deny remedy agrees with a recorded degrade (in-process)', () => {
-  let cursorConfigDir;
-  let managedRootPath;
+describe('gsd-cursor-subagent-start.js: #6028 — the deny remedy agrees with a recorded degrade (in-process)', { skip: FOSSIL_SKIP }, () => {
   let rootPath;
-  let savedCursorConfigDir;
   const cursorHookModule = require('../hooks/gsd-cursor-subagent-start.js');
   const WRITTEN_AT = 1_700_000_000_000;
   const clock = { now: () => WRITTEN_AT + 1 };
   const dispatchIds = { phase: '665', plan: '665-02', source: 'marker' };
-  const outsideManagedRoot = (p) => (p === rootPath ? path.join(require('node:os').tmpdir(), 'gsd-cs-6028-primary') : p);
 
   before(() => {
-    cursorConfigDir = createTempDir('gsd-cs-6028-');
-    managedRootPath = path.join(cursorConfigDir, 'worktrees');
-    rootPath = path.join(managedRootPath, 'root');
-    fs.mkdirSync(rootPath, { recursive: true });
-    gitOrThrow(['init'], { cwd: rootPath });
-    gitOrThrow(['config', 'user.email', 'test@test.com'], { cwd: rootPath });
-    gitOrThrow(['config', 'user.name', 'Test'], { cwd: rootPath });
-    fs.mkdirSync(path.join(rootPath, '.planning'), { recursive: true });
-    fs.writeFileSync(path.join(rootPath, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
-    savedCursorConfigDir = process.env.CURSOR_CONFIG_DIR;
-    process.env.CURSOR_CONFIG_DIR = cursorConfigDir;
+    rootPath = makeFossilProject('gsd-cs-6028-', JSON.stringify({ runtime: 'cursor' }));
   });
   after(() => {
-    if (savedCursorConfigDir === undefined) delete process.env.CURSOR_CONFIG_DIR;
-    else process.env.CURSOR_CONFIG_DIR = savedCursorConfigDir;
-    cleanup(cursorConfigDir);
+    cleanup(rootPath);
   });
 
   function evaluate() {
-    return cursorHookModule.evaluateRootIsolation(rootPath, 'gsd-executor', { clock, dispatchIds, realpath: outsideManagedRoot });
+    return cursorHookModule.evaluateRootIsolation(rootPath, 'gsd-executor', { clock, dispatchIds, task: 'no pin' });
   }
 
   test('a fresh recorded none for ANOTHER phase: still denied with the same reason code, remedy is to record an applicable decision', (t) => {
@@ -530,36 +351,37 @@ describe('gsd-cursor-subagent-start.js: #6028 — the deny remedy agrees with a 
     t.after(() => cleanup(path.join(rootPath, '.gsd')));
     const v = evaluate();
     assert.equal(v.action, 'deny', 'the allow/deny decision is unchanged');
-    assert.equal(v.reasonCode, REASON_CODE.NOT_ISOLATED_WORKTREE, 'the stable reason code is unchanged');
+    assert.equal(v.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'the stable reason code is unchanged');
     assert.equal(v.remedy, REMEDY.RECORD_APPLICABLE_DECISION);
     assert.equal(v.sentinelDiscarded.sentinel.isolation, 'none');
   });
 
-  test('no sentinel: denied, the start-an-isolated-session remedy stays', () => {
+  test('no sentinel: denied, the pin-the-checkout remedy stays', () => {
     const v = evaluate();
     assert.equal(v.action, 'deny');
-    assert.equal(v.reasonCode, REASON_CODE.NOT_ISOLATED_WORKTREE);
-    assert.equal(v.remedy, REMEDY.ADD_FLAG);
+    assert.equal(v.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.equal(v.remedy, REMEDY.PIN_CHECKOUT);
     assert.equal(v.sentinelDiscarded, null);
   });
 
   test('a fresh recorded harness-worktree for another phase: denied, the original remedy stays', (t) => {
-    writeSentinel(rootPath, { isolation: 'harness-worktree', harnessFlag: 'isolation="worktree"', phase: '663', writtenAt: WRITTEN_AT });
+    writeSentinel(rootPath, { isolation: 'harness-worktree', phase: '663', writtenAt: WRITTEN_AT });
     t.after(() => cleanup(path.join(rootPath, '.gsd')));
     const v = evaluate();
     assert.equal(v.action, 'deny');
-    assert.equal(v.remedy, REMEDY.ADD_FLAG);
+    assert.equal(v.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.equal(v.remedy, REMEDY.PIN_CHECKOUT);
   });
 });
 
-describe('gsd-cursor-subagent-start.js: nonexistent workspace root does not crash or bypass the scan (#3045)', () => {
+describe('gsd-cursor-subagent-start.js: nonexistent workspace root does not crash or bypass the scan (#3045)', { skip: FOSSIL_SKIP }, () => {
   let unisolatedProject;
   let nonexistentRoot;
 
   before(() => {
     // #3045 MAJOR fix: explicit runtime signal required — see the note on
     // the first `harnessProject` fixture above.
-    unisolatedProject = makeGitProject('gsd-cs-nonexistent-companion-', JSON.stringify({ runtime: 'cursor' }));
+    unisolatedProject = makeFossilProject('gsd-cs-nonexistent-companion-', JSON.stringify({ runtime: 'cursor' }));
     nonexistentRoot = path.join(require('node:os').tmpdir(), 'gsd-cs-does-not-exist-', String(process.pid), 'nope');
   });
 
@@ -567,7 +389,7 @@ describe('gsd-cursor-subagent-start.js: nonexistent workspace root does not cras
     cleanup(unisolatedProject);
   });
 
-  test('single nonexistent workspace root, executor, no other root -> allow (no GSD project confirmable there; the project-existence gate — not the realpath isolation check — is what makes this allow, and is intentionally NOT a fail-closed trigger, mirroring the existing "no workspace root at all" branch)', () => {
+  test('single nonexistent workspace root, executor, no other root -> allow (no GSD project confirmable there; the project-existence gate — not the pin check — is what makes this allow, and is intentionally NOT a fail-closed trigger, mirroring the existing "no workspace root at all" branch)', () => {
     const r = runHook(subagentPayload([nonexistentRoot]));
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     assert.equal(r.stderr, '', 'must not crash or log a stack trace on an unresolvable root');
@@ -581,18 +403,18 @@ describe('gsd-cursor-subagent-start.js: nonexistent workspace root does not cras
     assert.equal(r.stderr, '', 'must not crash or log a stack trace on an unresolvable root');
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, 'deny');
-    assert.match(out.user_message, /not an isolated Cursor worktree/);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 });
 
-describe('gsd-cursor-subagent-start.js: output contract precision (#3045)', () => {
+describe('gsd-cursor-subagent-start.js: output contract precision (#3045)', { skip: FOSSIL_SKIP }, () => {
   let harnessProject;
 
   before(() => {
     // See the #3045 MAJOR fix note in the first `harnessProject` fixture
     // above — an explicit runtime signal is required for the fallback to
     // resolve harness-worktree.
-    harnessProject = makeGitProject('gsd-cs-contract-', JSON.stringify({ runtime: 'cursor' }));
+    harnessProject = makeFossilProject('gsd-cs-contract-', JSON.stringify({ runtime: 'cursor' }));
   });
 
   after(() => {
@@ -628,29 +450,29 @@ describe('gsd-cursor-subagent-start.js: output contract precision (#3045)', () =
 // require()-based constant import (both hook files are top-level scripts
 // with unconditional stdin listeners; requiring them as modules would run
 // that side-effecting code).
-describe('executor-identity parity: hooks/gsd-agent-isolation-guard.js (Claude) vs hooks/gsd-cursor-subagent-start.js (Cursor) (#3045)', () => {
+describe('executor-identity parity: hooks/gsd-agent-isolation-guard.js (Claude) vs hooks/gsd-cursor-subagent-start.js (Cursor) (#3045)', { skip: FOSSIL_SKIP }, () => {
   const CLAUDE_HOOK_PATH = path.join(__dirname, '..', 'hooks', 'gsd-agent-isolation-guard.js');
   let claudeProject; // harness-worktree GSD project, no isolation param on the call
   let cursorProject; // harness-worktree GSD project, not an isolated worktree
 
   before(() => {
-    // Must be a REAL git repo (not a bare mkdir'd directory) — same reason as
+    // Must be a REAL Fossil checkout (not a bare mkdir'd directory) — same reason as
     // cursorProject below, and load-bearing since #4734: the Claude guard's
-    // fallback degrades to 'none' on a repository-less root, so a non-git
+    // fallback degrades to 'none' on a repository-less root, so a non-checkout
     // fixture would flip the Claude side to allow and the parity probe would
     // compare Claude-allowing against Cursor-denying instead of comparing two
     // ACTUALLY enforcing configurations.
-    claudeProject = makeGitProject('gsd-cs-parity-claude-', JSON.stringify({ runtime: 'claude' }));
+    claudeProject = makeFossilProject('gsd-cs-parity-claude-', JSON.stringify({ runtime: 'claude' }));
 
-    // Must be a REAL git repo (not a bare mkdir'd directory): the Cursor hook's
-    // #3045 MAJOR 3 "not a git repo -> INERT" branch would otherwise short-circuit
+    // Must be a REAL Fossil checkout (not a bare mkdir'd directory): the Cursor hook's
+    // #3045 MAJOR 3 "not a checkout -> INERT" branch would otherwise short-circuit
     // every probe type to allow before EXECUTOR_SUBAGENT_TYPES membership is ever
     // consulted, masking exactly the drift this parity check exists to catch.
     // #3045 MAJOR fix: explicit runtime signal required for the fallback to
     // resolve harness-worktree — mirrors claudeProject's explicit
     // `runtime: 'claude'` above, so this parity check compares two ACTUALLY
     // enforcing configurations, not Claude-enforcing vs. Cursor-inert.
-    cursorProject = makeGitProject('gsd-cs-parity-cursor-', JSON.stringify({ runtime: 'cursor' }));
+    cursorProject = makeFossilProject('gsd-cs-parity-cursor-', JSON.stringify({ runtime: 'cursor' }));
   });
 
   after(() => {
@@ -690,32 +512,40 @@ describe('executor-identity parity: hooks/gsd-agent-isolation-guard.js (Claude) 
   }
 });
 
-describe('gsd-cursor-subagent-start.js: #3045 MAJOR 3 — non-git GSD project is INERT, not a confident negative', () => {
-  let nonGitProject; // .planning/config.json present, but NOT a git repo at all, NOT under managed root
+describe('gsd-cursor-subagent-start.js: #3045 MAJOR 3 — non-checkout GSD project is INERT, not a confident negative', () => {
+  let nonCheckoutProject; // .planning/config.json present, but NOT a Fossil checkout at all
 
   before(() => {
-    nonGitProject = createTempDir('gsd-cs-notgitrepo-');
-    fs.mkdirSync(path.join(nonGitProject, '.planning'), { recursive: true });
+    nonCheckoutProject = createTempDir('gsd-cs-notcheckout-');
+    fs.mkdirSync(path.join(nonCheckoutProject, '.planning'), { recursive: true });
     // #3045 MAJOR fix: explicit runtime signal, so this test exercises the
-    // not_git_repo -> INERT code path specifically, not the unrelated "no
+    // not_checkout -> INERT code path specifically, not the unrelated "no
     // runtime signal" trivial allow (both now happen to allow, but this
     // fixture's whole point is proving the FORMER).
-    fs.writeFileSync(path.join(nonGitProject, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
+    fs.writeFileSync(path.join(nonCheckoutProject, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
   });
 
   after(() => {
-    cleanup(nonGitProject);
+    cleanup(nonCheckoutProject);
   });
 
-  test('resolveWorktreeLinkage reports not_git_repo -> allow (was DENY before the #3045 MAJOR 3 fix: unactionable "start --worktree" advice for a directory with no git repo to isolate)', () => {
-    const r = runHook(subagentPayload([nonGitProject]));
+  test('resolveProjectContext reports not_checkout -> allow (was DENY before the #3045 MAJOR 3 fix: unactionable "start --worktree" advice for a directory with no checkout to isolate)', () => {
+    const r = runHook(subagentPayload([nonCheckoutProject]));
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     const out = JSON.parse(r.stdout);
     assert.equal(out.permission, undefined, `expected allow (inert), got: ${r.stdout}`);
   });
+
+  test('a fresh RECORDED harness-worktree decision for a non-checkout project -> DENY, project_not_checkout', (t) => {
+    writeSentinel(nonCheckoutProject, { isolation: 'harness-worktree' });
+    t.after(() => cleanup(path.join(nonCheckoutProject, '.gsd')));
+    const out = JSON.parse(runHook(subagentPayload([nonCheckoutProject])).stdout);
+    assert.equal(out.permission, 'deny');
+    assert.equal(out.reason_code, REASON_CODE.PROJECT_NOT_CHECKOUT);
+  });
 });
 
-describe('gsd-cursor-subagent-start.js: #3045 MINOR — relative workspace_roots entry does not fail open', () => {
+describe('gsd-cursor-subagent-start.js: #3045 MINOR — relative workspace_roots entry does not fail open', { skip: FOSSIL_SKIP }, () => {
   test('a relative-path workspace_roots entry is filtered out, not resolved against the hook cwd', () => {
     // Before the fix, a relative entry joined against process.cwd() (Cursor's
     // config dir, ~/.cursor for a real invocation) — almost certainly NOT a
@@ -736,7 +566,7 @@ describe('gsd-cursor-subagent-start.js: #3045 MINOR — relative workspace_roots
   test('relative root paired with a real unisolated absolute harness-worktree root still DENIES (relative entry is dropped, not silently trusted)', () => {
     // #3045 MAJOR fix: explicit runtime signal required — see the note on
     // the first `harnessProject` fixture above.
-    const unisolatedProject = makeGitProject('gsd-cs-relmix-', JSON.stringify({ runtime: 'cursor' }));
+    const unisolatedProject = makeFossilProject('gsd-cs-relmix-', JSON.stringify({ runtime: 'cursor' }));
     try {
       const r = runHook(subagentPayload(['relative/workspace/root', unisolatedProject]));
       assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
@@ -748,7 +578,7 @@ describe('gsd-cursor-subagent-start.js: #3045 MINOR — relative workspace_roots
   });
 });
 
-describe('gsd-cursor-subagent-start.js: #3045 BLOCKER regression — sentinel is authoritative over registry capability', () => {
+describe('gsd-cursor-subagent-start.js: #3045 BLOCKER regression — sentinel is authoritative over registry capability', { skip: FOSSIL_SKIP }, () => {
   // Mirrors tests/gsd-agent-isolation-guard.test.cjs's Claude-side pinning
   // for the same defect: the guard used to key enforcement on the REGISTRY's
   // dispatch.isolation (a host CAPABILITY), not the workflow's resolved
@@ -764,8 +594,8 @@ describe('gsd-cursor-subagent-start.js: #3045 BLOCKER regression — sentinel is
     // resolve harness-worktree (both fixtures need it: `useWorktreesFalseProject`
     // must actually reach the `workflow.use_worktrees:false` branch, not
     // short-circuit to 'none' for the unrelated "no runtime signal" reason).
-    harnessProject = makeGitProject('gsd-cs-sentinel-', JSON.stringify({ runtime: 'cursor' }));
-    useWorktreesFalseProject = makeGitProject('gsd-cs-uwf-', JSON.stringify({ runtime: 'cursor', workflow: { use_worktrees: false } }));
+    harnessProject = makeFossilProject('gsd-cs-sentinel-', JSON.stringify({ runtime: 'cursor' }));
+    useWorktreesFalseProject = makeFossilProject('gsd-cs-uwf-', JSON.stringify({ runtime: 'cursor', workflow: { use_worktrees: false } }));
   });
 
   after(() => {
@@ -838,11 +668,11 @@ describe('gsd-cursor-subagent-start.js: #3045 BLOCKER regression — sentinel is
   });
 });
 
-describe('gsd-cursor-subagent-start.js: #3045 MAJOR "Cursor residual false-deny" — align with Claude hook semantics', () => {
+describe('gsd-cursor-subagent-start.js: #3045 MAJOR "Cursor residual false-deny" — align with Claude hook semantics', { skip: FOSSIL_SKIP }, () => {
   let unconfiguredProject; // .planning/config.json = {}, no GSD_RUNTIME, no defaults.json signal
 
   before(() => {
-    unconfiguredProject = makeGitProject('gsd-cs-unconfigured-', JSON.stringify({}));
+    unconfiguredProject = makeFossilProject('gsd-cs-unconfigured-', JSON.stringify({}));
   });
 
   after(() => {
@@ -855,7 +685,7 @@ describe('gsd-cursor-subagent-start.js: #3045 MAJOR "Cursor residual false-deny"
     // no fresh sentinel — outside execute-phase, after .gsd cleanup, or past
     // the sentinel's staleness window) always resolved 'cursor' purely
     // because this script only runs as Cursor's own hook, then hard-DENIED
-    // because the main checkout is not (yet) an isolated Cursor worktree —
+    // because the dispatch was not pinned to an executor checkout —
     // a false-deny of an otherwise legitimate dispatch. HOME is pinned to the
     // project dir itself (which has no .gsd/defaults.json) for hermeticity.
     const r = runHook(subagentPayload([unconfiguredProject]), isolatedEnv({ home: unconfiguredProject }));
@@ -899,11 +729,11 @@ describe('gsd-cursor-subagent-start.js: #3045 MAJOR "Cursor residual false-deny"
   });
 });
 
-describe('gsd-cursor-subagent-start.js: #3045 SECURITY F2 — sentinel bound to phase/plan, mismatch is "no applicable sentinel"', () => {
+describe('gsd-cursor-subagent-start.js: #3045 SECURITY F2 — sentinel bound to phase/plan, mismatch is "no applicable sentinel"', { skip: FOSSIL_SKIP }, () => {
   let harnessProject;
 
   before(() => {
-    harnessProject = makeGitProject('gsd-cs-f2-', JSON.stringify({ runtime: 'cursor' }));
+    harnessProject = makeFossilProject('gsd-cs-f2-', JSON.stringify({ runtime: 'cursor' }));
   });
 
   after(() => {
@@ -933,11 +763,11 @@ describe('gsd-cursor-subagent-start.js: #3045 SECURITY F2 — sentinel bound to 
   });
 });
 
-describe('gsd-cursor-subagent-start.js: #4594 row 30 — sentinel-discard reporting parity with the Claude guard', () => {
+describe('gsd-cursor-subagent-start.js: #4594 row 30 — sentinel-discard reporting parity with the Claude guard', { skip: FOSSIL_SKIP }, () => {
   let harnessProject;
 
   before(() => {
-    harnessProject = makeGitProject('gsd-cs-4594-', JSON.stringify({ runtime: 'cursor' }));
+    harnessProject = makeFossilProject('gsd-cs-4594-', JSON.stringify({ runtime: 'cursor' }));
   });
 
   after(() => {
@@ -958,14 +788,14 @@ describe('gsd-cursor-subagent-start.js: #4594 row 30 — sentinel-discard report
   });
 });
 
-describe('gsd-cursor-subagent-start.js: #3045 MAJOR — clock seam boundary coverage (in-process, no subprocess wall-clock race)', () => {
+describe('gsd-cursor-subagent-start.js: #3045 MAJOR — clock seam boundary coverage (in-process, no subprocess wall-clock race)', { skip: FOSSIL_SKIP }, () => {
   const cursorHookModule = require('../hooks/gsd-cursor-subagent-start.js');
 
   let harnessProject;
   let savedGsdRuntime;
 
   before(() => {
-    harnessProject = makeGitProject('gsd-cs-clock-', JSON.stringify({ runtime: 'cursor' }));
+    harnessProject = makeFossilProject('gsd-cs-clock-', JSON.stringify({ runtime: 'cursor' }));
     savedGsdRuntime = process.env.GSD_RUNTIME;
     delete process.env.GSD_RUNTIME;
   });
@@ -1114,8 +944,8 @@ describe('gsd-cursor-subagent-start.js: #3566 — per-install .gsd-runtime marke
 // the sibling Claude guard. evaluateRootIsolation now calls
 // ensureRuntimeBuild() immediately after the GSD-project existence check —
 // before resolveFallbackIsolation's runtime-name-policy.cjs/
-// capability-registry.cjs requires or resolveIsolationEvidence's
-// runtime-homes.cjs/worktree-safety.cjs requires — so a missing compiled
+// capability-registry.cjs requires or the pin check's vcs.cjs require —
+// so a missing compiled
 // runtime library denies with the seam's own actionable message rather than
 // the generic "could not read or resolve ... configuration" text (#3050).
 // Simulated hermetically via tests/helpers/cold-runtime-lib-fixture.cjs — the
@@ -1154,7 +984,7 @@ describe('gsd-cursor-subagent-start.js: #3582 cold tree — RuntimeBuildError su
   });
 });
 
-describe('gsd-cursor-subagent-start.js: #5682 — interleaved per-dispatch records (in-process, real record-dispatch-isolation writer)', () => {
+describe('gsd-cursor-subagent-start.js: #5682 — interleaved per-dispatch records (in-process, real record-dispatch-isolation writer)', { skip: FOSSIL_SKIP }, () => {
   const cursorHookModule = require('../hooks/gsd-cursor-subagent-start.js');
   const FLAG = '--worktree';
   const A = { phase: '21', plan: '21-13' };
@@ -1165,7 +995,7 @@ describe('gsd-cursor-subagent-start.js: #5682 — interleaved per-dispatch recor
   before(() => {
     savedGsdRuntime = process.env.GSD_RUNTIME;
     delete process.env.GSD_RUNTIME;
-    project = makeGitProject('gsd-cs-5682-', JSON.stringify({ runtime: 'cursor' }));
+    project = makeFossilProject('gsd-cs-5682-', JSON.stringify({ runtime: 'cursor' }));
   });
   after(() => {
     cleanup(project);
@@ -1189,6 +1019,7 @@ describe('gsd-cursor-subagent-start.js: #5682 — interleaved per-dispatch recor
     assert.equal(forA.action, 'allow', 'A\'s recorded sequential decision still governs its own dispatch');
 
     const forB = cursorHookModule.evaluateRootIsolation(project, 'gsd-executor', { clock, dispatchIds: B });
-    assert.equal(forB.action, 'deny', 'B\'s harness-worktree decision still denies a non-isolated checkout');
+    assert.equal(forB.action, 'deny', 'B\'s harness-worktree decision still denies an unpinned dispatch');
+    assert.equal(forB.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 });

@@ -16,7 +16,8 @@ import frontmatterMod = require('./frontmatter.cjs');
 import planDocumentMod = require('./plan-document.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- state.cjs is an export= CommonJS module
 import stateMod = require('./state.cjs');
-import { platformWriteSync, platformReadSync, platformEnsureDir, execGit, retryRenameSync, contentChangedAfterNormalize } from './shell-command-projection.cjs';
+import { platformWriteSync, platformReadSync, platformEnsureDir, retryRenameSync, contentChangedAfterNormalize } from './shell-command-projection.cjs';
+import { status as vcsStatus, relativePrefix as vcsRelativePrefix } from './vcs.cjs';
 import { formatGsdSlash, resolveRuntime } from './runtime-slash.cjs';
 import { realClock } from './clock.cjs';
 import { requireProjectContext, type ProjectContext } from './project-context.cjs';
@@ -1354,7 +1355,8 @@ function cmdMilestoneComplete(ctx: ProjectContext, version: string, options: Mil
 function cmdPhasesClear(ctx: ProjectContext, raw: boolean, args: string[]): void {
   requireProjectContext(ctx, 'cmdPhasesClear');
   // #6879 (ADR-4908 §3): the uncommitted-changes guard asks the repository that holds `.planning/phases`, so
-  // git runs in the project root with a root-relative pathspec (never a relative() across two roots).
+  // fossil runs in the project root and paths are matched against its checkout-relative prefix
+  // (never a relative() across two roots).
   const cwd = ctx.projectRoot;
   const phasesDir = planningPaths(ctx).phases;
   const confirm = Array.isArray(args) && args.includes('--confirm');
@@ -1416,29 +1418,16 @@ function cmdPhasesClear(ctx: ProjectContext, raw: boolean, args: string[]): void
     // archive unreviewed. `--force` skips only this check; the directories,
     // uncommitted edits included, are still moved into the archive.
     if (dirs.length > 0 && !force) {
-      // Compute the path relative to cwd for git status
-      let relPhasesDir: string;
-      try {
-        relPhasesDir = path.relative(cwd, phasesDir);
-      } catch {
-        relPhasesDir = phasesDir;
+      // Fossil reports checkout-root-relative paths; the phases dir is matched by the project's
+      // checkout prefix plus its project-relative path. Not a checkout, or fossil unavailable:
+      // there is nothing committed to protect, so the guard is skipped.
+      const uncommittedLines: string[] = [];
+      const prefix = vcsRelativePrefix(cwd, { timeout: 10_000 });
+      const st = prefix.ok ? vcsStatus(cwd, { timeout: 10_000 }) : null;
+      if (prefix.ok && st && st.ok) {
+        const phasesPrefix = prefix.value + path.relative(cwd, phasesDir).split(path.sep).join('/') + '/';
+        for (const f of st.value) if (f.path.startsWith(phasesPrefix)) uncommittedLines.push(`${f.status} ${f.path}`);
       }
-
-      let gitStatusOutput = '';
-      try {
-        const gitResult = execGit(['status', '--porcelain', relPhasesDir], { cwd, timeout: 10_000 });
-        if (gitResult.exitCode === 0) {
-          gitStatusOutput = gitResult.stdout ?? '';
-        }
-        // If git is not available or this is not a git repo, skip the guard
-        // (gitResult.exitCode non-zero → not a git repo → no uncommitted changes to protect).
-      } catch {
-        // git unavailable — skip guard
-      }
-
-      const uncommittedLines = gitStatusOutput
-        .split('\n')
-        .filter((line) => line.trim().length > 0);
       if (uncommittedLines.length > 0) {
         error(
           `phases clear aborted: ${uncommittedLines.length} uncommitted change${uncommittedLines.length === 1 ? '' : 's'} detected in phase directories. ` +

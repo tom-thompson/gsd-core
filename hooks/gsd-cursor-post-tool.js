@@ -28,6 +28,27 @@ const WRITE_TOOL_RE = /write|edit|replace|create|delete|remove|append|apply|patc
 const PATH_KEY_RE = /^(path|file|file_?path|filepath|target_?path|target|dir|directory|uri|filename)$/i;
 const PLANNING_PATH_RE = /(^|[\\/])\.planning([\\/]|$)/;
 
+/**
+ * Phase 7b: push each written `.planning/` file to its Fossil wiki page through the
+ * staged companion gsd-planning-wiki-sync.js (a no-op on the "files" store or outside
+ * a checkout). Returns the advisory texts it produced. Absent companion = no-op.
+ */
+function syncPlanningWiki(input, planningPaths) {
+  let sync;
+  try { sync = require('./gsd-planning-wiki-sync.js'); } catch { return []; }
+  const roots = Array.isArray(input.workspace_roots) ? input.workspace_roots : [];
+  const cwd = typeof input.cwd === 'string' && input.cwd !== '' ? input.cwd : (typeof roots[0] === 'string' ? roots[0] : process.cwd());
+  const notes = [];
+  for (const file of planningPaths) {
+    try {
+      const out = sync.decide({ hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: file }, cwd });
+      const text = out && out.hookSpecificOutput && out.hookSpecificOutput.additionalContext;
+      if (typeof text === 'string' && text) notes.push(text);
+    } catch { /* advisory: never fail the tool call */ }
+  }
+  return notes;
+}
+
 let raw = '';
 const stdinTimeout = setTimeout(() => {
   // Timeout guard: exit silently rather than hanging.
@@ -64,11 +85,11 @@ process.stdin.on('end', () => {
     };
     walk(input.tool_input || input.toolInput || {}, 0);
 
-    if (paths.some((p) => PLANNING_PATH_RE.test(p))) {
-      process.stdout.write(JSON.stringify({
-        additional_context:
-          'GSD: .planning/ artifact updated — ensure STATE.md reflects the latest phase and progress.',
-      }));
+    const planningPaths = paths.filter((p) => PLANNING_PATH_RE.test(p));
+    if (planningPaths.length > 0) {
+      const notes = ['GSD: .planning/ artifact updated — ensure STATE.md reflects the latest phase and progress.'];
+      for (const note of syncPlanningWiki(input, planningPaths)) notes.push(note);
+      process.stdout.write(JSON.stringify({ additional_context: notes.join('\n') }));
       return;
     }
   } catch { /* fall through to empty response */ }

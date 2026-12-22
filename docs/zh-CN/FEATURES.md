@@ -47,7 +47,7 @@
   - [设置管理](#32-settings-management)
   - [测试生成](#33-test-generation)
 - [基础设施功能](#infrastructure-features)
-  - [Git 集成](#34-git-integration)
+  - [Fossil 版本控制集成](#34-git-integration)
   - [CLI 工具](#35-cli-tools)
   - [多运行时支持](#36-multi-runtime-support)
   - [钩子系统](#37-hook-system)
@@ -59,7 +59,7 @@
   - [跨 AI 同行评审](#42-cross-ai-peer-review)
   - [待办停车场](#43-backlog-parking-lot)
   - [持久化上下文线程](#44-persistent-context-threads)
-  - [PR 分支过滤](#45-pr-branch-filtering)
+  - [PR 分支过滤（已退役）](#45-pr-branch-filtering)
   - [安全加固](#46-security-hardening)
   - [多仓库工作区支持](#47-multi-repo-workspace-support)
   - [讨论审计追踪](#48-discussion-audit-trail)
@@ -82,7 +82,7 @@
   - [单阶段自主执行](#63-single-phase-autonomous)
   - [范围缩减检测](#64-scope-reduction-detection)
   - [声明来源标记](#65-claim-provenance-tagging)
-  - [工作树切换](#66-worktree-toggle)
+  - [执行器 checkout 切换](#66-worktree-toggle)
   - [项目代码前缀](#67-project-code-prefixing)
   - [Claude Code 技能迁移](#68-claude-code-skills-migration)
 - [v1.32 功能](#v132-features)
@@ -337,10 +337,10 @@
 - REQ-EXEC-01：系统必须分析计划依赖关系并将其分组为执行波次
 - REQ-EXEC-02：系统必须在每个波次内并行派生独立计划
 - REQ-EXEC-03：系统必须为每个执行器提供全新的上下文窗口（200K tokens）
-- REQ-EXEC-04：系统必须为每个任务生成原子化 git 提交
+- REQ-EXEC-04：系统必须为每个任务生成原子化 Fossil 提交
 - REQ-EXEC-05：系统必须为每个已完成的计划生成 SUMMARY.md
 - REQ-EXEC-06：系统必须运行执行后验证器，检查阶段目标是否达成
-- REQ-EXEC-07：系统必须支持 git 分支策略（`none`、`phase`、`milestone`）
+- REQ-EXEC-07：系统必须支持 Fossil 分支策略（`none`、`phase`、`milestone`）
 - REQ-EXEC-08：当任务验证失败时，系统必须调用节点修复操作符（启用时）
 - REQ-EXEC-09：在验证之前，系统必须运行先前阶段的测试套件，以捕获跨阶段回归
 
@@ -420,7 +420,7 @@
 **需求：**
 - REQ-UIREVIEW-01：系统必须对 6 个支柱分别按 1-4 分进行评分
 - REQ-UIREVIEW-02：系统必须通过 Playwright CLI 截图并保存到 `.planning/ui-reviews/`
-- REQ-UIREVIEW-03：系统必须为截图目录创建 `.gitignore`
+- REQ-UIREVIEW-03：系统必须把截图模式加入 Fossil `ignore-glob`
 - REQ-UIREVIEW-04：系统必须识别优先级最高的 3 个修复点
 - REQ-UIREVIEW-05：系统必须能独立运行（无需 UI-SPEC.md），使用抽象质量标准
 
@@ -447,7 +447,7 @@
 - REQ-MILE-02：审计必须检测存根、占位符实现和未测试代码
 - REQ-MILE-03：审计必须检查各阶段的 Nyquist 验证合规性
 - REQ-MILE-04：完成时必须将里程碑数据归档到 MILESTONES.md
-- REQ-MILE-05：完成时必须提供发布的 git 标签创建选项
+- REQ-MILE-05：完成时必须提供发布的 Fossil 标签创建选项（`fossil tag add`）
 - REQ-MILE-06：完成时必须提供压缩合并或带历史合并的选项（用于分支策略）
 - REQ-MILE-07：完成时必须清理 UI 审查截图
 - REQ-MILE-08：新里程碑必须遵循与新项目相同的流程（提问 → 研究 → 需求 → 路线图）
@@ -713,7 +713,7 @@
 **目的：** 生成结构化的会话后摘要文档，记录已执行的工作、取得的成果和预估的资源使用情况。
 
 **需求：**
-- REQ-REPORT-01：系统必须从 STATE.md、git 日志和计划/摘要文件中收集数据
+- REQ-REPORT-01：系统必须从 STATE.md、Fossil 时间线和计划/摘要文件中收集数据
 - REQ-REPORT-02：系统必须包含已提交的记录、已执行的计划和推进的阶段
 - REQ-REPORT-03：系统必须根据会话活动估算 token 使用量和成本
 - REQ-REPORT-04：系统必须包含活跃的阻塞问题和已做出的决策
@@ -842,10 +842,10 @@
 - 新的迁移文件（supabase/prisma/drizzle/src/migrations/…）
 - `routes/` 或 `api/` 下的新路由模块
 
-**非阻塞保证：** 任何内部失败（缺少 STRUCTURE.md、git 错误、映射器派生失败）都只记录一行日志，阶段继续执行。漂移检测不能导致验证失败。
+**非阻塞保证：** 任何内部失败（缺少 STRUCTURE.md、Fossil 错误、映射器派生失败）都只记录一行日志，阶段继续执行。漂移检测不能导致验证失败。
 
 **需求：**
-- REQ-DRIFT-01：系统必须从 `git diff --name-status last_mapped_commit..HEAD` 检测四类漂移
+- REQ-DRIFT-01：系统必须从 `last_mapped_commit` 与当前签入之间的 Fossil diff 检测四类漂移
 - REQ-DRIFT-02：仅当元素数量 ≥ `workflow.drift_threshold` 时才触发操作
 - REQ-DRIFT-03：`warn` 操作不得派生任何智能体
 - REQ-DRIFT-04：`auto-remap` 操作必须向映射器传递经过净化的 `--paths`
@@ -892,12 +892,12 @@
 
 **命令：** `/gsd-stats`
 
-**目的：** 显示项目指标 — 阶段、计划、需求、git 历史和时间线。
+**目的：** 显示项目指标 — 阶段、计划、需求、Fossil 历史和时间线。
 
 **需求：**
 - REQ-STATS-01：系统必须显示阶段/计划完成数量
 - REQ-STATS-02：系统必须显示需求覆盖情况
-- REQ-STATS-03：系统必须显示 git 提交指标
+- REQ-STATS-03：系统必须显示 Fossil 签入指标
 - REQ-STATS-04：系统必须支持多种输出格式（json、table、bar）
 
 ---
@@ -945,10 +945,10 @@
 | `workflow.ui_safety_gate` | boolean | `true` | 在前端阶段提示运行 ui-phase |
 | `workflow.node_repair` | boolean | `true` | 自主任务修复 |
 | `workflow.node_repair_budget` | number | `2` | 每个任务的最大修复尝试次数 |
-| `planning.commit_docs` | boolean | `true` | 将 `.planning/` 文件提交到 git |
+| `planning.commit_docs` | boolean | `true` | 将 `.planning/` 文件提交到 Fossil 仓库 |
 | `planning.search_gitignored` | boolean | `false` | 在搜索中包含 gitignored 文件 |
 | `parallelization.enabled` | boolean | `true` | 同时运行独立计划 |
-| `git.branching_strategy` | enum | `none` | `none`、`phase` 或 `milestone` |
+| `vcs.branching_strategy` | enum | `none` | `none`、`phase` 或 `milestone` |
 
 ---
 
@@ -967,7 +967,7 @@
 
 ## 基础设施功能
 
-### 34. Git 集成
+### 34. Fossil 版本控制集成
 
 **目的：** 原子化提交、分支策略和清晰的历史管理。
 
@@ -977,9 +977,9 @@
 - REQ-GIT-03：系统必须支持 3 种分支策略：`none`、`phase`、`milestone`
 - REQ-GIT-04：phase 策略必须为每个阶段创建一个分支
 - REQ-GIT-05：milestone 策略必须为每个里程碑创建一个分支
-- REQ-GIT-06：完成里程碑必须提供压缩合并（推荐）或带历史合并选项
+- REQ-GIT-06：完成里程碑必须提供合并并关闭（推荐，`fossil merge --integrate`）或合并但保持分支打开的选项（Fossil 没有 squash 合并）
 - REQ-GIT-07：系统必须遵守 `.planning/` 文件的 `commit_docs` 设置
-- REQ-GIT-08：系统必须自动检测 `.gitignore` 中的 `.planning/` 并跳过提交
+- REQ-GIT-08：系统必须自动检测匹配 Fossil `ignore-glob` 的 `.planning/` 并跳过提交
 
 **提交格式：**
 ```
@@ -1162,7 +1162,7 @@ GSD update available: 1.39.0 → 1.40.0. Run /gsd-update.
 
 **需求：**
 - REQ-FAST-01：系统必须直接在当前上下文中执行任务，无需子智能体
-- REQ-FAST-02：系统必须为更改生成原子化 git 提交
+- REQ-FAST-02：系统必须为更改生成原子化 Fossil 提交
 - REQ-FAST-03：系统必须在 `.planning/quick/` 中跟踪任务以保持状态一致性
 - REQ-FAST-04：系统不得用于需要研究、多步骤规划或验证的任务
 
@@ -1235,16 +1235,9 @@ GSD update available: 1.39.0 → 1.40.0. Run /gsd-update.
 
 ---
 
-### 45. PR 分支过滤
+### 45. PR 分支过滤（已退役）
 
-**命令：** `/gsd-pr-branch [target branch]`
-
-**目的：** 通过过滤掉 `.planning/` 提交，创建适合拉取请求的干净分支。审查者只看到代码更改，而不是 GSD 规划构件。
-
-**需求：**
-- REQ-PRBRANCH-01：系统必须识别仅修改 `.planning/` 文件的提交
-- REQ-PRBRANCH-02：系统必须创建过滤掉规划提交的新分支
-- REQ-PRBRANCH-03：代码更改必须完全按照提交时的状态保留
+`gsd-pr-branch` 已随 Fossil 移植退役：Fossil 没有拉取请求，且使用 wiki 存储（`planning.store: "wiki"`）时规划文档根本不在 checkout 中，无需过滤。`planning.pr_strict` 也一并退役。从 git 项目迁移请参阅[从 git 迁移到 Fossil](../migration/git-to-fossil.md)。
 
 ---
 
@@ -1310,7 +1303,7 @@ PreToolUse 钩子，检测 Claude 在 GSD 工作流上下文之外尝试文件�
 **目的：** 对失败或卡住的 GSD 工作流进行事后调查。
 
 **需求：**
-- REQ-FORENSICS-01：系统必须分析 git 历史中的异常（卡住的循环、长时间间隔、重复提交）
+- REQ-FORENSICS-01：系统必须分析 Fossil 历史中的异常（卡住的循环、长时间间隔、重复提交）
 - REQ-FORENSICS-02：系统必须检查构件完整性（已完成阶段应有预期的文件）
 - REQ-FORENSICS-03：系统必须生成保存到 `.planning/forensics/` 的 Markdown 报告
 - REQ-FORENSICS-04：系统必须提供创建 GitHub Issue 的选项并附上发现结果
@@ -1322,7 +1315,7 @@ PreToolUse 钩子，检测 Claude 在 GSD 工作流上下文之外尝试文件�
 | `.planning/forensics/report-{timestamp}.md` | 事后调查报告 |
 
 **流程：**
-1. **扫描** — 分析 git 历史中的异常：卡住的循环、提交间的长时间间隔、重复的相同提交
+1. **扫描** — 分析 Fossil 历史中的异常：卡住的循环、提交间的长时间间隔、重复的相同提交
 2. **完整性检查** — 验证已完成阶段是否有预期的构件文件
 3. **报告** — 生成 Markdown 报告，保存到 `.planning/forensics/`
 4. **Issue** — 提供创建 GitHub Issue 的选项，以便团队了解发现结果
@@ -1643,21 +1636,21 @@ PreToolUse 钩子，检测 Claude 在 GSD 工作流上下文之外尝试文件�
 
 ---
 
-### 66. 工作树切换
+### 66. 执行器 checkout 切换
 
 **配置：** `workflow.use_worktrees: false`
 
-**目的：** 对于偏好顺序执行的用户，禁用 git 工作树隔离。
+**目的：** 对于偏好顺序执行的用户，禁用 Fossil checkout 隔离。
 
 **需求：**
 - REQ-WORKTREE-01：系统在决定隔离策略时必须遵守 `workflow.use_worktrees` 设置
-- REQ-WORKTREE-02：系统必须默认为 `true`（启用工作树）以保持向后兼容
-- REQ-WORKTREE-03：禁用工作树时，系统必须回退到顺序执行
+- REQ-WORKTREE-02：系统必须默认为 `true`（启用执行器 checkout）以保持向后兼容
+- REQ-WORKTREE-03：禁用执行器 checkout 时，系统必须回退到顺序执行
 
 **配置：**
 | 设置 | 类型 | 默认值 | 描述 |
 |---------|------|---------|-------------|
-| `workflow.use_worktrees` | boolean | `true` | 为 `false` 时，禁用 git 工作树隔离 |
+| `workflow.use_worktrees` | boolean | `true` | 为 `false` 时，禁用 Fossil checkout 隔离 |
 
 ---
 
@@ -1986,7 +1979,7 @@ PreToolUse 钩子，检测 Claude 在 GSD 工作流上下文之外尝试文件�
 **目的：** PreToolUse 钩子，强制执行 `commit_docs` 配置，当 `planning.commit_docs` 为 `false` 时防止提交 `.planning/` 文件。
 
 **需求：**
-- REQ-COMMITDOCS-01：钩子必须拦截暂存 `.planning/` 文件的 git commit 命令
+- REQ-COMMITDOCS-01：钩子必须拦截包含 `.planning/` 文件的 `fossil commit`（作为 Fossil before-commit 钩子注册）
 - REQ-COMMITDOCS-02：当 `commit_docs` 为 `false` 时，钩子必须阻止包含 `.planning/` 文件的提交
 - REQ-COMMITDOCS-03：钩子必须是建议性的 — 当 `commit_docs` 为 `true` 或不存在时不阻止
 
@@ -1996,11 +1989,11 @@ PreToolUse 钩子，检测 Claude 在 GSD 工作流上下文之外尝试文件�
 
 **钩子：** `gsd-validate-commit.sh`、`gsd-session-state.sh`、`gsd-phase-boundary.sh`
 
-**目的：** GSD 项目的可选 git 和会话钩子，在配置中通过 `hooks.community: true` 门控。
+**目的：** GSD 项目的可选提交和会话钩子，在配置中通过 `hooks.community: true` 门控。
 
 **需求：**
 - REQ-COMMUNITY-01：所有社区钩子在 `.planning/config.json` 中 `hooks.community` 为 `true` 之前必须为无操作
-- REQ-COMMUNITY-02：`gsd-validate-commit.sh` 必须对 git commit 消息强制执行常规提交格式
+- REQ-COMMUNITY-02：`gsd-validate-commit.sh` 必须对 `fossil commit` 消息强制执行常规提交格式
 - REQ-COMMUNITY-03：`gsd-session-state.sh` 必须跟踪会话状态转换
 - REQ-COMMUNITY-04：`gsd-phase-boundary.sh` 必须强制执行阶段边界检查
 
@@ -2127,7 +2120,7 @@ PreToolUse 钩子，检测 Claude 在 GSD 工作流上下文之外尝试文件�
 **目的：** 对阶段期间更改的源文件进行结构化审查，并通过单独的自动修复过程，每次修复以原子化提交。
 
 **需求：**
-- REQ-REVIEW-01：`gsd-code-review` 必须使用 SUMMARY.md 和 git diff 回退将文件范围限定到阶段
+- REQ-REVIEW-01：`gsd-code-review` 必须使用 SUMMARY.md 和 `gsd-tools vcs diff` 回退将文件范围限定到阶段
 - REQ-REVIEW-02：审查必须支持三个深度级别：`quick`、`standard`、`deep`
 - REQ-REVIEW-03：发现结果必须按严重性分类：Critical、Warning、Info
 - REQ-REVIEW-04：`gsd-code-review --fix` 必须读取 REVIEW.md 并默认修复 Critical + Warning 发现
@@ -2170,14 +2163,14 @@ v1 **仅支持目录前缀匹配，不支持 glob 语法**：本项目中不存�
 
 **命令：** `/gsd-undo --last N | --phase NN | --plan NN-MM`
 
-**目的：** 使用阶段清单和 git 日志安全回滚 GSD 阶段或计划提交，进行依赖性检查，并在应用任何回滚之前设置硬确认门控。
+**目的：** 使用阶段清单和 Fossil 时间线安全回滚 GSD 阶段或计划提交，进行依赖性检查，并在应用任何回滚之前设置硬确认门控。
 
 **需求：**
-- REQ-UNDO-01：`--phase` 模式必须通过清单和 git 日志回退识别阶段的所有提交
+- REQ-UNDO-01：`--phase` 模式必须通过清单和 Fossil 时间线回退识别阶段的所有提交
 - REQ-UNDO-02：`--plan` 模式必须识别特定计划的所有提交
 - REQ-UNDO-03：`--last N` 模式必须显示最近的 GSD 提交供交互式选择
 - REQ-UNDO-04：系统必须在回滚之前检查依赖的阶段/计划
-- REQ-UNDO-05：执行任何 git revert 之前必须显示确认门控
+- REQ-UNDO-05：执行任何 `fossil merge --backout` 之前必须显示确认门控
 
 ---
 
@@ -2420,7 +2413,7 @@ v1 **仅支持目录前缀匹配，不支持 glob 语法**：本项目中不存�
 - REQ-CROSSAI-01：`--cross-ai` 强制所有计划通过跨 AI；`--no-cross-ai` 禁用它
 - REQ-CROSSAI-02：每个计划激活需要 `workflow.cross_ai_execution: true` 和计划前置元数据 `cross_ai: true`
 - REQ-CROSSAI-03：任务提示通过 stdin 传递，以防止注入
-- REQ-CROSSAI-04：脏工作树在执行前产生警告
+- REQ-CROSSAI-04：checkout 有未提交更改时在执行前产生警告
 - REQ-CROSSAI-05：失败时，用户选择：重试、跳过（回退到普通执行器）或中止
 
 **配置：** `workflow.cross_ai_execution`、`workflow.cross_ai_command`、`workflow.cross_ai_timeout`
@@ -2804,18 +2797,18 @@ capture_thought({
 | 字段 | 类型 | 描述 |
 |-------|------|-------------|
 | `built_at_commit` | string | 构建图谱的提交 SHA |
-| `current_commit` | string | 当前 `git HEAD` |
+| `current_commit` | string | checkout 当前签入 |
 | `commits_behind` | number | 图谱落后 HEAD 多少个提交 |
-| `commit_stale` | boolean \| null | `true`=过期，`false`=最新，`null`=不可用（v0.7 之前，非 git） |
+| `commit_stale` | boolean \| null | `true`=过期，`false`=最新，`null`=不可用（v0.7 之前，非 Fossil checkout） |
 
 **渲染输出（当信号可用时）：**
 ```
 Source commit: abc1234 (3 commits behind HEAD)
 ```
 
-**安全性：** `built_at_commit` 在到达 `git` 之前被验证为 4–40 个十六进制字符 — 恶意的 `graph.json` 无法向 argv 注入破折号选项。
+**安全性：** `built_at_commit` 在到达 `fossil` 之前被验证为 4–40 个十六进制字符 — 恶意的 `graph.json` 无法向 argv 注入破折号选项。
 
-**回退：** v0.7 之前的图谱和非 git 检出返回 `commit_stale: null`；调用者回退到现有的基于 mtime 的 `stale` 标志。现有用户无行为变化。
+**回退：** v0.7 之前的图谱和非 Fossil checkout返回 `commit_stale: null`；调用者回退到现有的基于 mtime 的 `stale` 标志。现有用户无行为变化。
 
 **参考 issue：** [#3170](https://github.com/open-gsd/gsd-core/issues/3170)
 
@@ -3003,11 +2996,11 @@ explicit reviewer flags -> --all -> review.default_reviewers -> all detected rev
 
 **命令：** `/gsd-complete-milestone`
 
-**配置键：** `git.create_tag`
+**配置键：** `vcs.create_tag`
 
-**目的：** 让具有外部发布自动化的项目在不创建本地 git 标签的情况下完成里程碑。
+**目的：** 让具有外部发布自动化的项目在不创建本地 Fossil 标签的情况下完成里程碑。
 
-**行为：** `git.create_tag: false` 跳过里程碑标签创建。工作流仍然更新里程碑构件和状态。
+**行为：** `vcs.create_tag: false` 跳过里程碑标签创建。工作流仍然更新里程碑构件和状态。
 
 **需求：**
 - REQ-MILESTONE-TAG-01：缺少配置必须保留自动标签创建。

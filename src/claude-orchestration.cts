@@ -89,18 +89,18 @@ const AVAILABILITY_DISABLE_REASONS = new Set<string>([
 
 /**
  * JSON schema a worktree plan's agent() must satisfy: the four fields the
- * orchestrator records via worktree.record-agent (#3302 / #4747). Deep-frozen so
+ * orchestrator records via `checkout record-agent` (#3302 / #4747). Deep-frozen so
  * the exported literal cannot drift from what the emitted script declares.
  */
 const WORKTREE_METADATA_SCHEMA = Object.freeze({
   type: 'object',
   properties: Object.freeze({
     agent_id: Object.freeze({ type: 'string', minLength: 1 }),
-    worktree_path: Object.freeze({ type: 'string', minLength: 1 }),
+    checkout_path: Object.freeze({ type: 'string', minLength: 1 }),
     branch: Object.freeze({ type: 'string', minLength: 1 }),
     expected_base: Object.freeze({ type: 'string', minLength: 1 }),
   }),
-  required: Object.freeze(['agent_id', 'worktree_path', 'branch', 'expected_base']),
+  required: Object.freeze(['agent_id', 'checkout_path', 'branch', 'expected_base']),
 });
 
 /** Closed enum for the `claude_orchestration.execution_backend` config key. */
@@ -672,7 +672,7 @@ function emitWorkflowScript(input: EmitInput | null | undefined): EmitOk | EmitE
   // { error } for that plan only and its siblings still complete.
   lines.push('// #3302 / #4747: worktree plans return schema-validated metadata (an object);');
   lines.push('// the orchestrator records it into WAVE_WORKTREE_MANIFEST after the run');
-  lines.push('// (worktree.record-agent -> worktree.cleanup-wave, the same manifest-scoped');
+  lines.push('// (checkout record-agent -> checkout cleanup-wave, the same manifest-scoped');
   lines.push('// merge chain inline dispatch feeds). null = absent/invalid/interrupted.');
   lines.push('const GSD_WORKTREE_METADATA_SCHEMA = ' + JSON.stringify(WORKTREE_METADATA_SCHEMA));
   lines.push('function gsdWorktreeMetadata(agentResult) {');
@@ -753,7 +753,7 @@ function emitWorkflowScript(input: EmitInput | null | undefined): EmitOk | EmitE
   // #3302: the script's top-level return value is what the Workflow tool hands
   // back to the orchestrator. One { plan, expects_worktree, metadata, error }
   // entry per dispatched plan; the orchestrator records every worktree entry via
-  // `gsd_run query worktree.record-agent` and HALTS on a null metadata entry
+  // `gsd_run query checkout.record-agent` and HALTS on a null metadata entry
   // for an expects_worktree plan (see
   // capabilities/claude-orchestration/docs/workflow-backend-dispatch.md) — a
   // silently-empty manifest is the exact #3302 failure mode.

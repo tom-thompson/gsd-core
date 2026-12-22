@@ -1,6 +1,6 @@
 # How to drive GSD Core from a tracker issue
 
-**Goal:** Take a single well-scoped GitHub, Linear, or Jira issue through the full GSD pipeline — from isolated workspace to merged PR — using only commands that already exist in GSD Core, with no custom scripts or tracker integrations.
+**Goal:** Take a single well-scoped tracker issue (a Fossil ticket, or an issue in GitHub, Linear or Jira) through the full GSD pipeline — from isolated workspace to work merged into `trunk` — using only commands that already exist in GSD Core, with no custom scripts or tracker integrations.
 
 **Prerequisites:** GSD Core is installed. The issue has bounded scope, observable acceptance criteria, and no upstream blockers.
 
@@ -31,7 +31,7 @@ Copy the tracker issue URL. You will paste it into `CONTEXT.md` in Step 3 so tra
 
 ## Step 2: Create an isolated workspace
 
-Every issue gets its own workspace — a git worktree with an independent `.planning/` directory. Partial work, aborted plans, and exploratory commits stay outside `main`.
+Every issue gets its own workspace — a second Fossil checkout on its own branch, with an independent `.planning/` directory. Partial work, aborted plans, and exploratory check-ins stay off `trunk`.
 
 ```bash
 /gsd-workspace --new --name my-issue-slug --repos . --strategy worktree
@@ -124,20 +124,20 @@ Treat `verification_failed` as a blocker even when the code looks correct — th
 
 ## Step 7: Review and ship
 
-Run a code review before opening the PR:
+Run a code review before you ship:
 
 ```bash
 /gsd-code-review N
 /gsd-code-review N --fix
 ```
 
-Then create the PR:
+Then ship:
 
 ```bash
 /gsd-ship N
 ```
 
-GSD assembles the PR body from your planning artifacts: phase goal, changes summary, requirements addressed, verification status, and key decisions. Include `Closes #NNN` or `Fixes #NNN` in the PR body (or set it via `/gsd-config`) so the tracker issue closes automatically when the PR merges.
+Fossil has no pull requests. `/gsd-ship` commits what is left, offers a review, merges the work branch into `trunk`, and runs `fossil sync` when the repository has a remote. GSD assembles the ship note from your planning artifacts — phase goal, changes summary, requirements addressed, verification status, and key decisions — and uses it as the merge check-in's comment. When the project uses GSD's Fossil tickets, the ship is also recorded on the phase ticket. An issue in an external tracker does not close itself: close it by hand, linking the merge check-in.
 
 ---
 
@@ -151,7 +151,7 @@ As you work through the issue you will often discover related work. Capture it w
 /gsd-capture --backlog "Not urgent but worth tracking"        # Park in the backlog
 ```
 
-GSD does not post to your tracker automatically. Creating a tracker issue from captured follow-ups is a separate manual step — this keeps human review in the loop.
+GSD does not post to an external tracker automatically. Creating a tracker issue from captured follow-ups is a separate manual step — this keeps human review in the loop.
 
 ---
 

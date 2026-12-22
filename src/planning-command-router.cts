@@ -28,6 +28,7 @@ import planningInspect = require('./planning-inspect.cjs');
 import cjsCommandRouterAdapter = require('./cjs-command-router-adapter.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import io = require('./io.cjs');
+import * as planningWiki from './planning-store-wiki.cjs';
 
 const { routeCjsCommandFamily } = cjsCommandRouterAdapter;
 const { ERROR_REASON } = io;
@@ -53,7 +54,15 @@ interface RoutePlanningCommandOptions {
 
 // ─── Implementation ───────────────────────────────────────────────────────────
 
-const PLANNING_SUBCOMMANDS = ['inspect'];
+// Phase 7b (ADR-XXXX §3): pull/push/import/status/attach drive the wiki-backed store (src/planning-store-wiki.cts).
+const PLANNING_SUBCOMMANDS = ['inspect', ...planningWiki.WIKI_SUBCOMMANDS];
+
+function runWiki(ctx: PlanningCtx, sub: string, args: string[], raw: boolean): void {
+  const c = ctx as unknown as { projectRoot: string; planningRoot?: string };
+  const result = planningWiki.runPlanningWikiCommand({ projectRoot: c.projectRoot, planningRoot: c.planningRoot }, sub, args.slice(2));
+  if (result.ok !== true) process.exitCode = result['reason'] === 'usage' ? 2 : 1;
+  io.output(result, raw);
+}
 
 function routePlanningCommand({ args, ctx, raw, error, _planningInspect }: RoutePlanningCommandOptions): void {
   const mod: PlanningInspectModule = _planningInspect ?? planningInspect;
@@ -66,6 +75,7 @@ function routePlanningCommand({ args, ctx, raw, error, _planningInspect }: Route
     unknownMessage: (_subcommand: string, available: string[]) =>
       `Unknown planning subcommand. Available: ${available.join(', ')}`,
     handlers: {
+      ...Object.fromEntries(planningWiki.WIKI_SUBCOMMANDS.map((sub: string) => [sub, () => runWiki(ctx, sub, args, raw)])),
       inspect: () => {
         const extra = args.slice(2);
         if (extra.length > 0) {

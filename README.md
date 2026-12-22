@@ -23,6 +23,8 @@
 
 GSD Core is a context-engineering and spec-driven development framework that drives AI coding agents (Claude Code, Codex, Antigravity CLI, Kimi CLI, Copilot, Cursor, and more) through a disciplined phase loop. It solves [context rot](docs/explanation/context-engineering.md) — the quality degradation that accumulates as an AI fills its context window — by running all heavy research, planning, and execution work in fresh-context subagents while keeping your main session lean.
 
+From 2.0 on, GSD manages **[Fossil](https://fossil-scm.org) projects**. Parallel executors each work in their own Fossil checkout, planning docs live in the repository's wiki, and work is tracked in Fossil tickets. Tickets assigned to `clanker` form the agent's work queue. Coming from a git project? See [Migrating from git to Fossil](docs/migration/git-to-fossil.md).
+
 ---
 
 ## How it works
@@ -31,13 +33,15 @@ Each milestone repeats the same five-step loop, one phase at a time:
 
 1. **Discuss** — capture implementation decisions before anything is planned
 2. **Plan** — research, decompose, and verify the plan fits a fresh context window
-3. **Execute** — run plans in parallel waves; each executor starts with a clean 200k-token context
+3. **Execute** — run plans in parallel waves; each executor starts with a clean 200k-token context in its own Fossil checkout
 4. **Verify** — walk through what was built; diagnose and fix before declaring done
-5. **Ship** — create the PR, archive the phase, repeat for the next one
+5. **Ship** — merge the work into trunk, `fossil sync`, archive the phase, repeat for the next one
 
 ---
 
 ## Quickstart
+
+GSD needs [Fossil](https://fossil-scm.org) 2.29 or later on your `PATH`. The installer checks for it.
 
 ```bash
 npx @opengsd/gsd-core@latest
@@ -50,9 +54,11 @@ On another runtime or without Node.js? See [Install on your runtime](docs/how-to
 Once installed, start a new project or onboard an existing repo:
 
 ```bash
-/gsd-new-project   # greenfield project
+/gsd-new-project   # greenfield project (creates the Fossil repository if there is none)
 /gsd-onboard       # existing codebase
 ```
+
+Existing git repository? Import it first with `git fast-export --all | fossil import --git ../project.fossil`, then follow [Migrating from git to Fossil](docs/migration/git-to-fossil.md).
 
 New here? Follow [Your first project](docs/tutorials/your-first-project.md) for a guided walkthrough from install to first shipped phase, or [Onboarding an existing codebase](docs/tutorials/onboarding-an-existing-codebase.md) for brownfield setup.
 
@@ -70,6 +76,7 @@ New here? Follow [Your first project](docs/tutorials/your-first-project.md) for 
 - [Install on your runtime](docs/how-to/install-on-your-runtime.md)
 - [Plan a phase](docs/how-to/plan-a-phase.md)
 - [Verify and ship](docs/how-to/verify-and-ship.md)
+- [Migrate a project from git to Fossil](docs/migration/git-to-fossil.md)
 - … [see all how-to guides](docs/README.md#how-to-guides)
 
 **Reference** — authoritative facts:

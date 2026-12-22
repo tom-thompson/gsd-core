@@ -46,7 +46,7 @@ Para catálogo completo e detalhamento exaustivo, consulte [FEATURES.md em ingl�
 - **Discuss chain mode** — encadeia discuss → plan → execute com `--chain`
 - **Single-phase autonomous** — executa apenas uma fase com `--only N`
 - **Scope reduction detection** — defesa em 3 camadas contra remoção silenciosa de requisitos
-- **Worktree toggle** — desativa isolamento via `workflow.use_worktrees: false`
+- **Worktree toggle** — desativa o isolamento em checkouts Fossil separados via `workflow.use_worktrees: false` (o nome da chave é histórico)
 - **STATE.md consistency gates** — detecta/repara drift entre STATE.md e filesystem (v1.32)
 - **Autonomous `--to N`** — para execução autônoma após fase N (v1.32)
 - **Research gate** — reprova a verificação dos planos quando RESEARCH.md tem questões abertas sem decisão registrada do usuário (v1.32)

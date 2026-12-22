@@ -4,16 +4,19 @@
 // A project lists repo-relative files under `hooks.secret_read_exempt` in the
 // ROOT `.planning/config.json`. A listed file stays readable only when it is
 // BOTH a regular file in the working tree (lstat, so a symlink never counts)
-// AND a regular blob (100644/100755) in the commit HEAD names. Config alone is
-// not the key: an agent that can write the config must not be able to unlock a
-// real secret that was never committed.
+// AND a committed, non-symlink file in the version the Fossil checkout is on.
+// Config alone is not the key: an agent that can write the config must not be
+// able to unlock a real secret that was never committed.
 //
-// The committed-file check reads `.git` directly (./git-head-tree.js): no
-// subprocess and no timer, so the verdict depends only on the repository's
-// bytes. Every failure means "not exempt"; nothing in this module throws.
+// The committed-file check reads the checkout database (`_FOSSIL_` /
+// `.fslckout`) read-only through vcs.committedFile (src/vcs.cts, built to
+// gsd-core/bin/lib/vcs.cjs): no subprocess and no timer, so the verdict
+// depends only on the database's bytes. A file merely ADDED (`fossil add`,
+// not yet checked in) is not committed. Every failure — no checkout, an
+// unreadable or locked database, the build artifact absent — means "not
+// exempt"; nothing in this module throws.
 //
-// Standalone on purpose: hooks are installed as loose files and cannot require
-// `src/`. The entry rules are duplicated in `src/config.cts`
+// The entry rules are duplicated in `src/config.cts`
 // (`normalizeSecretReadExemptEntry`, used by config-set); tests/
 // secret-read-exemptions.test.cjs drives one corpus through both so they
 // cannot diverge.
@@ -22,10 +25,19 @@
 
 const fs = require('fs');
 const path = require('path');
-const { headTreeEntry } = require('./git-head-tree.js');
 const { projectConfigPath } = require('./config-read.js');
 
-const REGULAR_BLOB_MODES = new Set(['100644', '100755']);
+let vcsModule;
+/** gsd-core/bin/lib/vcs.cjs, or null when the build artifact is absent. Loaded only when an exemption is consulted. */
+function loadVcs() {
+  if (vcsModule !== undefined) return vcsModule;
+  try {
+    vcsModule = require(path.join(__dirname, '..', '..', 'gsd-core', 'bin', 'lib', 'vcs.cjs'));
+  } catch {
+    vcsModule = null;
+  }
+  return vcsModule;
+}
 
 /**
  * Normalize one config entry to a POSIX repo-relative file path, or null.
@@ -75,14 +87,28 @@ function readExemptEntries(root, { readFile = fs.readFileSync } = {}) {
 }
 
 /**
- * True when HEAD holds `entry` (relative to `root`) as a regular blob.
+ * True when the version the checkout enclosing `root` is on holds `entry`
+ * (relative to `root`) as a committed file that is not a symlink. `root` may
+ * sit below the checkout root; the entry is re-anchored to it. A path that
+ * leaves the checkout, or lands in a nested checkout, is never committed here.
  * @param {string} root
  * @param {string} entry
+ * @param {{ vcs?: object }} [deps]
  * @returns {boolean}
  */
-function isCommittedBlob(root, entry) {
-  const found = headTreeEntry(root, entry);
-  return found !== null && REGULAR_BLOB_MODES.has(found.mode);
+function isCommittedBlob(root, entry, { vcs = loadVcs() } = {}) {
+  try {
+    if (!vcs || typeof root !== 'string' || root === '' || typeof entry !== 'string' || entry === '') return false;
+    if (root.includes('\0') || entry.includes('\0')) return false;
+    const checkoutRoot = vcs.findCheckoutRoot(root);
+    if (checkoutRoot === null) return false;
+    const rel = path.relative(checkoutRoot, path.resolve(root, entry));
+    if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) return false; // allow-handrolled-containment: an installed hook cannot require src/security.cts
+    const found = vcs.committedFile(checkoutRoot, rel);
+    return found !== null && found.symlink === false;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -100,7 +126,7 @@ function isRegularFile(abs, root, entry) {
     if (!fs.lstatSync(abs).isFile()) return false;
     if (typeof root !== 'string' || typeof entry !== 'string') return true;
     const fold = process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
-    // .native: canonical long form on Windows (see sameRealPath in git-head-tree.js).
+    // .native: the canonical long form on Windows (8.3 short names and casing resolved).
     return fold(fs.realpathSync.native(abs)) === fold(path.join(fs.realpathSync.native(root), entry));
   } catch {
     return false;

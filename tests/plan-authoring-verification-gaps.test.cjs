@@ -114,7 +114,7 @@ describe('#4927 authored count/match gates are run before they ship', () => {
   });
 
   test('a gate that already passes at HEAD is named as measuring nothing', () => {
-    assert.match(grounding, /already passes at HEAD/i);
+    assert.match(grounding, /already passes at the current check-in/i);
   });
 
   test('a case-mismatched literal is named, with the case-insensitive remedy', () => {

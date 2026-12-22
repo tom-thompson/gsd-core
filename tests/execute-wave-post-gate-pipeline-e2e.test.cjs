@@ -30,28 +30,38 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const { cleanup, installSpawnEnv, withAmbientCapabilityHome } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { fossilOrThrow, FIXTURE_USER } = require('./helpers/fossil-repo.cjs');
 const { LOOP_HOOK_POINT_CLI_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 const GSD_TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
+const FOSSIL_SKIP = skipUnless('fossil');
 
-// ─── Test-local git helper ───────────────────────────────────────────────────
-// Inline — NOT modifying tests/helpers.cjs per task rules.
+// ─── Test-local Fossil helper ────────────────────────────────────────────────
+// Inline — NOT modifying tests/helpers.cjs per task rules. A work dir from makeTmpDir() is
+// <root>/work; its repository (<root>/repo.fossil) and FOSSIL_HOME (<root>/home) sit beside it.
 
-function gitSync(args, cwd) {
-  return gitOrThrow(args, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@test.com', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@test.com' } }).trim();
+/** Fossil fixtures by checkout dir, so runTool hands the gate's fossil calls the fixture's env. */
+const fossilFixtures = new Map();
+
+function initFossilRepo(dir) {
+  const root = path.dirname(dir);
+  const fixture = { root, repository: path.join(root, 'repo.fossil'), home: path.join(root, 'home'), main: dir, user: FIXTURE_USER };
+  fs.mkdirSync(fixture.home, { recursive: true });
+  fossilOrThrow(fixture, ['init', '--admin-user', FIXTURE_USER, fixture.repository], root);
+  fossilOrThrow(fixture, ['open', fixture.repository, '--nosync'], dir);
+  fossilFixtures.set(dir, fixture);
 }
 
-function initGitRepo(dir) {
-  gitSync(['init'], dir);
-  gitSync(['config', 'user.email', 'test@test.com'], dir);
-  gitSync(['config', 'user.name', 'Test'], dir);
-  gitSync(['config', 'commit.gpgsign', 'false'], dir);
+function fossilAddCommit(dir, message) {
+  const fixture = fossilFixtures.get(dir);
+  fossilOrThrow(fixture, ['addremove', '--dotfiles'], dir);
+  fossilOrThrow(fixture, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash', '--allow-empty'], dir);
 }
 
-function gitAddCommit(dir, message) {
-  gitSync(['add', '-A'], dir);
-  gitSync(['commit', '--allow-empty', '-m', message], dir);
+function headOf(dir) {
+  const out = fossilOrThrow(fossilFixtures.get(dir), ['whatis', 'current'], dir);
+  return /artifact:\s*([0-9a-f]+)/.exec(out)[1];
 }
 
 // ─── GSD CLI runner ──────────────────────────────────────────────────────────
@@ -61,7 +71,9 @@ function gitAddCommit(dir, message) {
  * When raw=true the tool emits JSON; parsed is set on success.
  */
 function runTool(args, { cwd, env = {} } = {}) {
+  const fixture = cwd ? fossilFixtures.get(cwd) : undefined;
   const childEnv = installSpawnEnv({
+    ...(fixture ? { FOSSIL_HOME: fixture.home, FOSSIL_USER: fixture.user } : {}),
     GSD_SESSION_KEY: '',
     CODEX_THREAD_ID: '',
     CLAUDE_SESSION_ID: '',
@@ -85,9 +97,11 @@ function runTool(args, { cwd, env = {} } = {}) {
 
 const tmpDirs = [];
 function makeTmpDir() {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-wave-post-'));
+  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-wave-post-')));
   tmpDirs.push(d);
-  return d;
+  const work = path.join(d, 'work');
+  fs.mkdirSync(work);
+  return work;
 }
 
 after(() => { for (const d of tmpDirs) { try { cleanup(d); } catch { /* best-effort */ } } });
@@ -179,12 +193,12 @@ describe('A. loop render-hooks execute:wave:post — resolution', () => {
 
 // ─── Section B: check verify.schema-drift ────────────────────────────────────
 
-describe('B. check verify.schema-drift — CLI route', () => {
+describe('B. check verify.schema-drift — CLI route', { skip: FOSSIL_SKIP }, () => {
 
-  // Helper: build a minimal git repo with a phase dir containing a PLAN.md
+  // Helper: build a minimal Fossil repo with a phase dir containing a PLAN.md
   function buildSchemaDriftFixture({ hasSchemaFile = false } = {}) {
     const dir = makeTmpDir();
-    initGitRepo(dir);
+    initFossilRepo(dir);
 
     fs.mkdirSync(path.join(dir, '.planning', 'phases', '01-setup'), { recursive: true });
 
@@ -203,9 +217,9 @@ describe('B. check verify.schema-drift — CLI route', () => {
     ].join('\n');
     fs.writeFileSync(path.join(dir, '.planning', 'phases', '01-setup', '01-PLAN.md'), planContent);
 
-    // Write README so git has something to commit
+    // Write README so the check-in has something to commit
     fs.writeFileSync(path.join(dir, 'README.md'), '# Test\n');
-    gitAddCommit(dir, 'initial commit');
+    fossilAddCommit(dir, 'initial commit');
 
     return dir;
   }
@@ -270,15 +284,15 @@ describe('B. check verify.schema-drift — CLI route', () => {
 
 // ─── Section C: check verify.codebase-drift — BVA ────────────────────────────
 
-describe('C. check verify.codebase-drift — BVA at threshold', () => {
+describe('C. check verify.codebase-drift — BVA at threshold', { skip: FOSSIL_SKIP }, () => {
 
   /**
-   * Build a git repo with STRUCTURE.md stamped at an initial commit,
+   * Build a Fossil repo with STRUCTURE.md stamped at an initial commit,
    * then add N new barrel exports in a second commit to trigger drift detection.
    */
   function buildCodebaseDriftFixture({ barrelCount = 0, driftAction = 'warn', threshold = 3 } = {}) {
     const dir = makeTmpDir();
-    initGitRepo(dir);
+    initFossilRepo(dir);
 
     fs.mkdirSync(path.join(dir, '.planning', 'codebase'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.planning', 'phases'), { recursive: true });
@@ -299,13 +313,13 @@ describe('C. check verify.codebase-drift — BVA at threshold', () => {
       path.join(dir, '.planning', 'codebase', 'STRUCTURE.md'),
       '# Structure\n\nInitial layout.\n',
     );
-    gitAddCommit(dir, 'initial commit');
+    fossilAddCommit(dir, 'initial commit');
 
     // Stamp STRUCTURE.md with last_mapped_commit = HEAD of initial commit
-    const headSha = gitSync(['rev-parse', 'HEAD'], dir);
+    const headSha = headOf(dir);
     const stampedContent = `---\nlast_mapped_commit: ${headSha}\n---\n# Structure\n\nInitial layout.\n`;
     fs.writeFileSync(path.join(dir, '.planning', 'codebase', 'STRUCTURE.md'), stampedContent);
-    gitAddCommit(dir, 'stamp STRUCTURE.md with last_mapped_commit');
+    fossilAddCommit(dir, 'stamp STRUCTURE.md with last_mapped_commit');
 
     // Add the new barrel exports in a third commit (these are "new" since last map)
     if (barrelCount > 0) {
@@ -317,7 +331,7 @@ describe('C. check verify.codebase-drift — BVA at threshold', () => {
           `export const val${i} = ${i};\n`,
         );
       }
-      gitAddCommit(dir, `add ${barrelCount} new barrel exports`);
+      fossilAddCommit(dir, `add ${barrelCount} new barrel exports`);
 
       // Re-read head sha and update STRUCTURE.md stamp to the pre-barrel commit
       // (so all the barrel files are "new" relative to last_mapped_commit)
@@ -397,11 +411,11 @@ describe('C. check verify.codebase-drift — BVA at threshold', () => {
 
   test('[empty-resolution] STRUCTURE.md absent → block:false, skipped:true, reason:no-structure-md', () => {
     const dir = makeTmpDir();
-    initGitRepo(dir);
+    initFossilRepo(dir);
     // Create .planning/codebase/ dir but NO STRUCTURE.md
     fs.mkdirSync(path.join(dir, '.planning', 'codebase'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'README.md'), '# Test\n');
-    gitAddCommit(dir, 'initial commit');
+    fossilAddCommit(dir, 'initial commit');
 
     const r = runTool(['check', 'verify.codebase-drift', '--raw'], { cwd: dir });
     assert.strictEqual(r.status, 0, `exit non-zero: ${r.stderr}`);
@@ -422,10 +436,10 @@ describe('C. check verify.codebase-drift — BVA at threshold', () => {
 
 // ─── Section D: check ui.safety-gate ─────────────────────────────────────────
 
-describe('D. check ui.safety-gate — CLI subprocess route', () => {
+describe('D. check ui.safety-gate — CLI subprocess route', { skip: FOSSIL_SKIP }, () => {
 
   /**
-   * Build a git repo fixture for ui.safety-gate tests.
+   * Build a Fossil repo fixture for ui.safety-gate tests.
    *
    * Sequence:
    *   commit 1: initial commit with README
@@ -434,11 +448,11 @@ describe('D. check ui.safety-gate — CLI subprocess route', () => {
    */
   function buildUiSafetyGateFixture({ hasUiSpec = false, frontend = true } = {}) {
     const dir = makeTmpDir();
-    initGitRepo(dir);
+    initFossilRepo(dir);
 
     // Create planning dirs. The phase carries a committed PLAN (a phase that was planned): the
     // evaluation-scope resolver (#5164) anchors a phase's scope at the commit that first added
-    // anything under its directory, and git does not track an empty directory.
+    // anything under its directory, and Fossil does not track an empty directory.
     fs.mkdirSync(path.join(dir, '.planning', 'phases', '01-phase'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.planning', 'phases', '01-phase', '01-01-PLAN.md'), '# Plan\n');
 
@@ -452,7 +466,7 @@ describe('D. check ui.safety-gate — CLI subprocess route', () => {
 
     // Initial commit
     fs.writeFileSync(path.join(dir, 'README.md'), '# Test\n');
-    gitAddCommit(dir, 'initial commit');
+    fossilAddCommit(dir, 'initial commit');
 
     // Optionally add UI-SPEC before the UI file commit
     if (hasUiSpec) {
@@ -460,7 +474,7 @@ describe('D. check ui.safety-gate — CLI subprocess route', () => {
         path.join(dir, '.planning', 'phases', '01-phase', '01-UI-SPEC.md'),
         '# UI Spec\n\nDesign contract for Phase 1.\n',
       );
-      gitAddCommit(dir, 'add UI-SPEC');
+      fossilAddCommit(dir, 'add UI-SPEC');
     }
 
     // Second commit: add a UI file (matches UI_FILE_EXTENSIONS_RE: .tsx)
@@ -469,7 +483,7 @@ describe('D. check ui.safety-gate — CLI subprocess route', () => {
       path.join(dir, 'src', 'components', 'Button.tsx'),
       'export const Button = () => null;\n',
     );
-    gitAddCommit(dir, 'add Button.tsx component');
+    fossilAddCommit(dir, 'add Button.tsx component');
 
     return dir;
   }
@@ -532,12 +546,12 @@ describe('D. check ui.safety-gate — CLI subprocess route', () => {
 
 // ─── Section E: Full execute:wave:post pipeline chain ────────────────────────
 
-describe('E. Full execute:wave:post pipeline — render-hooks then dispatch gates', () => {
+describe('E. Full execute:wave:post pipeline — render-hooks then dispatch gates', { skip: FOSSIL_SKIP }, () => {
 
   test('[happy] Full chain: render-hooks discovers 3 gates → schema-drift block:false → codebase-drift block:false', () => {
-    // Build fixture: git repo, non-frontend ROADMAP, fresh STRUCTURE.md stamped at current HEAD
+    // Build fixture: Fossil repo, non-frontend ROADMAP, fresh STRUCTURE.md stamped at current HEAD
     const dir = makeTmpDir();
-    initGitRepo(dir);
+    initFossilRepo(dir);
 
     fs.mkdirSync(path.join(dir, '.planning', 'codebase'), { recursive: true });
     fs.mkdirSync(path.join(dir, '.planning', 'phases', '01-setup'), { recursive: true });
@@ -560,15 +574,15 @@ describe('E. Full execute:wave:post pipeline — render-hooks then dispatch gate
       '# Structure\n\nInitial codebase layout.\n',
     );
     fs.writeFileSync(path.join(dir, 'README.md'), '# Test\n');
-    gitAddCommit(dir, 'initial commit');
+    fossilAddCommit(dir, 'initial commit');
 
     // Stamp STRUCTURE.md with current HEAD so there is no drift since last map
-    const headSha = gitSync(['rev-parse', 'HEAD'], dir);
+    const headSha = headOf(dir);
     fs.writeFileSync(
       path.join(dir, '.planning', 'codebase', 'STRUCTURE.md'),
       `---\nlast_mapped_commit: ${headSha}\n---\n# Structure\n\nInitial codebase layout.\n`,
     );
-    gitAddCommit(dir, 'stamp STRUCTURE.md');
+    fossilAddCommit(dir, 'stamp STRUCTURE.md');
 
     // --- Step 1: render-hooks → discover gates ---
     const step1 = runTool(['loop', 'render-hooks', 'execute:wave:post', '--raw'], { cwd: dir });

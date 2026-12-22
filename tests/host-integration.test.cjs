@@ -3280,7 +3280,11 @@ describe('#2652 dispatch-site parity — isolation gates on capability, not runt
       'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md',
     ].map(rel => ({ rel, text: fs.readFileSync(path.join(REPO_ROOT, rel), 'utf-8') }));
     const [a, b] = files.map(({ rel, text }) => ({ rel, picks: jsonPicks(text) }));
-    for (const name of ['_ISOLATION_FIELDS', 'HARNESS_FLAG']) {
+    // Fossil port: the executor dispatch places no harness flag (it pins a GSD-created checkout),
+    // so only the gate keeps the HARNESS_FLAG descriptor check; the executor must not regain one.
+    assert.equal((b.picks.get('HARNESS_FLAG') || []).length, 0, `${b.rel}: a HARNESS_FLAG pick is back, but no executor dispatch may carry a harness flag`);
+    assert.equal((a.picks.get('HARNESS_FLAG') || []).length, 1, `${a.rel}: expected exactly one HARNESS_FLAG JSON pick`);
+    for (const name of ['_ISOLATION_FIELDS']) {
       for (const { rel, picks } of [a, b]) {
         assert.equal(
           (picks.get(name) || []).length,
@@ -3305,14 +3309,18 @@ describe('#2652 dispatch-site parity — isolation gates on capability, not runt
   // `inspect-dispatch-isolation --json` prints for a harness-worktree host
   // (claude), an orchestrator-worktree host with a target (codex), the same
   // host with no target (no exec to bind), and an answer that is not JSON.
-  test('the executor\'s HARNESS_FLAG and EXEC_OK picks read the real inspect-dispatch-isolation answer', () => {
+  test('the gate\'s HARNESS_FLAG pick and the executor\'s EXEC_OK pick read the real inspect-dispatch-isolation answer', () => {
     const { runNode } = require('./helpers/process-seam.cjs');
     const { throwIfFailed } = require('./helpers/git-fixture.cjs');
     const GSD_TOOLS = path.join(REPO_ROOT, 'gsd-core', 'bin', 'gsd-tools.cjs');
     const rel = 'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md';
-    const picks = jsonPicks(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf-8'));
+    const gateRel = 'gsd-core/references/dispatch-isolation-gate.md';
+    const picks = new Map([
+      ['EXEC_OK', jsonPicks(fs.readFileSync(path.join(REPO_ROOT, rel), 'utf-8')).get('EXEC_OK')],
+      ['HARNESS_FLAG', jsonPicks(fs.readFileSync(path.join(REPO_ROOT, gateRel), 'utf-8')).get('HARNESS_FLAG')],
+    ]);
     for (const name of ['HARNESS_FLAG', 'EXEC_OK']) {
-      assert.equal((picks.get(name) || []).length, 1, `${rel}: expected exactly one ${name} JSON pick`);
+      assert.equal((picks.get(name) || []).length, 1, `expected exactly one ${name} JSON pick`);
     }
     // The answer, as the executor's own call asks for it. inspect records nothing, so REPO_ROOT is safe as cwd.
     const inspect = (runtimeId, extraArgs = []) => {
@@ -3509,13 +3517,13 @@ describe('#2652 dispatch-site parity — isolation gates on capability, not runt
     );
     assert.match(
       quick,
-      /If the executor ran isolated \(`ISOLATION = "harness-worktree"` at dispatch\), append its returned/,
-      'the QUICK_WORKTREE_MANIFEST append must be gated on ISOLATION',
+      /If the executor ran isolated \(`ISOLATION = "harness-worktree"` at dispatch\), `checkout create --manifest` already recorded/,
+      'the QUICK_CHECKOUT_MANIFEST record must be gated on ISOLATION',
     );
     assert.match(
       quick,
-      /\*\*Worktree cleanup:\*\* If the executor ran isolated \(`ISOLATION = "harness-worktree"` at dispatch\)/,
-      'the worktree merge-back/cleanup must be gated on ISOLATION',
+      /\*\*Checkout cleanup:\*\* If the executor ran isolated \(`ISOLATION = "harness-worktree"` at dispatch\)/,
+      'the checkout merge-back/cleanup must be gated on ISOLATION',
     );
     assert.match(
       quick,
@@ -3588,6 +3596,8 @@ describe('#2728 B1 — isolation degrades re-record through the single write pat
       '  case "$*" in',
       '    *"worktree.base-check"*"shouldDegrade"*) printf true ;;',
       '    *"worktree.base-check"*"message"*) printf "base diverged" ;;',
+      '    *"checkout base-check"*"shouldDegrade"*) printf true ;;',
+      '    *"checkout base-check"*"message"*) printf "base diverged" ;;',
       '    *) printf "" ;;',
       '  esac; }',
       'ISOLATION=harness-worktree',
@@ -3633,11 +3643,8 @@ describe('#2728 B1 — isolation degrades re-record through the single write pat
   }
 
   const DEGRADE_SITES = [
-    {
-      label: 'quick.md #1941 base-check degrade',
-      file: path.join(WORKFLOWS, 'quick.md'),
-      marker: '_QUICK_SHOULD_DEGRADE',
-    },
+    // quick.md has no base-check degrade any more: it pins each checkout's base itself
+    // (`checkout create --base "$EXPECTED_BASE"`), so there is nothing stale to degrade on.
     {
       label: 'diagnose-issues.md #2649 base-check degrade',
       file: path.join(WORKFLOWS, 'diagnose-issues.md'),
@@ -3663,7 +3670,7 @@ describe('#2728 B1 — isolation degrades re-record through the single write pat
     // Strip the re-record from the shipped block. If the assertion above can
     // still pass against this, it is not testing what it claims to test.
     const block = bashBlockContaining(
-      path.join(WORKFLOWS, 'quick.md'), '_QUICK_SHOULD_DEGRADE',
+      path.join(WORKFLOWS, 'diagnose-issues.md'), '_DIAG_SHOULD_DEGRADE',
     );
     const preFix = block
       .split('\n')

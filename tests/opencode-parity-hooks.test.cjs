@@ -156,3 +156,54 @@ test('the Kilo plugin carries none of the OpenCode-only hook parity', () => {
     assert.ok(!kilo.includes(name), `${name} must not appear in the Kilo plugin`);
   }
 });
+
+// Phase 7b: both OpenCode-family adapters call gsd-planning-wiki-sync.js the way Claude's
+// PostToolUse/SessionStart do: a .planning/ write is pushed to its Fossil wiki page and
+// session.created pulls the mirror. Node-only (no bash), so it runs on Windows too.
+{
+  const { skipUnless } = require('./helpers/bash-probe.cjs');
+  const { createFossilRepo, cleanupFossilRepo } = require('./helpers/fossil-repo.cjs');
+  const vcs = require(path.join(ROOT, 'gsd-core', 'bin', 'lib', 'vcs.cjs'));
+  const wiki = require(path.join(ROOT, 'gsd-core', 'bin', 'lib', 'planning-store-wiki.cjs'));
+  for (const [label, adapter] of [['OpenCode', ADAPTER_SRC], ['Kilo', path.join(ROOT, '.kilo', 'plugins', 'gsd-core.js')]]) {
+    test(`planning wiki sync (${label}): a .planning/ write updates its wiki page; session.created pulls the mirror`, { skip: skipUnless('fossil') }, async (t) => {
+      const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-oc-wiki-')));
+      const repo = createFossilRepo({ prefix: 'gsd-oc-wiki-repo-' });
+      t.after(() => { cleanup(root); cleanupFossilRepo(repo); });
+      fs.cpSync(path.join(ROOT, 'gsd-core', 'bin', 'lib'), path.join(root, 'gsd-core', 'bin', 'lib'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'plugins'), { recursive: true });
+      fs.cpSync(HOOKS_DIST, path.join(root, 'hooks'), { recursive: true });
+      const dest = path.join(root, 'plugins', 'gsd-core.js');
+      fs.copyFileSync(adapter, dest);
+      const mod = require(dest);
+      const savedEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+      process.env.FOSSIL_HOME = repo.home;
+      process.env.FOSSIL_USER = 'gsd-test';
+      try {
+        const planning = path.join(repo.main, '.planning');
+        fs.mkdirSync(planning, { recursive: true });
+        fs.writeFileSync(path.join(planning, 'STATE.md'), 'base\n');
+        assert.equal(wiki.importTree({ projectRoot: repo.main }).ok, true);
+        const handlers = await mod.server({ directory: repo.main });
+        fs.writeFileSync(path.join(planning, 'STATE.md'), 'edited\n');
+        await handlers['tool.execute.after']({ tool: 'write', args: { filePath: path.join(planning, 'STATE.md') } }, { output: 'ok', metadata: {} });
+        assert.equal(vcs.wikiExport(repo.main, 'GSD/STATE').value, 'edited\n');
+        // SessionStart pull: a page changed elsewhere reaches the mirror.
+        assert.equal(vcs.wikiWrite(repo.main, 'GSD/STATE', 'from elsewhere\n', { exists: true }).ok, true);
+        await handlers.event({ event: { type: 'session.created', properties: { info: { id: 's1', directory: repo.main } } } });
+        assert.equal(fs.readFileSync(path.join(planning, 'STATE.md'), 'utf8'), 'from elsewhere\n');
+      } finally {
+        for (const [k, v] of Object.entries(savedEnv)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    });
+  }
+  test('the Cursor post-tool and session-start hooks hand off to gsd-planning-wiki-sync.js', () => {
+    for (const f of ['gsd-cursor-post-tool.js', 'gsd-cursor-session-start.js']) {
+      assert.match(fs.readFileSync(path.join(ROOT, 'hooks', f), 'utf8'), /require\('\.\/gsd-planning-wiki-sync\.js'\)/, f);
+    }
+    assert.match(fs.readFileSync(path.join(ROOT, 'src', 'runtime-hooks-surface.cts'), 'utf8'), /GSD_PLANNING_WIKI_SYNC_HOOK_SCRIPT = 'gsd-planning-wiki-sync\.js'/);
+  });
+}

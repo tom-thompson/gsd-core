@@ -3,7 +3,7 @@
  * (agents/gsd-executor.md step 0), so the orchestrators ask before dispatching it.
  *
  * Behavioral: the "Sequential-dispatch check" bash block is lifted from
- * execute-phase/steps/sequential-root-pin.md and run against a fixture repo (rows 1-8,
+ * execute-phase/steps/sequential-root-pin.md and run against a fixture Fossil repo (rows 1-8,
  * incl. parity with the executor's own IS_PROTECTED lines). Structural: fenced
  * blocks and heading-scoped lines of the workflow Markdown (rows 9-11); no
  * source-text grepping of .cjs/.ts files.
@@ -14,7 +14,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { cleanup, createTempDir, readFileNormalized } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { isolatedEnv, isolatedPath } = require('./helpers/isolated-env.cjs');
 const { runHook } = require('./helpers/process-seam.cjs');
 const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
@@ -34,18 +35,12 @@ const EXECUTOR_MD = path.join(ROOT, 'agents', 'gsd-executor.md');
 const MARKER = 'PROTECTED_SEQUENTIAL_DISPATCH';
 const SECTION_HEADING = '## Sequential-dispatch check (#6594)';
 
-const GIT_ENV = Object.freeze({
-  ...process.env,
-  GIT_AUTHOR_NAME: 'Test',
-  GIT_AUTHOR_EMAIL: 'test@test.com',
-  GIT_COMMITTER_NAME: 'Test',
-  GIT_COMMITTER_EMAIL: 'test@test.com',
-  GIT_TERMINAL_PROMPT: '0',
-  CLAUDE_ENV_FILE: '',
-});
+/** Fixture checkouts by directory, so a run in one gets that fixture's FOSSIL_HOME/FOSSIL_USER. */
+const FIXTURES = new Map();
 
-function git(cwd, ...args) {
-  return gitOrThrow(args, { cwd, env: GIT_ENV }).trim();
+function fixtureEnv(cwd) {
+  const fx = FIXTURES.get(cwd);
+  return fx ? { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } : {};
 }
 
 function lines(file) {
@@ -91,20 +86,27 @@ function blockBody(block) {
   return block.slice(at);
 }
 
-function makeRepo({ branch = 'master', override = false } = {}) {
-  const dir = createTempDir('gsd-6594-');
-  git(dir, 'init', '-b', 'master');
-  git(dir, 'config', 'commit.gpgsign', 'false');
-  git(dir, 'commit', '--allow-empty', '-m', 'initial');
-  const cfg = { git: { branching_strategy: 'none' } };
-  if (override) cfg.git.allow_default_branch_commits = true;
-  fs.mkdirSync(path.join(dir, '.planning'));
-  fs.writeFileSync(path.join(dir, '.planning', 'config.json'), JSON.stringify(cfg));
-  if (branch !== 'master') git(dir, 'checkout', '-b', branch);
-  return dir;
+function makeRepo({ branch = 'trunk', override = false } = {}) {
+  const fx = createFossilRepo({ prefix: 'gsd-6594-' });
+  const cfg = { vcs: { branching_strategy: 'none' } };
+  if (override) cfg.vcs.allow_default_branch_commits = true;
+  fs.mkdirSync(path.join(fx.main, '.planning'));
+  fs.writeFileSync(path.join(fx.main, '.planning', 'config.json'), JSON.stringify(cfg));
+  if (branch !== 'trunk') {
+    fossilOrThrow(fx, ['branch', 'new', branch, 'trunk', '--nosync']);
+    fossilOrThrow(fx, ['update', branch]);
+  }
+  FIXTURES.set(fx.main, fx);
+  return fx.main;
 }
 
-function runBash(script, cwd, env = { ...GIT_ENV, RUNTIME_DIR: ROOT }) {
+function cleanupRepo(dir) {
+  const fx = FIXTURES.get(dir);
+  FIXTURES.delete(dir);
+  if (fx) cleanupFossilRepo(fx); else cleanup(dir);
+}
+
+function runBash(script, cwd, env = { ...process.env, CLAUDE_ENV_FILE: '', RUNTIME_DIR: ROOT, ...fixtureEnv(cwd) }) {
   const scriptDir = createTempDir('gsd-6594-script-');
   const scriptPath = path.join(scriptDir, 'step.sh');
   fs.writeFileSync(scriptPath, `#!/usr/bin/env bash\nset -uo pipefail\n${script}\n`, { mode: 0o755 });
@@ -136,7 +138,7 @@ function launcherlessEnv() {
     env: isolatedEnv({
       home,
       path: isolated,
-      override: { RUNTIME_DIR: path.join(root, 'none'), GIT_TERMINAL_PROMPT: '0' },
+      override: { RUNTIME_DIR: path.join(root, 'none') },
     }),
   };
 }
@@ -153,7 +155,7 @@ function halts(r) {
 /** The executor's step-0 IS_PROTECTED lines (query + fallback), as an executable fragment. */
 function executorProtectedFragment() {
   const all = lines(EXECUTOR_MD);
-  const from = all.findIndex((l) => l.startsWith('IS_PROTECTED=$(gsd_run query git.base-branch --is-protected "$ACTUAL_BRANCH"'));
+  const from = all.findIndex((l) => l.startsWith('IS_PROTECTED=$(gsd_run vcs default-branch --is-protected "$ACTUAL_BRANCH"'));
   const to = all.findIndex((l, i) => i > from && l.startsWith('if [ "$IS_PROTECTED" != "false" ]'));
   assert.ok(from !== -1 && to > from, 'executor step 0 carries the IS_PROTECTED query and fallback');
   return all.slice(from, to).join('\n');
@@ -166,7 +168,7 @@ function executorAnswer(repo, branch, stub) {
   return r.stdout.trim();
 }
 
-describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: process.platform === 'win32' && 'POSIX bash fixture' }, () => {
+describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: (process.platform === 'win32' && 'POSIX bash fixture') || skipUnless('fossil') }, () => {
   const block = checkBlock(SEQUENTIAL_STEP_MD);
 
   test('row 1: protected default branch, no override -> halts with the marker, naming branch and config key', () => {
@@ -174,18 +176,18 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
     try {
       const r = runCheck(block, repo);
       assert.ok(halts(r), `expected halt, got exit ${r.exitCode}: ${r.stderr}`);
-      assert.ok(r.stderr.includes("'master'"), 'names the branch');
-      assert.ok(r.stderr.includes('git.allow_default_branch_commits'), 'names the config key');
-    } finally { cleanup(repo); }
+      assert.ok(r.stderr.includes("'trunk'"), 'names the branch');
+      assert.ok(r.stderr.includes('vcs.allow_default_branch_commits'), 'names the config key');
+    } finally { cleanupRepo(repo); }
   });
 
-  test('row 2: git.allow_default_branch_commits true passes through', () => {
+  test('row 2: vcs.allow_default_branch_commits true passes through', () => {
     const repo = makeRepo({ override: true });
     try {
       const r = runCheck(block, repo);
       assert.equal(r.exitCode, 0, r.stderr);
       assert.equal(halts(r), false);
-    } finally { cleanup(repo); }
+    } finally { cleanupRepo(repo); }
   });
 
   test('row 3: feature branch passes through', () => {
@@ -194,7 +196,7 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
       const r = runCheck(block, repo);
       assert.equal(r.exitCode, 0, r.stderr);
       assert.equal(halts(r), false);
-    } finally { cleanup(repo); }
+    } finally { cleanupRepo(repo); }
   });
 
   test('rows 4-5: quick.md points at that same section; the section it resolves to halts / passes', () => {
@@ -208,13 +210,13 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
     try {
       assert.ok(halts(runCheck(quickBlock, protectedRepo)));
       assert.equal(runCheck(quickBlock, overrideRepo).exitCode, 0);
-    } finally { cleanup(protectedRepo); cleanup(overrideRepo); }
+    } finally { cleanupRepo(protectedRepo); cleanupRepo(overrideRepo); }
   });
 
   test('row 7: orchestrator halts exactly when the executor step-0 answer is not "false"', () => {
     const cases = [
-      { branch: 'master', override: false },
-      { branch: 'master', override: true },
+      { branch: 'trunk', override: false },
+      { branch: 'trunk', override: true },
       { branch: 'feat/6594-x', override: false },
     ];
     for (const c of cases) {
@@ -223,7 +225,7 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
         const orchestratorHalts = halts(runCheck(block, repo));
         const executorRefuses = executorAnswer(repo, c.branch) !== 'false';
         assert.equal(orchestratorHalts, executorRefuses, `parity for ${JSON.stringify(c)}`);
-      } finally { cleanup(repo); }
+      } finally { cleanupRepo(repo); }
     }
   });
 
@@ -234,7 +236,7 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
       const r = runBash(`${stub}\n${blockBody(block).join('\n')}`, repo);
       assert.ok(halts(r), `expected halt, got exit ${r.exitCode}: ${r.stderr}`);
       assert.notEqual(executorAnswer(repo, 'feat/6594-x', stub), 'false');
-    } finally { cleanup(repo); }
+    } finally { cleanupRepo(repo); }
   });
 
   test('row 7c: a launcher failure exits non-zero WITHOUT the marker, and the prose says stop', () => {
@@ -247,7 +249,7 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
       assert.ok(r.stderr.includes('gsd-tools.cjs not found'), r.stderr);
       const prose = checkSection(SEQUENTIAL_STEP_MD).join('\n');
       assert.ok(prose.includes('non-zero exit WITHOUT the marker'));
-    } finally { cleanup(repo); bare.cleanupDirs.forEach(cleanup); }
+    } finally { cleanupRepo(repo); bare.cleanupDirs.forEach(cleanup); }
   });
 
   test('row 8: a failed query warns visibly ("could not determine") and continues', () => {
@@ -257,7 +259,7 @@ describe('#6594 sequential-dispatch check: behavior (matrix rows 1-8)', { skip: 
       assert.equal(r.exitCode, 0, r.stderr);
       assert.equal(halts(r), false);
       assert.ok(r.stderr.includes('Could not determine'), r.stderr);
-    } finally { cleanup(repo); }
+    } finally { cleanupRepo(repo); }
   });
 });
 
@@ -270,7 +272,7 @@ describe('#6594 sequential-dispatch check: contract (matrix rows 9-11)', () => {
     assert.ok(/^2\. \*\*Create a branch/.test(choices[1]));
     assert.ok(/^3\. \*\*Stop/.test(choices[2]));
     assert.ok(body.some((l) => l.includes('AskUserQuestion')) && body.some((l) => l.includes('TEXT_MODE')));
-    assert.ok(body.some((l) => l.includes('config-set git.allow_default_branch_commits true')));
+    assert.ok(body.some((l) => l.includes('config-set vcs.allow_default_branch_commits true')));
   });
 
   test('row 9b: execute-phase Sequential mode reads the step that owns the check before composing the sequential dispatch', () => {
@@ -302,7 +304,7 @@ describe('#6594 sequential-dispatch check: contract (matrix rows 9-11)', () => {
     const none = all.findIndex((l) => l.startsWith('   **`isolation == "none"`:**'));
     assert.notEqual(none, -1);
     const check = all.findIndex((l, i) => i > none && l.includes('Sequential-dispatch check (#6594)'));
-    const record = all.findIndex((l, i) => i > none && l.includes('Record the HEAD the executor left behind'));
+    const record = all.findIndex((l, i) => i > none && l.includes('Record the check-in the executor left behind'));
     assert.ok(check !== -1 && record !== -1 && check < record, 'check precedes the inline executor bookkeeping');
     const para = all.slice(check, record).join('\n');
     assert.ok(para.includes('sequential-root-pin.md') && para.includes(MARKER));
@@ -331,8 +333,8 @@ describe('#6594 sequential-dispatch check: contract (matrix rows 9-11)', () => {
   test('row 10: the worktree-mode "none" warning block is unchanged', () => {
     const [warnBlock] = bashFences(lines(PROTECTED_BRANCH_MD));
     assert.deepEqual(blockBody(warnBlock), [
-      'CURRENT_BRANCH=$(git branch --show-current 2>/dev/null || true)',
-      'IS_PROTECTED=$(gsd_run query git.base-branch --is-protected "$CURRENT_BRANCH") || IS_PROTECTED=""',
+      'CURRENT_BRANCH=$(gsd_run vcs branch --raw 2>/dev/null || true)',
+      'IS_PROTECTED=$(gsd_run vcs default-branch --is-protected "$CURRENT_BRANCH" --raw) || IS_PROTECTED=""',
       'if [ "$IS_PROTECTED" = true ]; then',
       '  echo "⚠ Current branch \'$CURRENT_BRANCH\' is a protected branch; branching_strategy=none will continue here." >&2',
       'elif [ -z "$IS_PROTECTED" ]; then',
@@ -342,7 +344,7 @@ describe('#6594 sequential-dispatch check: contract (matrix rows 9-11)', () => {
   });
 
   test('row 11: planning-config "none" section states the default-branch refusal and the override key', () => {
-    const none = sectionLines(lines(PLANNING_CONFIG_MD), '**When `git.branching_strategy: "none"` (default):**', /^\*\*When /);
-    assert.ok(none.some((l) => l.includes('git.allow_default_branch_commits') && l.includes('refuses to commit')));
+    const none = sectionLines(lines(PLANNING_CONFIG_MD), '**When `vcs.branching_strategy: "none"` (default):**', /^\*\*When /);
+    assert.ok(none.some((l) => l.includes('vcs.allow_default_branch_commits') && l.includes('refuses to commit')));
   });
 });

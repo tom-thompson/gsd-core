@@ -9,7 +9,11 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { runGsdTools, createTempGitProject, cleanup } = require('./helpers.cjs');
+const { runGsdTools } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+
+const FOSSIL_SKIP = skipUnless('fossil');
 
 const ROOT = path.resolve(__dirname, '..');
 const MANAGER = path.join(ROOT, 'agents', 'gsd-debug-session-manager.md');
@@ -201,14 +205,14 @@ test('#2568: the commit call is covered by the single canonical preamble', () =>
 
 test('#2568: the in-session fix commit is idempotent', () => {
   // gsd-debugger.md's archive_session already commits the fix on the confirmed-checkpoint
-  // path, which is the standard find_and_fix flow. A bare `git commit` with nothing
-  // staged exits non-zero and would abort this step before the summary is returned.
+  // path, which is the standard find_and_fix flow. A bare `vcs commit` with nothing
+  // changed exits non-zero and would abort this step before the summary is returned.
   const body = manager();
   assert.match(
     body,
-    /git diff --cached --quiet \|\| git commit/,
-    'the fix-code commit must be guarded on staged content — archive_session may have ' +
-      'already committed it, and an unguarded git commit exits non-zero on an empty diff',
+    /if gsd_run vcs status --raw[^\n]*\$FIX_FILES[^\n]*; then\s*\n\s*gsd_run vcs commit --files \$FIX_FILES/,
+    'the fix-code commit must be guarded on pending changes to the fix files — archive_session may have ' +
+      'already committed it, and an unguarded vcs commit exits non-zero when nothing changed',
   );
 });
 
@@ -229,45 +233,48 @@ function writeConfig(dir, extra) {
   );
 }
 
-test('#2568: query commit honors commit_docs true', () => {
-  const dir = createTempGitProject('gsd-2568-on-');
+test('#2568: query commit honors commit_docs true', { skip: FOSSIL_SKIP }, () => {
+  const fx = createFossilProject({ prefix: 'gsd-2568-on-' });
+  const dir = fx.dir;
   try {
     writeConfig(dir, { commit_docs: true });
     const rel = seedDoc(dir);
-    const res = runGsdTools(['query', 'commit', 'docs(debug): resolve demo session', '--files', rel], dir);
+    const res = runGsdTools(['query', 'commit', 'docs(debug): resolve demo session', '--files', rel], dir, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
     assert.ok(res.success, `commit failed: ${res.error}`);
     const parsed = JSON.parse(res.output);
     assert.equal(parsed.committed, true, `expected a commit, got ${res.output}`);
   } finally {
-    cleanup(dir);
+    cleanupFossilProject(fx);
   }
 });
 
-test('#2568: query commit no-ops when commit_docs is false', () => {
+test('#2568: query commit no-ops when commit_docs is false', { skip: FOSSIL_SKIP }, () => {
   // This is the load-bearing assumption: the manager calls the CLI unconditionally
   // and correctness follows from the gate, rather than the agent re-implementing a
   // config check it could get wrong.
-  const dir = createTempGitProject('gsd-2568-off-');
+  const fx = createFossilProject({ prefix: 'gsd-2568-off-' });
+  const dir = fx.dir;
   try {
     writeConfig(dir, { commit_docs: false });
     const rel = seedDoc(dir);
-    const res = runGsdTools(['query', 'commit', 'docs(debug): resolve demo session', '--files', rel], dir);
+    const res = runGsdTools(['query', 'commit', 'docs(debug): resolve demo session', '--files', rel], dir, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
     assert.ok(res.success, `commit invocation failed: ${res.error}`);
     const parsed = JSON.parse(res.output);
     assert.equal(parsed.committed, false, 'must not commit when commit_docs is false');
     assert.equal(parsed.skipped, true);
     assert.equal(parsed.reason, 'skipped_commit_docs_false');
   } finally {
-    cleanup(dir);
+    cleanupFossilProject(fx);
   }
 });
 
-test('#2568: query commit behavior with commit_docs absent is explicit, not assumed', () => {
-  const dir = createTempGitProject('gsd-2568-default-');
+test('#2568: query commit behavior with commit_docs absent is explicit, not assumed', { skip: FOSSIL_SKIP }, () => {
+  const fx = createFossilProject({ prefix: 'gsd-2568-default-' });
+  const dir = fx.dir;
   try {
     writeConfig(dir, {});
     const rel = seedDoc(dir);
-    const res = runGsdTools(['query', 'commit', 'docs(debug): resolve demo session', '--files', rel], dir);
+    const res = runGsdTools(['query', 'commit', 'docs(debug): resolve demo session', '--files', rel], dir, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
     assert.ok(res.success, `commit invocation failed: ${res.error}`);
     const parsed = JSON.parse(res.output);
     // Pin whatever the shipped default resolves to, so a silent change to
@@ -281,6 +288,6 @@ test('#2568: query commit behavior with commit_docs absent is explicit, not assu
       assert.equal(parsed.reason, 'skipped_commit_docs_false');
     }
   } finally {
-    cleanup(dir);
+    cleanupFossilProject(fx);
   }
 });

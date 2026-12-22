@@ -84,9 +84,9 @@ const TRAPS = {
   R1: [plan("  - `grep -c 'unassignedTabs' store.ts` returns exactly 2.", ''), 'errors'],
   R2: [plan('  - All seven tests were observed FAILING before the implementation existed.', ''), 'errors'],
   R3: [plan('  - `$NOKEY npx tsx x.ts` exits 0.', ''), 'errors'],
-  R4: [plan('  - see below.', 'git log --oneline | head -5'), 'warnings'],
+  R4: [plan('  - see below.', 'fossil timeline -n 5 | head -5'), 'warnings'],
   R5: [plan('  - `wc -l notes.md | grep -x 0` passes.', ''), 'errors'],
-  R6: [plan('  - `git diff HEAD~1 --stat` shows the change.', ''), 'errors'],
+  R6: [plan('  - `fossil diff --from prev --brief` shows the change.', ''), 'errors'],
 };
 
 function emittedRuleIds() {
@@ -148,7 +148,7 @@ describe('#6464 planner-guidance.md names every rule the validator can emit', ()
     ['R3', 'command position'],
     ['R4', 'pipeline'],
     ['R5', 'wc'],
-    ['R6', 'HEAD~'],
+    ['R6', 'prev'],
   ]) {
     test(`the ${rule} contract line states its trap (${trapWord})`, () => {
       const line = GUIDANCE.split('\n').find((l) => l.includes(`**${rule}**`));

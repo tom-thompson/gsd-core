@@ -23,7 +23,6 @@ import { scanFencedBlocks } from './markdown-sectionizer.cjs';
 import { locateFrontmatterFence } from './frontmatter-fence.cjs';
 import { matchLines, writeScope, type WriteScope } from './markdown-line-diff.cjs';
 import { hostBehaviorsFor } from './runtime-name-policy.cjs';
-import { readOnlyGitEnv } from './read-only-git-env.cjs';
 
 /**
  * Convert a filesystem path to POSIX form (forward slashes) by translating the
@@ -689,41 +688,31 @@ function _spawnResult(result: { error?: NodeJS.ErrnoException | null; status?: n
   };
 }
 
-// #5548: owned by read-only-git-env.cts (its default base is scrubbed); re-exported for callers.
-export { GIT_LOCATION_ENV_VARS, scrubGitLocationEnv } from './read-only-git-env.cjs';
-
-export function execGit(args: string[], opts: { cwd?: string; env?: Record<string, string>; timeout?: number; maxBuffer?: number } = {}): SpawnResultOutput {
-  // Non-interactive defaults: a hung credential prompt or terminal-input
-  // probe must surface as a timeout, not block the tool forever. Callers
-  // can override via opts.env.
-  //
-  // #5048: readOnlyGitEnv() as well. execGit is the shared seam behind every
-  // git call the tool makes, including the read-only ones (`status`,
-  // `diff --cached`, `rev-parse`, `log`, …). By default git refreshes the index
-  // and takes an *optional* `.git/index.lock` to write the refreshed copy back,
-  // so a read can lose a race against a real `git add` / `git commit` and fail
-  // it with `Unable to create '.git/index.lock': File exists`. The owner is
-  // src/read-only-git-env.cts, shared with every other read-only seam, so this
-  // call site cannot drift from them. The variable disables only those optional
-  // index operations; a caller that genuinely needs one (a writing command, or a
-  // status whose freshness it wants persisted) can still set it back through
-  // opts.env, which is spread last on purpose.
-  const env = {
-    ...readOnlyGitEnv(),
-    GIT_TERMINAL_PROMPT: '0',
-    GCM_INTERACTIVE: 'never',
-    ...(opts.env || {}),
-  };
-  const result = childProcess.spawnSync('git', args, {
+/**
+ * The one place GSD spawns `fossil` (ADR-XXXX §1). `src/vcs.cts` is the only
+ * caller that knows fossil's argv and output formats; everything else goes
+ * through vcs.cts.
+ *
+ * There is no location-env scrub: Fossil finds its repository through the
+ * checkout database in cwd, not an env var. FOSSIL_USER and
+ * FOSSIL_HOME carry the user's identity and global settings, so they are
+ * inherited on purpose.
+ *
+ * stdin is closed, so a password or confirmation prompt reads EOF and fails
+ * instead of hanging; the timeout is the backstop.
+ */
+export function execFossil(args: string[], opts: { cwd?: string; env?: Record<string, string>; timeout?: number; maxBuffer?: number } = {}): SpawnResultOutput {
+  const env = { ...process.env, ...(opts.env || {}) };
+  const result = childProcess.spawnSync('fossil', args, {
     cwd: opts.cwd,
     env,
     encoding: 'utf-8',
-    stdio: 'pipe',
+    stdio: ['ignore', 'pipe', 'pipe'],
     timeout: opts.timeout ?? 10_000,
     windowsHide: true,
     ...(opts.maxBuffer !== undefined ? { maxBuffer: opts.maxBuffer } : {}),
   });
-  return _spawnResult(result, 'git');
+  return _spawnResult(result, 'fossil');
 }
 
 export function execNpm(args: string[], opts: { cwd?: string; timeout?: number } = {}): SpawnResultOutput {

@@ -22,9 +22,11 @@ const path = require('node:path');
 
 const fc = require('./helpers/fast-check-setup.cjs');
 const {
-  runGsdTools, createTempGitProject, createTempDir, homeSandboxEnv, cleanup, TOOLS_PATH, isolateGitConfigEnv, readFileNormalized,
+  runGsdTools, createTempDir, homeSandboxEnv, cleanup, TOOLS_PATH,
 } = require('./helpers.cjs');
-const { runNode, runHook, runGit } = require('./helpers/process-seam.cjs');
+const { runNode, runHook } = require('./helpers/process-seam.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const sentinel = require('../hooks/lib/isolation-sentinel.js');
 const executorType = require('../gsd-core/bin/lib/executor-type.cjs');
 const { REASON_CODE } = require('../hooks/lib/isolation-deny-reason.js');
@@ -45,6 +47,10 @@ const LATER = WRITTEN_AT + 60_000; // one minute into the ten-minute hold
 const clock = { now: () => LATER };
 // A dispatch for a phase no record carries, with no canonical marker.
 const promptFor = (phase) => `Execute plan 01 of phase ${phase}.`;
+// A project is a real Fossil checkout: on a directory in no checkout the guard's registry fallback
+// degrades to `none` (#4734), and these dispatches must reach the fallback's `checkout_not_pinned`.
+const FOSSIL_SKIP = skipUnless('fossil');
+const fossilEnv = (fx) => ({ FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
 
 describe('#4904 writer/reader parity for the executor-identity record', () => {
   test('the hook mirrors the owner\'s directory, cap, byte budget and schema', () => {
@@ -76,15 +82,15 @@ describe('#4904 writer/reader parity for the executor-identity record', () => {
   });
 });
 
-describe('#4904 a held query keeps the guards\' executor classification current', () => {
+describe('#4904 a held query keeps the guards\' executor classification current', { skip: FOSSIL_SKIP }, () => {
+  let fx;
   let root;
   let agentsDir;
-  const envAt = (now) => ({ ...homeSandboxEnv(root), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(now) });
+  const envAt = (now) => ({ ...homeSandboxEnv(root), ...fossilEnv(fx), GSD_TEST_MODE: '1', GSD_AGENTS_DIR: agentsDir, GSD_NOW_MS: String(now) });
 
   before(() => {
-    // A git repository with a commit: on a root with no HEAD the guard's registry fallback degrades to `none`
-    // (#4734), and these dispatches must reach the fallback's `harness_flag_missing`.
-    root = createTempGitProject('gsd-4904-identity-');
+    fx = createFossilProject({ prefix: 'gsd-4904-identity-', projectDoc: false });
+    root = fx.dir;
     agentsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4904-identity-agents-'));
     for (const name of [HINTED, OTHER, 'gsd-executor']) {
       fs.writeFileSync(path.join(agentsDir, `${name}.md`), `---\nname: ${name}\n---\nbody\n`);
@@ -95,7 +101,7 @@ describe('#4904 a held query keeps the guards\' executor classification current'
     cleanup(path.join(root, '.planning', 'phases'));
     setRouting(true);
   });
-  after(() => { cleanup(root); cleanup(agentsDir); });
+  after(() => { cleanupFossilProject(fx); cleanup(agentsDir); });
 
   function setRouting(on) {
     fs.writeFileSync(path.join(root, '.planning', 'config.json'),
@@ -135,14 +141,10 @@ describe('#4904 a held query keeps the guards\' executor classification current'
   function assertGuarded(subagentType, phase) {
     const d = decide(subagentType, phase);
     assert.equal(d.action, 'block', `${subagentType} for phase ${phase} must be guarded`);
-    assert.equal(d.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING);
+    assert.equal(d.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
   }
-  // `git check-ignore -q` answers 0 (ignored) or 1 (not ignored); anything else is a failed probe, never an answer.
-  function ignoredByGit(rel) {
-    const r = runGit(['check-ignore', '-q', rel], { cwd: root });
-    assert.ok(r.exitCode === 0 || r.exitCode === 1, `git check-ignore ${rel}: exit ${r.exitCode} ${r.stderr}`);
-    return r.exitCode === 0;
-  }
+  // `.gsd` entries Fossil would report as extras (dotfiles included, so the dotfiles setting cannot hide them).
+  const gsdExtras = () => fossilOrThrow(fx, ['extras', '--dotfiles'], root).split(/\r?\n/).filter((l) => l.includes('.gsd'));
   // Every file under `.gsd` gets the mtime `ms`, so the recency reads judge it against a GSD_NOW_MS clock.
   function setGsdMtimes(ms) {
     const walk = (d) => {
@@ -294,36 +296,12 @@ describe('#4904 a held query keeps the guards\' executor classification current'
     });
   });
 
-  test('git ignores the held query\'s identity record (fresh .gsd)', (t) => {
-    t.after(isolateGitConfigEnv());
+  test('the identity record stays out of fossil extras (the .gsd/* local ignore glob)', () => {
     writePlan('02-api', '02', '01', HINTED);
     gsd(['dispatch-isolation', '--raw', '--phase', '02', '--plan', '02-01', '--force-isolation', 'none'], WRITTEN_AT);
     heldQuery(['--phase', '02', '--plan', '02-01']);
     assert.ok(fs.existsSync(path.join(root, IDENTITY_RECORD_DIR, 'plan+02+02-01.json')), 'precondition');
-    assert.equal(ignoredByGit('.gsd/dispatch-isolation-identity/plan+02+02-01.json'), true);
-  });
-
-  test('a .gsd/.gitignore written before the identity directory existed gains its rule, so the record is ignored', (t) => {
-    t.after(isolateGitConfigEnv());
-    writePlan('02-api', '02', '01', HINTED);
-    // The block an install without the identity directory seeded: every dispatch-sentinel rule but its own.
-    fs.mkdirSync(path.join(root, '.gsd'), { recursive: true });
-    fs.writeFileSync(path.join(root, '.gsd', '.gitignore'), ['# gsd-core dispatch sentinel', '/dispatch-isolation-sentinel.json',
-      '/dispatch-isolation-sentinel.json.tmp-*', '/dispatch-isolation/', '/.gitignore', ''].join('\n'));
-    // Control: git ignores only what the rules name, so the answer below is the rule's and not a global ignore's.
-    fs.writeFileSync(path.join(root, '.gsd', 'untracked-control.txt'), 'x');
-    t.after(() => cleanup(path.join(root, '.gsd', 'untracked-control.txt')));
-    assert.equal(ignoredByGit('.gsd/untracked-control.txt'), false, 'control: .gsd is not ignored wholesale');
-    gsd(['dispatch-isolation', '--raw', '--phase', '02', '--plan', '02-01', '--force-isolation', 'none'], WRITTEN_AT);
-    heldQuery(['--phase', '02', '--plan', '02-01']);
-    assert.ok(fs.existsSync(path.join(root, IDENTITY_RECORD_DIR, 'plan+02+02-01.json')), 'precondition');
-    assert.ok(readFileNormalized(path.join(root, '.gsd', '.gitignore')).includes('\n/dispatch-isolation-identity/\n'),
-      'the identity directory\'s rule was appended');
-    assert.equal(ignoredByGit('.gsd/dispatch-isolation-identity/plan+02+02-01.json'), true);
-    // The unscoped held query reads the legacy slot whatever scope it carries, and records `all.json`.
-    heldQuery([]);
-    assert.ok(fs.existsSync(path.join(root, IDENTITY_RECORD_DIR, 'all.json')), 'precondition');
-    assert.equal(ignoredByGit('.gsd/dispatch-isolation-identity/all.json'), true);
+    assert.deepEqual(gsdExtras(), []);
   });
 
   test('a held query prunes other scopes\' identity records past the 24-hour window and keeps the rest', () => {
@@ -696,17 +674,18 @@ describe('#4904 the reader takes the union of the scopes\' latest snapshots (pro
 // records `next`'s foreign decision, which the guard requires the flag under once it is stale. Run through
 // the documented gate block and the real resolver; times come from GSD_NOW_MS and the guard's clock seam.
 describe('#4904 a held foreign plan\'s caller none does not outlive the hold', {
-  skip: process.platform === 'win32' ? 'runs the gate block under bash with a POSIX stand-in runtime binary' : skipUnless('bash'),
+  skip: process.platform === 'win32' ? 'runs the gate block under bash with a POSIX stand-in runtime binary' : skipUnless('bash', 'fossil'),
 }, () => {
   const PHASE = '03';
   const PLAN = '03-05';
   const GATE_DOC = 'gsd-core/workflows/execute-phase/steps/per-plan-worktree-gate.md';
   const GATE_AT = WRITTEN_AT + 60_000;
   const ELEVEN_MIN_LATER = { now: () => GATE_AT + 11 * 60_000 };
+  let fx;
   let root;
   let bin;
   const envAt = (now) => ({
-    ...homeSandboxEnv(root), GSD_TEST_MODE: '1', GSD_RUNTIME: 'claude', GSD_NOW_MS: String(now),
+    ...homeSandboxEnv(root), ...fossilEnv(fx), GSD_TEST_MODE: '1', GSD_RUNTIME: 'claude', GSD_NOW_MS: String(now),
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
   });
   const gsd = (args, now) => {
@@ -717,7 +696,8 @@ describe('#4904 a held foreign plan\'s caller none does not outlive the hold', {
   const keyedRecord = () => JSON.parse(fs.readFileSync(path.join(root, KEYED_SENTINEL_DIR, `${PHASE}--${PLAN}.json`), 'utf8'));
 
   before(() => {
-    root = createTempGitProject('gsd-4904-foreign-');
+    fx = createFossilProject({ prefix: 'gsd-4904-foreign-', projectDoc: false });
+    root = fx.dir;
     bin = path.join(root, 'bin');
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, 'codex'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -728,7 +708,7 @@ describe('#4904 a held foreign plan\'s caller none does not outlive the hold', {
     fs.writeFileSync(path.join(dir, '03-05-PLAN.md'),
       '---\nphase: 03-x\nplan: "05"\ntype: execute\nwave: 1\ndepends_on: []\nfiles_modified: []\nautonomous: true\nexecutor_runtime: codex\n---\n# plan\n');
   });
-  after(() => { cleanup(root); });
+  after(() => { cleanupFossilProject(fx); });
 
   test('after the gate and the exec read, a flag-less spawn of that plan\'s executor is blocked eleven minutes later', () => {
     gsd(['dispatch-isolation', '--raw', '--phase', PHASE, '--force-isolation', 'harness-worktree'], WRITTEN_AT);
@@ -750,7 +730,7 @@ describe('#4904 a held foreign plan\'s caller none does not outlive the hold', {
       tool_input: { subagent_type: 'gsd-executor', prompt: `[gsd:dispatch phase="${PHASE}" plan="${PLAN}"]\nrun` },
     }, { clock: ELEVEN_MIN_LATER });
     assert.equal(d.action, 'block', `the guard allowed the flag-less spawn (plan record ${rec.isolation}/${rec.decided_by})`);
-    assert.equal(d.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING);
+    assert.equal(d.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
 
     assert.equal(planDispatch.held, true, 'precondition: the gate\'s plain query held the caller\'s none');
     assert.equal(planDispatch.executorRuntime, 'codex');

@@ -60,7 +60,7 @@ A engenharia de contexto exige que o conhecimento sobreviva a reinicializações
 
 - Reiniciar sua sessão (ou uma falha do modelo) não faz você perder trabalho.
 - Qualquer agente subsequente pode ler artefatos anteriores diretamente, sem depender de um histórico de conversa compartilhado.
-- Você pode inspecionar, editar ou commitar artefatos de planejamento no git — são texto simples, não estado opaco em um banco de dados.
+- Você pode inspecionar, editar ou versionar artefatos de planejamento (no wiki do Fossil ou em check-ins) — são texto simples, não estado opaco em um banco de dados.
 
 `STATE.md` é a espinha dorsal desse sistema. Ele registra a posição atual do projeto (qual milestone, qual fase, quais planos estão completos), decisões ativas e bloqueadores, e métricas de progresso. Quando qualquer workflow começa, ele lê o `STATE.md` para se orientar. Quando qualquer workflow conclui uma etapa significativa, ele escreve de volta no `STATE.md`. Os agentes não dependem de memória; dependem do arquivo.
 

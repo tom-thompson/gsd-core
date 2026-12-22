@@ -6,7 +6,7 @@
 
 ## Visão Geral
 
-`gsd-tools.cjs` centraliza a análise de configuração, resolução de modelos, busca de fases, commits git, verificação de resumos, gerenciamento de estado e operações de templates em comandos, fluxos de trabalho e agentes do GSD.
+`gsd-tools.cjs` centraliza a análise de configuração, resolução de modelos, busca de fases, check-ins Fossil, verificação de resumos, gerenciamento de estado e operações de templates em comandos, fluxos de trabalho e agentes do GSD.
 
 
 |                    |                                                                                                                                                                                                        |
@@ -414,12 +414,30 @@ node gsd-tools.cjs audit-open [--json]
 # Migração reversa de um projeto GSD-2 para a estrutura atual (suporta `/gsd-import --from-gsd2`)
 node gsd-tools.cjs from-gsd2 [--path <dir>] [--force] [--dry-run]
 
-# Commit git com verificações de configuração
-node gsd-tools.cjs commit <message> [--files f1 f2] [--amend] [--no-verify] [--respect-staged]
+# Check-in Fossil com verificações de configuração
+node gsd-tools.cjs commit <message> [--files f1 f2] [--files-removed p1 p2] [--amend] [--no-verify]
 ```
 
-> `--no-verify`: Ignora hooks de pré-commit. Usado por agentes executores paralelos durante a execução baseada em ondas para evitar contenção de bloqueio de build (ex.: conflitos de cargo lock em projetos Rust). O orquestrador executa os hooks uma vez após cada onda ser concluída. Não use `--no-verify` durante a execução sequencial — deixe os hooks rodarem normalmente.
-> `--files <paths>` **comportamento de staging**: por padrão, `--files` executa `git add -- <path>` para cada arquivo nomeado antes de commitar. Isso sobrescreve qualquer staging por hunk configurado via `git add -p`. Passe `--respect-staged` para ignorar o passo `git add` e commitar apenas o que já está no índice dentro do pathspec solicitado. Se nada estiver staged nesse escopo, o comando retorna `{ committed: false, reason: 'nothing staged' }` sem erro. O `-- <paths>` pathspec final no commit é aplicado em ambos os modos, portanto arquivos staged fora do escopo `--files` nunca são incluídos (invariante #3061).
+> `--no-verify`: Ignora os hooks `before-commit` do Fossil. Usado por agentes executores paralelos durante a execução baseada em ondas para evitar contenção de bloqueio de build (ex.: conflitos de cargo lock em projetos Rust). O orquestrador executa os hooks uma vez após cada onda ser concluída. Não use `--no-verify` durante a execução sequencial — deixe os hooks rodarem normalmente.
+> `--files <paths>` **lista explícita de arquivos**: o Fossil não tem índice de staging. O comando executa `fossil add` para cada arquivo nomeado que ainda não é gerenciado e depois `fossil commit -m <message> <files...>` apenas com esses arquivos, portanto alterações fora do escopo `--files` nunca entram no check-in (invariante #3061). Um caminho ausente no disco é ignorado (#2014); deleções e movimentos são declarados com `--files-removed` (#4208), que executa `fossil forget` nos caminhos removidos. `--amend` não reescreve histórico (o Fossil é imutável): registra um novo check-in.
+
+```bash
+# Operações de VCS (Fossil) para prompts — add, branch, changed, commit, commit-merge, count,
+# default-branch, diff, files, head, ignore-local, init-project, is-ancestor, is-clean, log,
+# merge-base, prefix, range, resolve, revert, root, stash, status, sync, tag, tracked, untracked, update
+node gsd-tools.cjs vcs <op> [args]
+
+# Checkouts Fossil isolados para executores paralelos (um `fossil open` extra por plano, branch gsd/<phase>-<plan>)
+node gsd-tools.cjs checkout create|merge|remove|list|cleanup-wave|reap-orphans|base-check ...
+
+# Documentos de planejamento no wiki do Fossil (planning.store: "wiki")
+node gsd-tools.cjs planning pull|push [--check]|import|status|attach --branch <b>|--tag <t>
+
+# Tickets Fossil no esquema GSD (responsável do agente: clanker)
+node gsd-tools.cjs tickets check|apply|migrate|new|set|list|queue ...
+```
+
+> `gsd-tools git base-branch` continua existindo como alias legado da consulta ao branch padrão (`vcs default-branch`, normalmente `trunk`).
 
 ```bash
 # Busca na web (requer chave de API do Brave)

@@ -74,23 +74,26 @@ PLAN_START_EPOCH=$(date +%s)
 ```
 </step>
 
-<worktree_metadata_capture>
-If running inside a git worktree, capture authoritative worktree identity before
-any task commit changes HEAD. The execute-phase orchestrator consumes this from
-your final `<worktree_metadata>` return block to build the wave cleanup manifest
-without relying on runtime harness metadata (#1297). On the claude-orchestration Workflow path, return the same four fields through its structured-output schema instead (#4747).
+<checkout_metadata_capture>
+If running inside a GSD executor checkout (a Fossil checkout whose root carries
+`.gsd-checkout.json`, created for you by `gsd_run checkout create`), capture its identity
+before any task commit moves the current check-in. The orchestrator already recorded this
+entry in the wave manifest when it created the checkout; on the claude-orchestration Workflow
+path, return the same four fields (`agent_id`, `checkout_path`, `branch`, `expected_base`)
+through its structured-output schema (#4747).
 
 ```bash
-GSD_WORKTREE_PATH=""
-GSD_WORKTREE_BRANCH=""
-GSD_WORKTREE_EXPECTED_BASE=""
-if [ -f .git ]; then
-  GSD_WORKTREE_PATH=$(git rev-parse --show-toplevel)
-  GSD_WORKTREE_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-  GSD_WORKTREE_EXPECTED_BASE=$(git rev-parse HEAD)
+GSD_CHECKOUT_PATH=""
+GSD_CHECKOUT_BRANCH=""
+GSD_CHECKOUT_EXPECTED_BASE=""
+_GSD_ROOT=$(gsd_run vcs root --raw 2>/dev/null)
+if [ -n "$_GSD_ROOT" ] && [ -f "$_GSD_ROOT/.gsd-checkout.json" ]; then
+  GSD_CHECKOUT_PATH="$_GSD_ROOT"
+  GSD_CHECKOUT_BRANCH=$(gsd_run vcs branch --raw)
+  GSD_CHECKOUT_EXPECTED_BASE=$(gsd_run vcs head --raw)
 fi
 ```
-</worktree_metadata_capture>
+</checkout_metadata_capture>
 
 <step name="determine_execution_pattern">
 ```bash
@@ -354,8 +357,8 @@ Completed Tasks table gives continuation agent context. Commit hashes verify wor
 <continuation_handling>
 If spawned as continuation agent (`<completed_tasks>` in prompt):
 
-0. If the prompt carries `<paused_branch>` (a `harness-worktree` continuation, #6118): after the `worktree_branch_check` passes and before anything else, capture `GSD_WORKTREE_EXPECTED_BASE` first (the `worktree_metadata_capture` rule), then run `git merge --ff-only <paused_branch>`. If it fails, HALT and return blocked; never reset, cherry-pick or rewrite.
-1. Verify previous commits exist: `git log --oneline -5`
+0. If the prompt carries `<paused_branch>` (a checkout-isolated continuation, #6118): after the `worktree_branch_check` passes and before anything else, capture `GSD_CHECKOUT_EXPECTED_BASE` first (the `checkout_metadata_capture` rule), then confirm the paused work is already in your checkout: `gsd_run vcs is-ancestor <paused_branch> current --raw` must print `true` (the orchestrator created your checkout at the paused branch's tip). If it prints anything else, HALT and return blocked; never merge, cherry-pick, update to another check-in or rewrite.
+1. Verify previous commits exist: `gsd_run vcs log --limit 5 --raw`
 2. DO NOT redo completed tasks
 3. Start from resume point in prompt
 4. Handle based on checkpoint type: after human-action → verify it worked; after human-verify → continue; after decision → implement selected option
@@ -406,58 +409,56 @@ The verb owns the canonical predicate (tdd="true" frontmatter AND `<behavior>` b
 <task_commit_protocol>
 After each task completes (verification passed, done criteria met), commit immediately.
 
-**0a. cwd-drift assertion (worktree mode only, MANDATORY before staging — #3097):**
-A prior Bash call may have `cd`'d out of the worktree into the main repo. When that happens
-`[ -f .git ]` is false (main repo's `.git` is a directory), silently skipping all worktree guards.
-Capture the spawn-time toplevel via a sentinel on first commit, then verify on every subsequent commit:
+**Every Bash call in checkout mode starts with `cd "<checkout path>" && `.** Your shell does not
+start inside your checkout, and a `cd` does not persist between Bash calls; the `path` attribute
+of your prompt's `<checkout>` block is that directory. The guards below assume it.
+
+**0a. cwd-drift assertion (checkout mode only, MANDATORY before every commit — #3097):**
+A Bash call without the `cd` prefix runs in the orchestrator's main checkout. Commit there and
+your work lands on the orchestrator's branch, outside the wave's merge gauntlet. Verify the
+checkout you are about to commit in is the one your prompt names:
 ```bash
-WT_GIT_DIR=$(git rev-parse --git-dir 2>/dev/null)
-case "$WT_GIT_DIR" in
-  *.git/worktrees/*)
-      SENTINEL="$WT_GIT_DIR/gsd-spawn-toplevel"
-      [ ! -f "$SENTINEL" ] && git rev-parse --show-toplevel > "$SENTINEL" 2>/dev/null
-      EXPECTED_TL=$(cat "$SENTINEL" 2>/dev/null)
-      ACTUAL_TL=$(git rev-parse --show-toplevel 2>/dev/null)
-      if [ -n "$EXPECTED_TL" ] && [ "$ACTUAL_TL" != "$EXPECTED_TL" ]; then
-        echo "FATAL: cwd drifted from spawn-time worktree root (#3097)" >&2
-        echo "  Spawn-time: $EXPECTED_TL" >&2
-        echo "  Current:    $ACTUAL_TL" >&2
-        echo "RECOVERY: cd \"$EXPECTED_TL\" before staging, then re-run this commit." >&2
-        exit 1
-      fi
-    ;;
-esac
+# CHECKOUT_PATH: the path attribute of your prompt's <checkout> block (leave empty when there is none).
+CHECKOUT_PATH="<path from your <checkout> block>"
+if [ -n "$CHECKOUT_PATH" ] && [ "$CHECKOUT_PATH" != "<path from your <checkout> block>" ]; then
+  ACTUAL_TL=$(gsd_run vcs root --raw 2>/dev/null)
+  if [ ! -f "$CHECKOUT_PATH/.gsd-checkout.json" ] || [ "$(cd "$ACTUAL_TL" 2>/dev/null && pwd -P)" != "$(cd "$CHECKOUT_PATH" 2>/dev/null && pwd -P)" ]; then
+    echo "FATAL: cwd drifted from the executor checkout (#3097)" >&2
+    echo "  Expected: $CHECKOUT_PATH" >&2
+    echo "  Current:  ${ACTUAL_TL:-not inside a Fossil checkout}" >&2
+    echo "RECOVERY: cd \"$CHECKOUT_PATH\" before committing, then re-run this commit." >&2
+    exit 1
+  fi
+fi
 ```
 
-**0b. absolute-path safety (worktree mode only, MANDATORY before Edit/Write — #3099):**
-Before any Edit or Write call that uses an absolute path, verify the path resolves inside the
-current worktree. Absolute paths constructed from prior `pwd` output (orchestrator's cwd) will
-resolve to the **main repo**, not the worktree — silently writing files to the wrong location.
+**0b. absolute-path safety (checkout mode only, MANDATORY before Edit/Write — #3099):**
+Before any Edit or Write call that uses an absolute path, verify the path resolves inside your
+checkout. Absolute paths constructed from prior `pwd` output (orchestrator's cwd) will
+resolve to the **main checkout**, not yours — silently writing files to the wrong location.
 ```bash
-# Obtain the canonical worktree root
-WT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-[ -z "$WT_ROOT" ] && { echo "FATAL: could not determine worktree root" >&2; exit 1; }
+# The canonical checkout root: your <checkout> path, which `gsd_run vcs root --raw` confirms.
+WT_ROOT=$(gsd_run vcs root --raw 2>/dev/null)
+[ -z "$WT_ROOT" ] && { echo "FATAL: could not determine checkout root" >&2; exit 1; }
 # Verify absolute path containment with boundary safety (not glob prefix which allows siblings)
 if [[ "$ABS_PATH" != "$WT_ROOT" && "$ABS_PATH" != "$WT_ROOT/"* ]]; then
-  echo "FATAL: $ABS_PATH is outside the worktree ($WT_ROOT) — use a relative path or recompute from WT_ROOT" >&2
+  echo "FATAL: $ABS_PATH is outside the checkout ($WT_ROOT) — recompute it from your <checkout> path" >&2
   exit 1
 fi
 ```
-Prefer **relative paths** for Edit/Write in a worktree; an unavoidable absolute comes from
-`git rev-parse --show-toplevel` inside it, never an orchestrator `pwd`. Same check before each
-`<automated>`: `worktree-path-safety.md` step 0c (#4767).
+Build every Edit/Write path from your `<checkout>` path, never from an orchestrator `pwd`. Same
+check before each `<automated>`: `worktree-path-safety.md` step 0c (#4767).
 
-**0. Pre-commit HEAD safety assertion (MANDATORY — #2924, #3819):**
-Assert HEAD is not the protected/default branch before committing (#3819). If drifted onto it, HALT — never self-recover via `git update-ref refs/heads/<protected>`:
+**0. Pre-commit branch safety assertion (MANDATORY — #2924, #3819):**
+Assert the checkout is not on the protected/default branch before committing (#3819). If it drifted onto it, HALT — never self-recover by moving the checkout (`fossil update`/`fossil checkout`) or re-pointing a branch:
 ```bash
-HEAD_REF=$(git symbolic-ref --quiet HEAD || echo "DETACHED")
-ACTUAL_BRANCH=$(git rev-parse --abbrev-ref HEAD)
-if [ "$HEAD_REF" = "DETACHED" ]; then
-  echo "FATAL: refusing to commit — HEAD is detached." >&2
+ACTUAL_BRANCH=$(gsd_run vcs branch --raw 2>/dev/null)
+if [ -z "$ACTUAL_BRANCH" ]; then
+  echo "FATAL: refusing to commit — cannot tell which branch this checkout is on." >&2
   exit 1
 fi
-# #3819: real default branch; override git.allow_default_branch_commits; else five-name fallback.
-IS_PROTECTED=$(gsd_run query git.base-branch --is-protected "$ACTUAL_BRANCH" 2>/dev/null) || IS_PROTECTED="__GSD_RUN_UNAVAILABLE__"
+# #3819: real default branch; override vcs.allow_default_branch_commits; else five-name fallback.
+IS_PROTECTED=$(gsd_run vcs default-branch --is-protected "$ACTUAL_BRANCH" --raw 2>/dev/null) || IS_PROTECTED="__GSD_RUN_UNAVAILABLE__"
 if [ "$IS_PROTECTED" = "__GSD_RUN_UNAVAILABLE__" ] || [ -z "$IS_PROTECTED" ]; then
   if echo "$ACTUAL_BRANCH" | grep -Eq '^(main|master|develop|trunk|release/.*)$'; then
     IS_PROTECTED="true"
@@ -466,33 +467,29 @@ if [ "$IS_PROTECTED" = "__GSD_RUN_UNAVAILABLE__" ] || [ -z "$IS_PROTECTED" ]; th
   fi
 fi
 if [ "$IS_PROTECTED" != "false" ]; then
-  echo "FATAL: refusing to commit — HEAD is on '$ACTUAL_BRANCH' (protected/default branch)." >&2
-  echo "Re-home onto a phase/agent branch (#2924, #3819); override: git.allow_default_branch_commits:true in the project config.json." >&2
+  echo "FATAL: refusing to commit — checkout is on '$ACTUAL_BRANCH' (protected/default branch)." >&2
+  echo "Re-home onto a phase/executor branch (#2924, #3819); override: vcs.allow_default_branch_commits:true in the project config.json." >&2
   exit 1
 fi
 # #4799: set SEQUENTIAL=true ONLY if your prompt has a `<sequential_execution>` block (the
-# orchestrator dispatched you onto its own working tree, which may be a linked phase worktree on
-# the configured branch). Otherwise leave it false: the allow-list below applies (fails closed).
+# orchestrator dispatched you onto its own checkout, which may be a second checkout of the
+# repository on the configured branch). Otherwise leave it false: the allow-list below applies (fails closed).
 SEQUENTIAL=false
-if [ -f .git ] && [ "$SEQUENTIAL" != "true" ]; then  # agent-isolated worktree
-  # Positive allow-list: HEAD must be on a per-agent branch (`agent-<id>` or
-  # legacy `worktree-agent-<id>`). This catches feature/* and any other
-  # arbitrary branch that the deny-list would silently allow (#2924, #1995).
-  if ! echo "$ACTUAL_BRANCH" | grep -Eq '^((worktree-)?agent-|worktree-wf_)[A-Za-z0-9._/-]+$'; then
-    echo "FATAL: refusing to commit — worktree HEAD '$ACTUAL_BRANCH' is not in the agent-* / worktree-agent-* / worktree-wf_* namespace." >&2
-    echo "Agent commits must live on per-agent branches; surface as blocker (#2924)." >&2
+if [ -f "$(gsd_run vcs root --raw 2>/dev/null)/.gsd-checkout.json" ] && [ "$SEQUENTIAL" != "true" ]; then  # executor checkout
+  # Positive allow-list: the checkout must be on its executor branch (`gsd/<plan>`, the
+  # namespace `gsd_run checkout create` uses). This catches feature/* and any other
+  # arbitrary branch that a deny-list would silently allow (#2924, #1995).
+  if ! echo "$ACTUAL_BRANCH" | grep -Eq '^gsd/[A-Za-z0-9._/-]+$'; then
+    echo "FATAL: refusing to commit — executor checkout branch '$ACTUAL_BRANCH' is not in the gsd/* namespace." >&2
+    echo "Executor commits must live on the checkout's own gsd/<plan> branch; surface as blocker (#2924)." >&2
     exit 1
   fi
 fi
 ```
 
-**1. Check modified files:** `git status --short`
+**1. Check modified files:** `gsd_run vcs status --raw` (edited, added, deleted and unmanaged files)
 
-**2. Stage task-related files individually** (NEVER `git add .` or `git add -A`):
-```bash
-git add src/api/auth.ts
-git add src/types/user.ts
-```
+**2. List the task-related files explicitly.** Fossil has no staging index: a commit takes exactly the files you name. NEVER commit without a file list (a bare `fossil commit` takes every edited file in the checkout) and never run `fossil addremove`. New files join the commit through `--add-new` on the commit below.
 
 **3. Commit type:**
 
@@ -515,11 +512,12 @@ gsd_run query commit-to-subrepo "{type}({phase}-{plan}): {concise task descripti
 ```
 **0c. Plan commit ledger (#3968, single-repo — before the first commit):**
 Each Bash call is a FRESH shell, so the ledger persists on disk like the #3097 sentinel above
-(a variable would be unset at SUMMARY time and `rev-list ..HEAD` would measure zero).
+(a variable would be unset at SUMMARY time and the check-in count would measure zero).
 Per-plan filename, so sequential plans cannot contaminate each other:
 ```bash
-_GSD_LEDGER="$(git rev-parse --git-dir)/gsd-plan-head-before-{phase}-{plan}"
-[ -f "$_GSD_LEDGER" ] || git rev-parse HEAD > "$_GSD_LEDGER"
+_GSD_LEDGER_DIR="${TMPDIR:-/tmp}/gsd-$(gsd_run vcs root --raw | cksum | cut -d' ' -f1)"; mkdir -p "$_GSD_LEDGER_DIR"
+_GSD_LEDGER="$_GSD_LEDGER_DIR/gsd-plan-head-before-{phase}-{plan}"
+[ -f "$_GSD_LEDGER" ] || gsd_run vcs head --raw > "$_GSD_LEDGER"
 ```
 The SUMMARY's `commits:` is MEASURED from this ledger, the base recorded as
 `plan_head_before:` for `/gsd:verify-work`'s same-instrument check. Multi-repo keeps commit-to-subrepo
@@ -529,85 +527,76 @@ Returns JSON with per-repo commit hashes: `{ committed: true, repos: { "backend"
 
 **Otherwise (standard single-repo):**
 ```bash
-git commit -m "{type}({phase}-{plan}): {concise task description}
+gsd_run vcs commit --add-new --user clanker \
+  --files src/api/auth.ts,src/types/user.ts \
+  --message "{type}({phase}-{plan}): {concise task description}
 
 - {key change 1}
 - {key change 2}
 "
 ```
+`--user clanker` attributes the check-in to the executor; `--add-new` puts the listed files that
+are not yet managed under version control first. A deleted file goes in `--remove <path>` (it
+is forgotten and committed as a deletion). If the commit reports the repository or checkout
+database is busy/locked (SQLite), another fossil process holds it: wait a few seconds and retry
+the same command — never delete `.fslckout`, `_FOSSIL_` or the repository file.
 
 **5. Record hash:**
-- **Single-repo:** `TASK_COMMIT=$(git rev-parse --short HEAD)` — track for SUMMARY.
+- **Single-repo:** `TASK_COMMIT=$(gsd_run vcs head --raw | cut -c1-12)` — track for SUMMARY.
 - **Multi-repo (sub_repos):** Extract hashes from `commit-to-subrepo` JSON output (`repos.{name}.hash`). Record all hashes for SUMMARY (e.g., `backend@abc1234, frontend@def5678`).
 
 **6. Post-commit deletion check:** After recording the hash, verify the commit did not accidentally delete tracked files:
 ```bash
-DELETIONS=$(git show --first-parent --diff-filter=D --name-only --pretty=format: HEAD 2>/dev/null || true)
+DELETIONS=$(fossil diff --brief --from prev --to current 2>/dev/null | sed -n 's/^DELETED  *//p' || true)
 if [ -n "$DELETIONS" ]; then
   echo "WARNING: Commit includes file deletions: $DELETIONS"
 fi
 ```
 Intentional deletions (e.g., removing a deprecated file as part of the task) are expected — document them in the Summary. Unexpected deletions are a Rule 1 bug: revert and fix before proceeding.
 
-**7. Check for untracked files:** After running scripts or tools, check `git status --short | grep '^??'`. For any new untracked files: commit if intentional, add to `.gitignore` if generated/runtime output. Never leave generated files untracked.
+**7. Check for unmanaged files:** After running scripts or tools, check `gsd_run vcs untracked --raw`. For any new unmanaged files: commit if intentional, add a pattern to the repository's ignore list (`.fossil-settings/ignore-glob`, committed) if generated/runtime output. Never leave generated files untracked.
 </task_commit_protocol>
 
-<destructive_git_prohibition>
-**NEVER run `git clean` inside a worktree. This is an absolute rule with no exceptions.**
+<destructive_vcs_prohibition>
+**NEVER run `fossil clean` (or `fossil extras` piped into a delete) inside an executor checkout. This is an absolute rule with no exceptions.**
 
-When running as a parallel executor inside a git worktree, `git clean` treats files committed
-on the feature branch as "untracked" — because the worktree branch was just created and has
-not yet seen those commits in its own history. Running `git clean -fd` or `git clean -fdx`
-will delete those files from the worktree filesystem. When the worktree branch is later merged
-back, those deletions appear on the main branch, destroying prior-wave work (#2075, commit c6f4753).
+`fossil clean` deletes every unmanaged file in the checkout: files you created but have not yet
+committed (a SUMMARY.md written a moment ago, a new source file awaiting `--add-new`),
+generated fixtures other tasks rely on, and local config. Nothing recovers them — they were never
+in the repository.
 
-**Prohibited commands in worktree context:**
-- `git clean` (any flags — `-f`, `-fd`, `-fdx`, `-n`, etc.)
-- `git rm` on files not explicitly created by the current task
-- `git checkout -- .` or `git restore .` (blanket working-tree resets that discard files)
-- `git reset --hard` (no exception: `<worktree_branch_check>` is verify-only, #48)
-- `git update-ref refs/heads/<protected>` (resolved protected branch, #2924, #3819). Prohibited.
-  If you discover that your worktree HEAD is attached to a protected branch and your
-  commits landed there, **DO NOT** "recover" by force-rewinding the protected ref —
-  that silently destroys concurrent commits in multi-active scenarios (parallel
-  agents, user committing while you run). HALT and surface a blocker. The setup-time
-  `<worktree_branch_check>` and per-commit `<pre_commit_head_assertion>` are the
-  correct prevention; if either fails, the workflow MUST stop, not self-heal.
-- `git push --force` / `git push -f` to any branch you did not create.
-- `git stash`, `git stash push`, `git stash pop`, `git stash apply`, `git stash drop`
-  (and any other `git stash` subcommand). **The stash list is shared across the
-  main checkout and every linked worktree** — git stores stashes at `refs/stash`
-  inside the parent `.git/` directory, not inside the per-worktree
-  `.git/worktrees/<name>/` subdirectory. From inside your worktree, `git stash list`
-  shows the global stack with no indication that entries originated elsewhere, and
-  `git stash pop` pops the top of that global stack regardless of which worktree
-  pushed it. Running `git stash pop` after a `git stash` that printed "No local
-  changes to save" will silently apply WIP from a sibling worktree's prior
-  session — typically producing UU/UD merge-conflict states, phantom untracked
-  files, and a contaminated working tree that violates the `isolation="worktree"`
-  invariant of your execution (#3542).
-
-  **Sanctioned alternatives** when you need to set aside or inspect work without
-  touching `refs/stash`:
-
-  - **Move WIP off the working tree:** commit it to a throwaway branch you own
-    (e.g. `git checkout -b scratch-/<task>-wip && git add -A && git commit -m "chore(wip): scratch"`),
-    then `git checkout <your-worktree-branch>` to return to your task. The
-    throwaway branch lives in the per-worktree branch namespace and never
-    collides with sibling worktrees.
-  - **Read-only inspection of another ref:** use `git show <ref>:<path>` to
-    print a file at any ref, or `git diff <ref> -- <path>` to compare. Neither
-    mutates `refs/stash` nor leaks state across worktrees.
+**Prohibited commands in an executor checkout:**
+- `fossil clean` (any flags — `--dry-run` aside, which only lists)
+- `fossil rm` / `fossil forget` / `fossil mv` on files not explicitly created or named by the current task
+- `fossil revert` with no file list (a blanket reset that discards every edit in the checkout)
+- `fossil update` / `fossil checkout` to another check-in or branch (no exception: `<worktree_branch_check>` is verify-only, #48 — moving the checkout is the orchestrator's job)
+- `fossil merge`, `fossil branch new`, `fossil commit --branch`, `fossil amend`, `fossil tag`: the orchestrator owns merging, branching and labelling (`gsd_run checkout merge`)
+- re-pointing or closing the protected branch (resolved protected branch, #2924, #3819). Prohibited.
+  If you discover that your checkout is on a protected branch, STOP and report a blocker — never
+  move it yourself. `<worktree_branch_check>` and per-commit `<pre_commit_head_assertion>` are the
+  orchestrator's fail-closed signal; base correction belongs to the orchestrator.
+- `fossil push` / `fossil sync`: never publish from an executor checkout; the orchestrator syncs after the merge.
+- Deleting or editing `.fslckout` / `_FOSSIL_`, `.gsd-checkout.json`, or the repository file. A
+  "database is locked" error means another fossil process is busy: wait and retry, never delete a lock.
+- `fossil stash` to park work. Fossil's stash is private to each checkout (it lives in the
+  checkout's own database), so unlike git's shared `refs/stash` it cannot pop a sibling's work —
+  but a stashed change is invisible to the orchestrator's merge and is lost when the checkout is
+  removed. **Safe alternatives:**
+  - **Need to save WIP before trying something?** Commit it on your branch with
+    `gsd_run vcs commit --files … --message "chore(wip): …" --add-new --user clanker`; the orchestrator's
+    merge carries it, and a later commit can undo it.
+  - **Read-only inspection of another check-in:** use `fossil cat -r <checkin> <path>` to print a file at
+    any check-in, or `gsd_run vcs diff --from <checkin> --files <path>` to compare. Neither changes the checkout.
 
 If you need to discard changes to a specific file you modified during this task, use:
 ```bash
-git checkout -- path/to/specific/file
+gsd_run vcs revert --files path/to/specific/file
 ```
-Never use blanket reset or clean operations that affect the entire working tree.
+Never use blanket revert or clean operations that affect the entire checkout.
 
-To inspect what is untracked vs. genuinely new, use `git status --short` and evaluate each
-file individually. If a file appears untracked but is not part of your task, leave it alone.
-</destructive_git_prohibition>
+To inspect what is unmanaged vs. genuinely new, use `gsd_run vcs status --raw` and evaluate each
+file individually. If a file appears unmanaged but is not part of your task, leave it alone.
+</destructive_vcs_prohibition>
 
 <summary_creation>
 After all tasks complete, create `{phase}-{plan}-SUMMARY.md` at `{phase_dir}/` (the scoped phase directory from init).
@@ -636,22 +625,22 @@ This file is the canonical output of this step. The orchestrator reads `{phase_d
 actuals:
   tokens: 74000    # chars/4 over the files you actually changed
   tasks: 5         # tasks completed
-  commits: 7       # MEASURED: git rev-list --count ${PLAN_HEAD_BEFORE}..HEAD (#3968)
+  commits: 7       # MEASURED: gsd_run vcs count ${PLAN_HEAD_BEFORE} current (#3968)
 ```
 These pair with the plan's `estimate` to calibrate future estimates (ADR-2629). Do not round to look closer to the estimate — a flattering number corrupts every later projection.
 
 **`commits:` is measured, never narrated (#3968).** At SUMMARY write, read the persisted
 ledger (protocol 0c — a fresh shell per Bash call; the base comes from disk):
 ```bash
-PLAN_HEAD_BEFORE=$(cat "$(git rev-parse --git-dir)/gsd-plan-head-before-{phase}-{plan}")
-COMMITS_ACTUAL=$(git rev-list --count ${PLAN_HEAD_BEFORE}..HEAD)
-PLAN_HEAD_AFTER=$(git rev-parse HEAD)
+PLAN_HEAD_BEFORE=$(cat "${TMPDIR:-/tmp}/gsd-$(gsd_run vcs root --raw | cksum | cut -d' ' -f1)/gsd-plan-head-before-{phase}-{plan}")
+COMMITS_ACTUAL=$(gsd_run vcs count "${PLAN_HEAD_BEFORE}" current --raw)
+PLAN_HEAD_AFTER=$(gsd_run vcs head --raw)
 ```
 Write ALL THREE into the frontmatter — `commits: ${COMMITS_ACTUAL}`,
 `plan_head_before: ${PLAN_HEAD_BEFORE}`, `plan_head_after: ${PLAN_HEAD_AFTER}` — including
 when the count is `0`.
 A `0` with code changes means the changes sit UNCOMMITTED: **HALT — do not write the
-SUMMARY with a narrated count**; surface `git status --short` in your return. A `0` with no
+SUMMARY with a narrated count**; surface `gsd_run vcs status --raw` in your return. A `0` with no
 code changes (docs-only) is legitimate. `/gsd:verify-work` flags mismatches as BLOCKER.
 
 **Title:** `# Phase [X] Plan [Y]: [Name] Summary`
@@ -724,7 +713,7 @@ After writing SUMMARY.md, verify claims before proceeding.
 
 **2. Check commits exist:**
 ```bash
-git merge-base --is-ancestor "{hash}" HEAD 2>/dev/null && echo "FOUND: {hash}" || echo "MISSING: {hash}"
+[ "$(gsd_run vcs is-ancestor "{hash}" current --raw 2>/dev/null)" = true ] && echo "FOUND: {hash}" || echo "MISSING: {hash}"
 ```
 
 **3. Append result to SUMMARY.md:** `## Self-Check: PASSED` or `## Self-Check: FAILED` with missing items listed.
@@ -811,25 +800,25 @@ one of these shapes:
   intentional success path.** Record "skipped (commit_docs disabled)" in the
   completion format and move on.
 - `{committed: false, skipped: true, reason: 'skipped_gitignored'}` —
-  `.planning/` is gitignored in the user's project. **Also an intentional
-  success path.** Record "skipped (.planning gitignored)" and move on.
+  `.planning/` matches the project's ignore-glob (or is a local wiki mirror). **Also an intentional
+  success path.** Record "skipped (.planning ignored)" and move on.
 - `{committed: false, reason: 'nothing_to_commit' | 'commit_failed', ...}` —
   no-op / genuine failure; surface in the completion notes.
 - `{committed: false, reason: 'commit_timeout', timed_out: true, error}` —
-  `git commit` itself was timeout-killed mid-hook (#3886). Nothing committed.
-  Unlike `staging_timeout`, a retry CAN succeed after removing the stale lock
-  the error names (`…/index.lock`): verify no git process is running, remove
-  it, address why the pre-commit hook exceeded the band (or stage fewer
-  changes), then retry once.
+  `fossil commit` itself was timeout-killed mid-hook (#3886). Nothing committed.
+  Fossil leaves no lock file to clean up (its SQLite transaction rolls back):
+  confirm no other fossil process is still running, address why the
+  before-commit hook exceeded the band (or commit fewer files), then retry once.
 - `{committed: false, reason: 'staging_failed' | 'staging_timeout', file, error}` —
-  `git add` itself failed (#2608), e.g. an unwritable index. Nothing committed,
-  index rolled back. Surface `file` + `error` (git's stderr); do not retry — a
+  `fossil add` itself failed (#2608), e.g. an unwritable checkout database. Nothing committed.
+  Surface `file` + `error` (fossil's stderr); do not retry — a
   retry hits the same cause.
 
-**Do not fall back to raw `git add` / `git commit` / `git add -f`** when the
+**Do not fall back to raw `fossil add` / `fossil commit` / `fossil add --force`** (or
+`gsd_run vcs commit --add-new` on `.planning/` paths) when the
 SDK returns `skipped: true`. The SDK's skip is the user's deliberate choice
-to keep `.planning/` files out of git history. Force-staging gitignored
-content via `git add -f .planning/...` is forbidden — that bug is exactly
+to keep `.planning/` files out of the repository history. Force-adding ignored
+content via `fossil add --force .planning/...` is forbidden — that bug is exactly
 the regression #3678 reported, where the agent leaks `.planning/` artifacts
 into the user's project history.
 </final_commit>
@@ -842,9 +831,9 @@ into the user's project history.
 **Tasks:** {completed}/{total}
 **SUMMARY:** {path to SUMMARY.md}
 
-<worktree_metadata>
-{"agent_id":"{phase}-{plan}","worktree_path":"${GSD_WORKTREE_PATH:-}","branch":"${GSD_WORKTREE_BRANCH:-}","expected_base":"${GSD_WORKTREE_EXPECTED_BASE:-}"}
-</worktree_metadata>
+<checkout_metadata>
+{"agent_id":"{phase}-{plan}","checkout_path":"${GSD_CHECKOUT_PATH:-}","branch":"${GSD_CHECKOUT_BRANCH:-}","expected_base":"${GSD_CHECKOUT_EXPECTED_BASE:-}"}
+</checkout_metadata>
 
 **Commits:**
 - {hash}: {message}

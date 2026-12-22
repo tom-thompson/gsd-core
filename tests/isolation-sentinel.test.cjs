@@ -16,14 +16,14 @@
  * test) runs against the REAL, already-built dev tree, where
  * ensureRuntimeBuild() is a fast successful no-op — removing the seam call
  * there would not change that test's outcome either, since the next require
- * (worktree-safety.cjs) would resolve identically either way.
+ * (project-context.cjs) would resolve identically either way.
  *
  * This file closes that gap. Rather than a real tsc build (which would need
  * this repo's own node_modules/typescript to be reachable from a throwaway
  * fixture root, or a directory symlink into it — the latter a privileged,
  * CI-unsafe operation on Windows per tests/ensure-runtime-build.test.cjs's own
- * comment), it substitutes the THREE modules resolveSentinelRoot requires
- * (the seam itself, worktree-safety.cjs, project-root.cjs) via require.cache,
+ * comment), it substitutes the TWO modules resolveSentinelRoot requires
+ * (the seam itself, project-context.cjs) via require.cache,
  * keyed by their real resolved absolute paths. This directly OBSERVES whether
  * the seam call ran (a spy counter), rather than inferring it from a return
  * value that a missing call could coincidentally also produce — and never
@@ -34,7 +34,7 @@
  * Mutation check performed while authoring this test (not re-run on every CI
  * pass — see the assertions' own doc comments): removing the two-line seam
  * call from resolveSentinelRoot makes `seamCalls` stay 0 and
- * `worktreeSafetyCalls` become 1 (the fake, reachable stub now answers), so
+ * `projectContextCalls` become 1 (the fake, reachable stub now answers), so
  * this test fails exactly when the fix regresses.
  */
 
@@ -45,13 +45,13 @@ const path = require('node:path');
 const os = require('node:os');
 const { cleanup, runGsdTools } = require('./helpers.cjs');
 const fc = require('./helpers/fast-check-setup.cjs');
-const { createFixture } = require('./fixtures/index.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..');
 const SENTINEL_MODULE_PATH = path.join(REPO_ROOT, 'hooks', 'lib', 'isolation-sentinel.js');
 const SEAM_PATH = require.resolve(path.join(REPO_ROOT, 'gsd-core', 'bin', 'ensure-runtime-build.cjs'));
-const WORKTREE_SAFETY_PATH = require.resolve(path.join(REPO_ROOT, 'gsd-core', 'bin', 'lib', 'worktree-safety.cjs'));
-const PROJECT_ROOT_PATH = require.resolve(path.join(REPO_ROOT, 'gsd-core', 'bin', 'lib', 'project-root.cjs'));
+const PROJECT_CONTEXT_PATH = require.resolve(path.join(REPO_ROOT, 'gsd-core', 'bin', 'lib', 'project-context.cjs'));
 const SENTINEL_RESOLVED = require.resolve(SENTINEL_MODULE_PATH);
 
 /** Minimal shape Node's Module cache expects; only `.exports` is read by require(). */
@@ -62,21 +62,18 @@ function fakeModule(filename, exportsObj) {
 describe('hooks/lib/isolation-sentinel.js: resolveSentinelRoot self-heal reachability (#3582 review finding 1a)', () => {
   test('the seam call fires — and short-circuits the downstream requires — when .planning is not directly under cwd', (t) => {
     const savedSeam = require.cache[SEAM_PATH];
-    const savedWorktreeSafety = require.cache[WORKTREE_SAFETY_PATH];
-    const savedProjectRoot = require.cache[PROJECT_ROOT_PATH];
+    const savedProjectContext = require.cache[PROJECT_CONTEXT_PATH];
     const savedSentinel = require.cache[SENTINEL_RESOLVED];
 
     t.after(() => {
       const restore = (key, saved) => { if (saved) require.cache[key] = saved; else delete require.cache[key]; };
       restore(SEAM_PATH, savedSeam);
-      restore(WORKTREE_SAFETY_PATH, savedWorktreeSafety);
-      restore(PROJECT_ROOT_PATH, savedProjectRoot);
+      restore(PROJECT_CONTEXT_PATH, savedProjectContext);
       restore(SENTINEL_RESOLVED, savedSentinel);
     });
 
     let seamCalls = 0;
-    let worktreeSafetyCalls = 0;
-    let projectRootCalls = 0;
+    let projectContextCalls = 0;
 
     class FakeRuntimeBuildError extends Error {}
     require.cache[SEAM_PATH] = fakeModule(SEAM_PATH, {
@@ -86,20 +83,14 @@ describe('hooks/lib/isolation-sentinel.js: resolveSentinelRoot self-heal reachab
         throw new FakeRuntimeBuildError('fake cold-tree build failure (#3582 reachability test)');
       },
     });
-    require.cache[WORKTREE_SAFETY_PATH] = fakeModule(WORKTREE_SAFETY_PATH, {
-      resolveWorktreeRoot: () => {
-        worktreeSafetyCalls += 1;
-        return { root: 'SHOULD-NOT-BE-REACHED' };
-      },
-    });
-    require.cache[PROJECT_ROOT_PATH] = fakeModule(PROJECT_ROOT_PATH, {
-      findProjectRoot: () => {
-        projectRootCalls += 1;
-        return 'SHOULD-NOT-BE-REACHED';
+    require.cache[PROJECT_CONTEXT_PATH] = fakeModule(PROJECT_CONTEXT_PATH, {
+      resolveProjectContext: () => {
+        projectContextCalls += 1;
+        return { projectRoot: 'SHOULD-NOT-BE-REACHED' };
       },
     });
     // Fresh require of isolation-sentinel.js itself — not strictly required
-    // (its own three requires live inside the function body and are
+    // (its own two requires live inside the function body and are
     // re-evaluated on every call regardless of module-cache state), but keeps
     // this test independent of whatever load order other files in the same
     // worker already forced.
@@ -117,13 +108,12 @@ describe('hooks/lib/isolation-sentinel.js: resolveSentinelRoot self-heal reachab
     const result = resolveSentinelRoot(cwd);
 
     assert.equal(seamCalls, 1, 'ensureRuntimeBuild() must be called exactly once when .planning is not directly under cwd');
-    assert.equal(worktreeSafetyCalls, 0, 'a thrown RuntimeBuildError must short-circuit before resolveWorktreeRoot is ever reached');
-    assert.equal(projectRootCalls, 0, 'a thrown RuntimeBuildError must short-circuit before findProjectRoot is ever reached');
+    assert.equal(projectContextCalls, 0, 'a thrown RuntimeBuildError must short-circuit before resolveProjectContext is ever reached');
     assert.equal(result, cwd, 'resolveSentinelRoot degrades to the raw cwd on a build failure, same as any other resolution failure');
   });
 });
 
-// #5624: the hook resolves its root through findProjectRoot, so it inherits the
+// #5624: the hook resolves its root through resolveProjectContext (findProjectRoot), so it inherits the
 // either-spelling `$HOME` stop. A hook with its own walk and a spelled-only
 // stop would answer differently from gsd-tools for this cwd, the #3050 split.
 describe('hooks/lib/isolation-sentinel.js: resolveSentinelRoot stops at a symlinked $HOME (#5624)', () => {
@@ -175,7 +165,7 @@ describe('hooks/lib/isolation-sentinel.js: resolveSentinelRoot stops at a symlin
   });
 });
 
-describe('hooks/lib/isolation-sentinel.js: per-dispatch keyed records (#5682)', () => {
+describe('hooks/lib/isolation-sentinel.js: per-dispatch keyed records (#5682)', { skip: skipUnless('fossil') }, () => {
   const sentinel = require(SENTINEL_MODULE_PATH);
   const { readSentinel, agedNoneGovernsDispatch, sentinelAppliesToDispatch, SENTINEL_STALE_MS, AGED_NONE_MAX_MS, VALID_ISOLATION } = sentinel;
   const guard = require('../hooks/gsd-agent-isolation-guard.js');
@@ -187,20 +177,25 @@ describe('hooks/lib/isolation-sentinel.js: per-dispatch keyed records (#5682)', 
   const A = { phase: '21', plan: '21-13' };
   const B = { phase: '23', plan: '23-15' };
 
+  let fixture;
   let project;
   let savedGsdRuntime;
 
   beforeEach(() => {
     savedGsdRuntime = process.env.GSD_RUNTIME;
     delete process.env.GSD_RUNTIME;
-    project = createFixture({ prefix: 'gsd-5682-', planning: true, git: true, projectDoc: false });
+    // A real Fossil checkout: production project roots are checkouts.
+    fixture = createFossilProject({ prefix: 'gsd-5682-', projectDoc: false });
+    project = fixture.dir;
     fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
   });
   afterEach(() => {
-    cleanup(project);
+    cleanupFossilProject(fixture);
     if (savedGsdRuntime === undefined) delete process.env.GSD_RUNTIME;
     else process.env.GSD_RUNTIME = savedGsdRuntime;
   });
+
+  const fossilEnv = () => ({ FOSSIL_HOME: fixture.home, FOSSIL_USER: fixture.user });
 
   /** Persist one decision through the real `record-dispatch-isolation` CLI writer. */
   function record(root, { isolation, phase, plan, flag }) {
@@ -208,7 +203,7 @@ describe('hooks/lib/isolation-sentinel.js: per-dispatch keyed records (#5682)', 
     if (flag) args.push(`--harness-flag=${flag}`);
     if (phase) args.push('--phase', phase);
     if (plan) args.push('--plan', plan);
-    const result = runGsdTools(args, root);
+    const result = runGsdTools(args, root, fossilEnv());
     assert.ok(result.success, `record-dispatch-isolation failed: ${result.error}`);
     assert.equal(JSON.parse(result.output).recorded, true);
   }
@@ -252,7 +247,7 @@ describe('hooks/lib/isolation-sentinel.js: per-dispatch keyed records (#5682)', 
     assert.equal(read.phase, '21', 'a keyed miss falls through to the legacy record');
     assert.equal(sentinelAppliesToDispatch(read, later), false, 'the legacy logic rejects the foreign phase');
     assert.equal(
-      guard.resolveIsolationState(project, { clock, dispatchIds: later }).isolation,
+      withFossilEnv(fixture, () => guard.resolveIsolationState(project, { clock, dispatchIds: later })).isolation,
       'harness-worktree',
       'the registry fallback governs the later phase, not the earlier phase\'s none',
     );
@@ -331,7 +326,7 @@ describe('hooks/lib/isolation-sentinel.js: per-dispatch keyed records (#5682)', 
     if (flag) args.push(`--harness-flag=${flag}`);
     if (phase) args.push('--phase', phase);
     if (plan) args.push('--plan', plan);
-    const result = runGsdTools(args, root, { GSD_TEST_MODE: '1', GSD_NOW_MS: String(now) });
+    const result = runGsdTools(args, root, { ...fossilEnv(), GSD_TEST_MODE: '1', GSD_NOW_MS: String(now) });
     assert.ok(result.success, `record-dispatch-isolation failed: ${result.error}`);
     assert.equal(JSON.parse(result.output).recorded, true);
   }

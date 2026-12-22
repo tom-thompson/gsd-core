@@ -1,6 +1,6 @@
 # 你的第一个项目
 
-在本教程中，你将安装 GSD Core 并从头构建一个小型命令行待办事项应用——一个阶段、一个 PR、完整的流程循环。完成后，你将至少运行过核心阶段循环中的每一条命令一次，并看到每条命令所生成的规划产物。
+在本教程中，你将安装 GSD Core 并从头构建一个小型命令行待办事项应用——一个阶段、一次合并、完整的流程循环。完成后，你将至少运行过核心阶段循环中的每一条命令一次，并看到每条命令所生成的规划产物。
 
 ---
 
@@ -13,6 +13,7 @@
 ## 前提条件
 
 - **Node.js 18 或更高版本** — `node --version` 应打印 `v18.x.x` 或更高版本。
+- **Fossil 2.29 或更高版本** — `fossil version` 应能在 `PATH` 上运行。`/gsd-new-project` 会在项目目录中没有 Fossil 仓库时自动创建一个。
 - **Claude Code** — 在你想使用的项目目录中打开。
 - 初次安装需要网络连接。
 
@@ -256,17 +257,19 @@ All 3 checks passed. Phase 1 verified.
 /gsd-ship 1
 ```
 
-GSD Core 使用自动生成的正文创建拉取请求。PR 正文始终包含：摘要、变更内容、已解决的需求、验证情况和关键决策。
+GSD Core 提交剩余文件，把工作合并到 `trunk`（使用默认的 `branching_strategy: none` 时工作已经在 `trunk` 上），在配置了远程时运行 `fossil sync`，并更新阶段工单。Fossil 没有拉取请求；合并签入的说明由规划产物自动组装：摘要、变更内容、已解决的需求、验证情况和关键决策。
 
 你将看到：
 
 ```text
-Pull request created: https://github.com/your-org/your-repo/pull/1
+## ✓ Phase 1: Core CLI — Shipped
 
-Title: feat(phase-1): core CLI — add / list / done commands
+Merged: committed on trunk
+Sync: local only — no remote
+Verification: ✓ Passed
 ```
 
-这就是完整的流程——从想法到合并 PR——一个阶段。
+这就是完整的流程——从想法到合并进 trunk——一个阶段。
 
 ---
 

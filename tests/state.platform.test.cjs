@@ -29,31 +29,29 @@ const os = require('node:os');
 const path = require('node:path');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
-describe('readStateHeadFreshness — property invariants (#2573)', () => {
-  const { runGit } = require('./helpers/process-seam.cjs');
+describe('readStateHeadFreshness — property invariants (#2573)', { skip: require('./helpers/bash-probe.cjs').skipUnless('fossil') }, () => {
   const { after } = require('node:test');
   const { cleanup } = require('./helpers.cjs');
+  const { createFossilRepo, cleanupFossilRepo, fossilOrThrow, withFossilEnv } = require('./helpers/fossil-repo.cjs');
   const { readStateHeadFreshness } = require('../gsd-core/bin/lib/state.cjs');
 
   const propDirs = [];
-  after(() => { while (propDirs.length) cleanup(propDirs.pop()); });
+  const repos = [];
+  after(() => {
+    while (propDirs.length) cleanup(propDirs.pop());
+    while (repos.length) cleanupFossilRepo(repos.pop());
+  });
 
-  test('(h) a SYMLINKED project path still resolves — repo pinning compares identity, not spelling', (t) => {
-    // Guard against over-tightening (g). `git rev-parse --show-toplevel` reports
-    // the REAL path while the project root arrives as the caller spelled it, and
-    // those differ routinely: macOS temp dirs (/var/folders → /private/var/folders),
-    // any symlinked checkout, Windows casing. A raw string compare would report a
-    // perfectly normal project as unknown — the inverse of the bug (g) fixes, and
-    // exactly what broke the macOS and Windows CI shards.
-    const realDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2573-symreal-'));
-    propDirs.push(realDir);
-    const g = (argv) => runGit(argv, { cwd: realDir }).stdout;
-    g(['init', '-q']); g(['config', 'user.email', 't@t.com']); g(['config', 'user.name', 'T']);
-    g(['config', 'commit.gpgsign', 'false']);
+  test('(h) a SYMLINKED project path still resolves — checkout pinning compares identity, not spelling', (t) => {
+    // Guard against over-tightening (g). Fossil reports the REAL checkout path
+    // while the project root arrives as the caller spelled it: macOS temp dirs
+    // (/var/folders → /private/var/folders), any symlinked checkout, Windows
+    // casing. A raw string compare would report a normal project as unknown.
+    const repo = createFossilRepo({ prefix: 'gsd-2573-symreal-' });
+    repos.push(repo);
+    const realDir = repo.main;
     fs.mkdirSync(path.join(realDir, '.planning'), { recursive: true });
-    fs.writeFileSync(path.join(realDir, 'a.txt'), 'a\n');
-    g(['add', '-A']); g(['commit', '-q', '-m', 'base']);
-    const head = g(['rev-parse', 'HEAD']).trim();
+    const head = /artifact:\s*([0-9a-f]+)/.exec(fossilOrThrow(repo, ['whatis', 'current']))[1];
 
     const linkDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2573-symlink-')), 'proj');
     propDirs.push(path.dirname(linkDir));
@@ -64,9 +62,9 @@ describe('readStateHeadFreshness — property invariants (#2573)', () => {
       return;
     }
 
-    const r = readStateHeadFreshness(resolveProjectContext(linkDir), head);
+    const r = withFossilEnv(repo, () => readStateHeadFreshness(resolveProjectContext(linkDir), head));
     assert.strictEqual(r.commit_stale, false,
-      'a symlinked project path is the SAME repo — it must resolve, not degrade to unknown');
+      'a symlinked project path is the SAME checkout — it must resolve, not degrade to unknown');
     assert.strictEqual(r.commits_behind, 0);
   });
 });

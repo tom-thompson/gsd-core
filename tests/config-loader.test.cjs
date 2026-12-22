@@ -6,7 +6,7 @@
  * Covers:
  *   - loadConfig defaults when no config.json file exists
  *   - loadConfig merges file values over defaults
- *   - legacy-key normalization (branching_strategy → git.branching_strategy)
+ *   - legacy-key normalization (branching_strategy → vcs.branching_strategy)
  *   - workstream overlay (root → workstream inheritance)
  *   - workstream-null fallback when workstream config is absent
  *   - unknown-key warning dedup (_warnedUnknownConfigKeys deduplications)
@@ -143,7 +143,7 @@ describe('loadConfig — legacy-key normalization', () => {
   beforeEach(() => { tmpDir = makeTempProject(); });
   afterEach(() => { if (tmpDir) cleanup(tmpDir); tmpDir = null; });
 
-  test('top-level branching_strategy is migrated to git.branching_strategy', () => {
+  test('top-level branching_strategy is migrated to vcs.branching_strategy', () => {
     writeConfig(tmpDir, { branching_strategy: 'milestone' });
     const config = loadConfig(stubProjectContext(tmpDir));
     assert.equal(config.branching_strategy, 'milestone');
@@ -154,7 +154,7 @@ describe('loadConfig — legacy-key normalization', () => {
     fs.writeFileSync(configPath, JSON.stringify({ branching_strategy: 'phase' }, null, 2), 'utf-8');
     loadConfig(stubProjectContext(tmpDir));
     const onDisk = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
-    assert.equal(onDisk.git?.branching_strategy, 'phase');
+    assert.equal(onDisk.vcs?.branching_strategy, 'phase');
     assert.equal(onDisk.branching_strategy, undefined);
   });
 });
@@ -273,9 +273,9 @@ describe('loadConfig — unknown-key warning dedup', () => {
     );
   });
 
-  // #5231 (ADR-1411): an invalid git.commit_timeout_ms falls back to the default at the commit
+  // #5231 (ADR-1411): an invalid vcs.commit_timeout_ms falls back to the default at the commit
   // sites, so the loader reports it once per value and leaves the stored value alone.
-  test('#5231: an invalid git.commit_timeout_ms warns once; a valid or absent one stays silent', () => {
+  test('#5231: an invalid vcs.commit_timeout_ms warns once; a valid or absent one stays silent', () => {
     for (const bad of [0, '60000', 3600001, 1.5, null]) {
       assert.equal(configLoader._warnInvalidCommitTimeout(bad, 'label'), true, `${JSON.stringify(bad)} warns`);
       assert.equal(configLoader._warnInvalidCommitTimeout(bad, 'label'), false, `${JSON.stringify(bad)} warns once`);
@@ -286,12 +286,12 @@ describe('loadConfig — unknown-key warning dedup', () => {
     assert.equal(stderrLines.length, 5, 'one stderr write per distinct invalid value');
   });
 
-  test('#5231: loadConfig reports an invalid git.commit_timeout_ms once across loads and keeps the stored value', () => {
-    writeConfig(tmpDir, { git: { commit_timeout_ms: 0 } });
+  test('#5231: loadConfig reports an invalid vcs.commit_timeout_ms once across loads and keeps the stored value', () => {
+    writeConfig(tmpDir, { vcs: { commit_timeout_ms: 0 } });
     assert.equal(loadConfig(stubProjectContext(tmpDir)).commit_timeout_ms, 0);
     loadConfig(stubProjectContext(tmpDir));
     assert.equal(
-      [...configLoader._warnedConfigKeys].filter((k) => k.includes('::git.commit_timeout_ms::')).length,
+      [...configLoader._warnedConfigKeys].filter((k) => k.includes('::vcs.commit_timeout_ms::')).length,
       1,
       'one dedup entry for the invalid value',
     );
@@ -629,14 +629,14 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { createTempProject, cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 
 const { loadConfig } = require('../gsd-core/bin/lib/config-loader.cjs');
 
+// A sub-repo is a child holding a Fossil checkout database; detection reads only its presence.
 function makeSubRepo(parent, name) {
   const dir = path.join(parent, name);
   fs.mkdirSync(dir, { recursive: true });
-  gitOrThrow(['init'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, '.fslckout'), '');
 }
 
 function readConfig(tmpDir) {
@@ -772,12 +772,12 @@ describe('bug #2638 — sub_repos canonical location', () => {
  * is written at the top level of .planning/config.json.
  *
  * Root cause: KNOWN_TOP_LEVEL in core.cjs was built from VALID_CONFIG_KEYS
- * via k.split('.')[0], which turns 'git.branching_strategy' → 'git', not
+ * via k.split('.')[0], which turns 'vcs.branching_strategy' → 'vcs', not
  * 'branching_strategy'. So a config with the legacy top-level shape tripped
  * the unknown-key warning even though core.cjs:485 actively reads the value.
  *
  * Fix (option 3 — self-healing): mirror the multiRepo → planning.sub_repos
- * precedent: graft branching_strategy into fileData.git.branching_strategy
+ * precedent: graft branching_strategy into fileData.vcs.branching_strategy
  * and delete the top-level key, then persist. The KNOWN_TOP_LEVEL list also
  * gains 'branching_strategy' as a deprecated-still-accepted key so the warning
  * never fires even on the first read before the write-back occurs.
@@ -839,7 +839,7 @@ describe('bug-3523 — no warning for legacy top-level branching_strategy', () =
       configPath,
       JSON.stringify({
         branching_strategy: 'phase',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
@@ -861,12 +861,12 @@ describe('bug-3523 — no warning for legacy top-level branching_strategy', () =
       configPath,
       JSON.stringify({
         branching_strategy: 'milestone',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
 
-    // Trigger loadConfig (which runs the migration and writes git.branching_strategy
+    // Trigger loadConfig (which runs the migration and writes vcs.branching_strategy
     // back to disk), then read it with config-get to verify the value is preserved.
     const triggerResult = runWithStderr(['resolve-model', 'planner'], tmpDir);
     assert.equal(
@@ -875,8 +875,8 @@ describe('bug-3523 — no warning for legacy top-level branching_strategy', () =
       `No warning should fire on legacy shape (#3523) — got: ${triggerResult.stderr}`
     );
 
-    // After migration write-back, config-get should find git.branching_strategy.
-    const result = runWithStderr(['config-get', 'git.branching_strategy', '--raw'], tmpDir);
+    // After migration write-back, config-get should find vcs.branching_strategy.
+    const result = runWithStderr(['config-get', 'vcs.branching_strategy', '--raw'], tmpDir);
 
     assert.equal(
       result.status,
@@ -891,7 +891,7 @@ describe('bug-3523 — no warning for legacy top-level branching_strategy', () =
     assert.equal(
       result.stdout.trim(),
       'milestone',
-      `Expected git.branching_strategy to be 'milestone' but got: ${result.stdout}`
+      `Expected vcs.branching_strategy to be 'milestone' but got: ${result.stdout}`
     );
   });
 });
@@ -960,7 +960,7 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
       configPath,
       JSON.stringify({
         branching_strategy: 'phase',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
@@ -968,12 +968,12 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
     // Trigger loadConfig by running a command.
     runWithStderr(['resolve-model', 'planner'], tmpDir);
 
-    // On-disk file should now have git.branching_strategy and no top-level branching_strategy.
+    // On-disk file should now have vcs.branching_strategy and no top-level branching_strategy.
     const onDisk = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     assert.equal(
-      onDisk.git?.branching_strategy,
+      onDisk.vcs?.branching_strategy,
       'phase',
-      'Expected on-disk config.json to have git.branching_strategy = "phase" after migration'
+      'Expected on-disk config.json to have vcs.branching_strategy = "phase" after migration'
     );
     assert.equal(
       onDisk.branching_strategy,
@@ -982,8 +982,8 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
     );
   });
 
-  test('migration does not clobber existing git.branching_strategy', () => {
-    // If git.branching_strategy is already set, the top-level value should
+  test('migration does not clobber existing vcs.branching_strategy', () => {
+    // If vcs.branching_strategy is already set, the top-level value should
     // not overwrite it (nested wins, matching SDK mergeDefaults precedence).
     tmpDir = createTempProject('gsd-3523-no-clobber-');
     const configPath = path.join(tmpDir, '.planning', 'config.json');
@@ -991,7 +991,7 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
       configPath,
       JSON.stringify({
         branching_strategy: 'phase',       // legacy top-level
-        git: {
+        vcs: {
           base_branch: 'main',
           branching_strategy: 'milestone', // canonical nested — must win
         },
@@ -1004,15 +1004,15 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
 
     const onDisk = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     assert.equal(
-      onDisk.git?.branching_strategy,
+      onDisk.vcs?.branching_strategy,
       'milestone',
-      'canonical git.branching_strategy must not be overwritten by legacy top-level key'
+      'canonical vcs.branching_strategy must not be overwritten by legacy top-level key'
     );
     // top-level key should be removed since it was redundant
     assert.equal(
       onDisk.branching_strategy,
       undefined,
-      'top-level branching_strategy should be removed even when git.branching_strategy already set'
+      'top-level branching_strategy should be removed even when vcs.branching_strategy already set'
     );
   });
 
@@ -1025,7 +1025,7 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
       rootConfigPath,
       JSON.stringify({
         branching_strategy: 'phase',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
@@ -1052,9 +1052,9 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
 
     const onDisk = JSON.parse(fs.readFileSync(rootConfigPath, 'utf-8'));
     assert.equal(
-      onDisk.git?.branching_strategy,
+      onDisk.vcs?.branching_strategy,
       'phase',
-      'Expected root config.json to persist git.branching_strategy after workstream load'
+      'Expected root config.json to persist vcs.branching_strategy after workstream load'
     );
     assert.equal(
       onDisk.branching_strategy,
@@ -1062,7 +1062,7 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
       'Expected root config.json to remove top-level branching_strategy after workstream load'
     );
 
-    const rootResult = runWithStderr(['config-get', 'git.branching_strategy'], tmpDir);
+    const rootResult = runWithStderr(['config-get', 'vcs.branching_strategy'], tmpDir);
     assert.equal(
       rootResult.status,
       0,
@@ -1070,7 +1070,7 @@ describe('bug-3523 — option 3 on-disk migration of branching_strategy', () => 
     );
     assert.ok(
       rootResult.stdout.includes('phase'),
-      `Expected migrated root git.branching_strategy to be 'phase' but got: ${rootResult.stdout}`
+      `Expected migrated root vcs.branching_strategy to be 'phase' but got: ${rootResult.stdout}`
     );
   });
 });
@@ -1086,8 +1086,8 @@ describe('bug-3523 — CJS↔SDK contract: both agree on legacy branching_strate
    * We can't import SDK TypeScript here, so we assert on the CJS output and
    * use a snapshot of expected SDK behavior derived from the mergeDefaults
    * source (sdk/src/config.ts:192-218):
-   *   mergeDefaults({ branching_strategy: 'phase', git: { base_branch: 'main' } })
-   *   → git.branching_strategy = 'phase'
+   *   mergeDefaults({ branching_strategy: 'phase', vcs: { base_branch: 'main' } })
+   *   → vcs.branching_strategy = 'phase'
    */
   let tmpDir;
 
@@ -1104,14 +1104,14 @@ describe('bug-3523 — CJS↔SDK contract: both agree on legacy branching_strate
       configPath,
       JSON.stringify({
         branching_strategy: 'phase',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
 
-    // SDK mergeDefaults produces: git.branching_strategy = 'phase'
+    // SDK mergeDefaults produces: vcs.branching_strategy = 'phase'
     // CJS loadConfig must produce the same. Trigger loadConfig first (migration
-    // writes git.branching_strategy to disk), then verify with config-get.
+    // writes vcs.branching_strategy to disk), then verify with config-get.
     const triggerResult = runWithStderr(['resolve-model', 'planner'], tmpDir);
     assert.equal(
       triggerResult.stderr.trim(),
@@ -1119,9 +1119,9 @@ describe('bug-3523 — CJS↔SDK contract: both agree on legacy branching_strate
       `No warning must fire on a standard legacy fixture — got: ${triggerResult.stderr}`
     );
 
-    // After the migration write-back, config-get must find git.branching_strategy = 'phase',
+    // After the migration write-back, config-get must find vcs.branching_strategy = 'phase',
     // matching what the SDK's mergeDefaults would compute.
-    const result = runWithStderr(['config-get', 'git.branching_strategy'], tmpDir);
+    const result = runWithStderr(['config-get', 'vcs.branching_strategy'], tmpDir);
 
     assert.equal(
       result.status,
@@ -1131,11 +1131,11 @@ describe('bug-3523 — CJS↔SDK contract: both agree on legacy branching_strate
     assert.equal(
       result.stderr.trim(),
       '',
-      `No error when reading post-migration git.branching_strategy — got: ${result.stderr}`
+      `No error when reading post-migration vcs.branching_strategy — got: ${result.stderr}`
     );
     assert.ok(
       result.stdout.includes('phase'),
-      `CJS must agree with SDK: git.branching_strategy = 'phase' for legacy fixture. ` +
+      `CJS must agree with SDK: vcs.branching_strategy = 'phase' for legacy fixture. ` +
       `Got: ${result.stdout}`
     );
   });
@@ -1443,7 +1443,7 @@ describe('#4071 the global defaults file produces no shadow warning', () => {
 // The loader is the surface that actually WRITES: a non-empty `normalizations`
 // array marks the config dirty and `platformWriteSync` persists it. Before the
 // fix a config holding `{"git":"main","branching_strategy":"none"}` came back
-// from `normalizeLegacyKeys` as `{"git":{"0":"m","1":"a","2":"i","3":"n",...}}`
+// from `normalizeLegacyKeys` as `{"vcs": {"0":"m","1":"a","2":"i","3":"n",...}}`
 // and that object was written to the user's file — the original `"main"` was
 // unrecoverable afterwards.
 //
@@ -1473,7 +1473,7 @@ describe('regressions — #3760 loader never expands or persists a non-object se
   }
 
   test('loadConfig leaves a string git section untouched on disk', () => {
-    writeConfig(tmpDir, { git: 'main', branching_strategy: 'none' });
+    writeConfig(tmpDir, { vcs: 'main', branching_strategy: 'none' });
     const before = readRawConfig();
 
     let config;
@@ -1497,7 +1497,7 @@ describe('regressions — #3760 loader never expands or persists a non-object se
     // Pre-fix the loader threw a TypeError assigning sub_repos onto the string,
     // and the enclosing catch discarded the user's entire config. It also
     // consumed `multiRepo` and wrote the file back with no diagnostic at all.
-    fs.mkdirSync(path.join(tmpDir, 'sub', '.git'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'sub'), { recursive: true }); fs.writeFileSync(path.join(tmpDir, 'sub', '.fslckout'), '');
     writeConfig(tmpDir, { planning: 'docs', multiRepo: true, model_profile: 'balanced' });
     const before = readRawConfig();
 
@@ -1516,7 +1516,7 @@ describe('regressions — #3760 loader never expands or persists a non-object se
 
   test('multiRepo still migrates normally when the planning section is usable', () => {
     // Negative space: refusing on a bad section must not break the good path.
-    fs.mkdirSync(path.join(tmpDir, 'sub', '.git'), { recursive: true });
+    fs.mkdirSync(path.join(tmpDir, 'sub'), { recursive: true }); fs.writeFileSync(path.join(tmpDir, 'sub', '.fslckout'), '');
     writeConfig(tmpDir, { multiRepo: true });
 
     assert.doesNotThrow(() => { loadConfig(stubProjectContext(tmpDir)); });
@@ -1526,7 +1526,7 @@ describe('regressions — #3760 loader never expands or persists a non-object se
   });
 
   test('loadConfigResolved reports a usable resolution and writes no expanded section', () => {
-    writeConfig(tmpDir, { git: 'main', branching_strategy: 'none' });
+    writeConfig(tmpDir, { vcs: 'main', branching_strategy: 'none' });
     const before = readRawConfig();
 
     let resolution;
@@ -1557,7 +1557,7 @@ describe('regressions — #3760 loader never expands or persists a non-object se
     }
 
     _resetUnusableInputWarningsForTests();
-    writeConfig(tmpDir, { git: 'main', branching_strategy: 'none' });
+    writeConfig(tmpDir, { vcs: 'main', branching_strategy: 'none' });
 
     const first = emissionsDuring(() => { loadConfig(stubProjectContext(tmpDir)); });
     assert.equal(first, 1, 'the operator must be told once');
@@ -1568,15 +1568,15 @@ describe('regressions — #3760 loader never expands or persists a non-object se
 
   test('an already-canonical config is still migrated normally', () => {
     // Negative space: the guard must not suppress a legitimate hoist.
-    writeConfig(tmpDir, { git: { remote: 'origin' }, branching_strategy: 'none' });
+    writeConfig(tmpDir, { vcs: { remote: 'origin' }, branching_strategy: 'none' });
 
     const config = loadConfig(stubProjectContext(tmpDir));
     // Assert on the FILE for the section shape (the loader flattens `git.*` into
     // top-level keys, so the resolved object has no `git` to inspect) and on the
     // resolved value for the projection.
     const onDisk = JSON.parse(readRawConfig());
-    assert.equal(onDisk.git.branching_strategy, 'none', 'a well-formed section must still receive the hoisted key');
-    assert.equal(onDisk.git.remote, 'origin', 'existing section keys must be preserved');
+    assert.equal(onDisk.vcs.branching_strategy, 'none', 'a well-formed section must still receive the hoisted key');
+    assert.equal(onDisk.vcs.remote, 'origin', 'existing section keys must be preserved');
     assert.equal(onDisk.branching_strategy, undefined, 'the stale top-level key is consumed');
     assert.equal(config.branching_strategy, 'none', 'the hoisted value still resolves');
   });
@@ -1896,7 +1896,7 @@ describe('#4071: global defaults merge per key inside a project', () => {
 
   test('a key outside the loader global set stays project-scoped for an adopting reader (no expansion)', () => {
     const { readSmartZoneBudget } = require('../gsd-core/bin/lib/estimate-cli.cjs');
-    writeGlobal({ workflow: { smart_zone_tokens: 54321 }, git: { base_branch: 'trunk' } });
+    writeGlobal({ workflow: { smart_zone_tokens: 54321 }, vcs: { base_branch: 'trunk' } });
     writeProject({ workflow: { smart_zone_tokens: 77777 } });
     const saved = process.env.GSD_HOME;
     process.env.GSD_HOME = home;
@@ -1904,7 +1904,7 @@ describe('#4071: global defaults merge per key inside a project', () => {
       assert.equal(readSmartZoneBudget(resolveProjectContext(proj)), 77777, 'the project value still wins');
       writeProject({ model_profile: 'quality' });
       assert.equal(readSmartZoneBudget(resolveProjectContext(proj)), 100000, 'the global file does not supply workflow.smart_zone_tokens');
-      const result = runGsdTools(['config-get', 'git.base_branch', '--default', 'none', '--raw'], proj, hermeticEnv());
+      const result = runGsdTools(['config-get', 'vcs.base_branch', '--default', 'none', '--raw'], proj, hermeticEnv());
       assert.equal(result.output.trim(), 'none', 'the git namespace never resolves from the global file');
     } finally {
       if (saved === undefined) delete process.env.GSD_HOME; else process.env.GSD_HOME = saved;

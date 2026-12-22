@@ -126,6 +126,6 @@ module.exports = {
       'revert-and-reconfirm must run before a fix is accepted (in the paragraph that names revert-and-reconfirm)')
       .satisfies((text) => hasWord(text.toLowerCase(), 'timeout') || 'no standalone timeout', 'the reference must mention a timeout')
       .satisfies((text) => hasSixtySeconds(text.toLowerCase()) || 'no standalone 60s or 60 seconds', 'the reference must state the 60s npm/Stryker bound')
-      .satisfies((text) => hasWord(text.toLowerCase(), 'git') || 'no standalone git', 'the reference must bound the git subprocess (signal 5) too');
+      .satisfies((text) => hasWord(text.toLowerCase(), 'fossil') || 'no standalone fossil', 'the reference must bound the fossil subprocess (signal 5) too');
   },
 };

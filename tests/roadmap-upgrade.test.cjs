@@ -1,33 +1,53 @@
 'use strict';
 
-const { test, describe, mock } = require('node:test');
+const { test, describe, mock, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { runFossil } = require('./helpers/process-seam.cjs');
+const { FOSSIL_FIXTURE_TIMEOUT_MS } = require('./helpers/fossil-repo.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { createTempDir, cleanup } = require('./helpers.cjs');
+
+const fossilSkip = skipUnless('fossil');
+
+// One isolated FOSSIL_HOME for the file: applyMigration spawns fossil with the
+// inherited env, so it is pinned on process.env for the file's lifetime.
+let fossilHome = null;
+const savedFossilEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+before(() => {
+  fossilHome = createTempDir('roadmap-upgrade-fossil-home-');
+  process.env.FOSSIL_HOME = fossilHome;
+  process.env.FOSSIL_USER = 'gsd-test';
+});
+after(() => {
+  for (const [k, v] of Object.entries(savedFossilEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  if (fossilHome) cleanup(fossilHome);
+});
+
+function fossil(args, cwd) {
+  const r = runFossil(args, { cwd, env: { ...process.env }, timeoutMs: FOSSIL_FIXTURE_TIMEOUT_MS });
+  throwIfFailed(r, `fossil ${args.join(' ')}`);
+  return r.stdout;
+}
 
 const { computeMigrationPlan, applyMigration, rewriteRoadmapLines } = require('../gsd-core/bin/lib/roadmap-upgrade.cjs');
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 
 /**
- * Build a git project whose `.planning/` is GITIGNORED (commit_docs:false) —
- * the condition under which the old `git reset --hard` + `git clean -fd`
- * rollback restored nothing yet still reported "rolled back". #1542.
+ * Build a Fossil project whose `.planning/` is IGNORED (commit_docs:false) —
+ * the condition under which a VCS-based rollback restores nothing yet still
+ * reports "rolled back". #1542.
  */
 function makeGitignoredPlanningProject() {
   const dir = createTempDir('m3-rollback-');
-  fs.writeFileSync(path.join(dir, '.gitignore'), '.planning/\n');
-  fs.writeFileSync(path.join(dir, 'README.md'), '# tracked\n');
-  const git = (argv) => gitOrThrow(argv, { cwd: dir });
-  git(['init']);
-  git(['config', 'user.email', 't@t.t']);
-  git(['config', 'user.name', 't']);
-  git(['config', 'commit.gpgsign', 'false']);
-  git(['add', '-A']);
-  git(['commit', '-m', 'initial']);
+  makeGitignoredPlanningRepo(dir);
 
-  // .planning created AFTER the commit → untracked + gitignored.
+  // .planning created AFTER the commit → unmanaged + ignored.
   const planning = path.join(dir, '.planning');
   fs.mkdirSync(path.join(planning, 'phases', '01-foo'), { recursive: true });
   fs.mkdirSync(path.join(planning, 'phases', '02-bar'), { recursive: true });
@@ -49,7 +69,7 @@ function snapshotPlanning(dir) {
   };
 }
 
-describe('roadmap upgrade rollback (#1542)', () => {
+describe('roadmap upgrade rollback (#1542)', { skip: fossilSkip }, () => {
   test('a mid-migration failure restores .planning even when it is gitignored', (t) => {
     const dir = makeGitignoredPlanningProject();
     t.after(() => cleanup(dir));
@@ -111,19 +131,21 @@ describe('roadmap upgrade rollback (#1542)', () => {
 // zero phase directories on disk got its headings rewritten while config
 // stayed unset. Fixed by activating on `roadmapEdits.length > 0 ||
 // phases.length > 0` for both targets.
+/**
+ * Make `dir` a clean Fossil checkout whose versioned ignore-glob covers
+ * `.planning/` (the repository file lives in `dir` too, so cleanup(dir) removes all).
+ */
 function makeGitignoredPlanningRepo(dir) {
-  fs.writeFileSync(path.join(dir, '.gitignore'), '.planning/\n');
+  fossil(['init', '--admin-user', 'gsd-test', 'repo.fossil'], dir);
+  fossil(['open', 'repo.fossil', '--nosync', '--force'], dir);
+  fs.mkdirSync(path.join(dir, '.fossil-settings'), { recursive: true });
+  fs.writeFileSync(path.join(dir, '.fossil-settings', 'ignore-glob'), '.planning/*\nrepo.fossil\n');
   fs.writeFileSync(path.join(dir, 'README.md'), '# tracked\n');
-  const git = (argv) => gitOrThrow(argv, { cwd: dir });
-  git(['init']);
-  git(['config', 'user.email', 't@t.t']);
-  git(['config', 'user.name', 't']);
-  git(['config', 'commit.gpgsign', 'false']);
-  git(['add', '-A']);
-  git(['commit', '-m', 'initial']);
+  fossil(['add', '--dotfiles', 'README.md', '.fossil-settings/ignore-glob'], dir);
+  fossil(['commit', '-m', 'initial', '--no-warnings', '--nosync', '--hash'], dir);
 }
 
-describe('roadmap upgrade config activation (#4698 Blocker 1)', () => {
+describe('roadmap upgrade config activation (#4698 Blocker 1)', { skip: fossilSkip }, () => {
   test('milestone-prefixed target: headings convert and config is stamped even with zero phase directories', (t) => {
     const dir = createTempDir('m1-headings-only-');
     t.after(() => cleanup(dir));
@@ -173,7 +195,7 @@ describe('roadmap upgrade config activation (#4698 Blocker 1)', () => {
 // ADR-5057 §6 (Phase 13, #5217): every planning-artifact write the migration
 // makes goes through its seam — headings/bullets through the sectionizer,
 // PROJECT.md prose through PlanningDoc, STATE.md through its own write seam.
-describe('roadmap upgrade writes through the planning seams (#5217)', () => {
+describe('roadmap upgrade writes through the planning seams (#5217)', { skip: fossilSkip }, () => {
   const ROADMAP = ['## v1.0: First Milestone', '', '### Phase 1: Foo', '', '### Phase 2: Bar', ''].join('\n');
 
   function setup(prefix, roadmap) {
@@ -339,15 +361,12 @@ describe('roadmap upgrade writes through the planning seams (#5217)', () => {
 });
 
 /**
- * #5048 — applyMigration's clean-tree check moved from a bare `execSync` to the
- * shared `execGit` seam, which is what gets GIT_OPTIONAL_LOCKS=0 there. The
- * trade is that `execGit` reports a timeout, a signal or a spawn failure as
- * `timedOut` / `signal` / `error` with `status ?? 1` and an empty stderr,
- * where `execSync` put the cause on the error it threw. Without branching on
- * those first, every one of them collapses into "git exited 1" and the reason
- * the migration could not start is gone. These rows pin the message per
- * cause; the env half of #5048 is covered in
- * tests/git-optional-locks-parity.test.cjs.
+ * #5048 — applyMigration's clean-tree check goes through vcs.isClean, which
+ * never throws: a timeout, a signal or a spawn failure comes back as a failure
+ * whose reason names the cause. Without that, every one of them collapses into
+ * "exited 1" and the reason the migration could not start is gone. These rows
+ * pin the message per cause. The first fossil spawn is `fossil info` (checkout
+ * discovery), so a faked spawn fails there.
  */
 describe('roadmap-upgrade clean-tree failure reports its cause (#5048)', () => {
   const EMPTY_PLAN = { alreadyMigrated: false, phases: [], roadmapEdits: [], crossRefEdits: [] };
@@ -373,15 +392,15 @@ describe('roadmap-upgrade clean-tree failure reports its cause (#5048)', () => {
     } catch (err) {
       thrown = err;
     }
-    assert.ok(thrown, 'applyMigration resolved despite a failing git status');
+    assert.ok(thrown, 'applyMigration resolved despite a failing fossil status');
     return thrown;
   }
 
   // #5048 review (Minor 8): production never compares elapsed time against the
   // bound, so a stub that models spawnSync's own timeout contract only tests the
-  // stub. What carries information is that the bound handed to git is the bound
-  // the message names.
-  test('a timed-out status says so, and names the bound the seam handed to git', (t) => {
+  // stub. What carries information is that the bound handed to fossil is the
+  // documented 10 s one and that the message says it timed out.
+  test('a timed-out status says so, and the seam handed fossil the 10 s bound', (t) => {
     const childProcess = require('node:child_process');
     const dir = createTempDir('m3-status-bound-');
     const realSpawnSync = childProcess.spawnSync;
@@ -397,7 +416,7 @@ describe('roadmap-upgrade clean-tree failure reports its cause (#5048)', () => {
         stdout: '',
         stderr: '',
         signal: 'SIGTERM',
-        error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+        error: Object.assign(new Error('spawnSync fossil ETIMEDOUT'), { code: 'ETIMEDOUT' }),
       };
     };
     let thrown;
@@ -406,48 +425,46 @@ describe('roadmap-upgrade clean-tree failure reports its cause (#5048)', () => {
     } catch (err) {
       thrown = err;
     }
-    assert.ok(thrown, 'applyMigration resolved despite a failing git status');
-    assert.match(thrown.message, /^git status failed: git status timed out after 10000 ms$/);
-    assert.equal(String(passedTimeout), /after (\d+) ms/.exec(thrown.message)[1], 'the reported bound must be the one handed to git');
+    assert.ok(thrown, 'applyMigration resolved despite a failing fossil status');
+    assert.match(thrown.message, /^fossil status failed: fossil info: timed out$/);
+    assert.equal(passedTimeout, 10000, 'the bound handed to fossil');
   });
 
   test('a signalled status names the signal instead of reporting exit 1', (t) => {
     const thrown = statusFailureThrows(t, { status: null, stdout: '', stderr: '', signal: 'SIGKILL', error: null });
-    assert.match(thrown.message, /^git status failed: git status was killed by SIGKILL$/);
+    assert.match(thrown.message, /^fossil status failed: fossil info: killed by SIGKILL$/);
   });
 
   test('a maxBuffer overflow reports the buffer cause, not a spawn failure and not "killed by SIGTERM"', (t) => {
     // spawnSync shape for stdout over maxBuffer: status null, signal SIGTERM,
     // error.code ENOBUFS. error must win over signal or the cause is dropped,
-    // and the message must not claim git never started — it did run and was
-    // killed for producing more output than the buffer holds.
-    const err = Object.assign(new Error('spawnSync git ENOBUFS'), { code: 'ENOBUFS' });
+    // and the message must not read as a plain signal kill.
+    const err = Object.assign(new Error('spawnSync fossil ENOBUFS'), { code: 'ENOBUFS' });
     const thrown = statusFailureThrows(t, { status: null, stdout: '', stderr: '', signal: 'SIGTERM', error: err });
-    assert.match(thrown.message, /^git status failed: spawnSync git ENOBUFS \(output exceeded the buffer\)$/);
+    assert.match(thrown.message, /^fossil status failed: fossil info: spawnSync fossil ENOBUFS$/);
   });
 
-  test('a git binary that is missing reports the spawn failure, not a bare exit code', (t) => {
-    const err = Object.assign(new Error('spawnSync git ENOENT'), { code: 'ENOENT' });
-    const thrown = statusFailureThrows(t, { status: null, stdout: '', stderr: 'git: not found', signal: null, error: err });
-    // The code is already in the message, so it is not repeated.
-    assert.match(thrown.message, /^git status failed: spawnSync git ENOENT$/);
+  test('a fossil binary that is missing reports the spawn failure, not a bare exit code', (t) => {
+    const err = Object.assign(new Error('spawnSync fossil ENOENT'), { code: 'ENOENT' });
+    const thrown = statusFailureThrows(t, { status: null, stdout: '', stderr: '', signal: null, error: err });
+    assert.match(thrown.message, /^fossil status failed: fossil info: .*(ENOENT|not found)/);
   });
 
-  test('an EPERM kill on kill reports the code, not a claim that git never started', (t) => {
+  test('an EPERM kill on kill reports the code, not a plain signal kill', (t) => {
     // EPERM reaches the error branch with the process already started too, so
     // it must read the same way ENOBUFS does.
-    const err = Object.assign(new Error('spawnSync git EPERM'), { code: 'EPERM' });
+    const err = Object.assign(new Error('spawnSync fossil EPERM'), { code: 'EPERM' });
     const thrown = statusFailureThrows(t, { status: null, stdout: '', stderr: '', signal: 'SIGTERM', error: err });
-    assert.match(thrown.message, /^git status failed: spawnSync git EPERM$/);
+    assert.match(thrown.message, /^fossil status failed: fossil info: spawnSync fossil EPERM$/);
   });
 
-  test('a genuine non-zero exit still surfaces git stderr verbatim', (t) => {
-    const thrown = statusFailureThrows(t, { status: 128, stdout: '', stderr: 'fatal: detected dubious ownership', signal: null, error: null });
-    assert.match(thrown.message, /^git status failed: fatal: detected dubious ownership$/);
+  test('a genuine non-zero exit still surfaces fossil stderr verbatim', (t) => {
+    const thrown = statusFailureThrows(t, { status: 1, stdout: '', stderr: 'current directory is not within an open check-out', signal: null, error: null });
+    assert.match(thrown.message, /^fossil status failed: fossil info: current directory is not within an open check-out$/);
   });
 
   test('a non-zero exit with no stderr falls back to the exit code', (t) => {
     const thrown = statusFailureThrows(t, { status: 2, stdout: '', stderr: '', signal: null, error: null });
-    assert.match(thrown.message, /^git status failed: git exited 2$/);
+    assert.match(thrown.message, /^fossil status failed: fossil info: exit 2$/);
   });
 });

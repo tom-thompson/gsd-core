@@ -1,51 +1,62 @@
 /**
  * Process-contract cases of the phase suite (#6334, ADR-6315 item 16).
  *
- * Phase numbers are allocated across sibling git worktrees, so the subject of
- * these cases is git itself: they build repositories and linked worktrees with
- * real git and assert what `phase add` allocates against them (the `phase add`
- * call is made in this process, as everywhere else; only git is real). The
+ * Phase numbers are allocated across sibling Fossil checkouts, so the subject
+ * of these cases is fossil itself: they build repositories and sibling checkouts
+ * with real fossil and assert what `phase add` allocates against them (the
+ * `phase add` call is made in this process, as everywhere else; only fossil is
+ * real). The
  * rest of the phase suite is tested in-process in tests/phase.test.cjs.
  */
 
 const { test, describe, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow, openCheckout, withFossilEnv } = require('./helpers/fossil-repo.cjs');
 const { runHook, OUTCOME } = require('./helpers/process-seam.cjs');
 const { createFixture, seedPhase } = require('./fixtures/index.cjs');
-const { GIT_TIMEOUT_MS, HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { runGsdTools, createTempProject, cleanup, absPlanningPath } = require('./helpers.cjs');
 
+const fossilSkip = skipUnless('fossil');
+
+/** Put every file under `checkout` under version control and commit it. */
+function commitEverything(repo, message, checkout = repo.main) {
+  fossilOrThrow(repo, ['addremove', '--dotfiles'], checkout);
+  fossilOrThrow(repo, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], checkout);
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
-// phase number allocation across sibling git worktrees (#3849)
+// phase number allocation across sibling Fossil checkouts (#3849)
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('phase add allocation vs sibling git worktrees (#3849)', () => {
-  const activeWorktrees = [];
-  const activeDirs = [];
+describe('phase add allocation vs sibling Fossil checkouts (#3849)', { skip: fossilSkip }, () => {
+  const repos = [];
+  let n = 0;
 
-  function git(args, cwd) {
-    return gitOrThrow(args, { cwd, timeoutMs: GIT_TIMEOUT_MS });
+  /** A Fossil repository; its main checkout is where `phase add` runs. */
+  function newRepo(prefix) {
+    const repo = createFossilRepo({ prefix });
+    repos.push(repo);
+    return repo;
   }
+  const run = (repo, args, cwd = repo.main) => withFossilEnv(repo, () => runGsdTools(args, cwd));
 
-  function initRepo(repoDir) {
+  function initRepo(repo) {
+    const repoDir = repo.main;
     fs.mkdirSync(path.join(repoDir, '.planning', 'phases'), { recursive: true });
     fs.writeFileSync(
       path.join(repoDir, '.planning', 'ROADMAP.md'),
       ['# Roadmap v1.0', '', '### Phase 440: existing thing', '**Goal:** Setup', '', '---', ''].join('\n')
     );
     fs.mkdirSync(path.join(repoDir, '.planning', 'phases', '440-existing-thing'));
-    git(['init', '-b', 'main'], repoDir);
-    git(['config', 'user.email', 'test@example.com'], repoDir);
-    git(['config', 'user.name', 'Test'], repoDir);
-    git(['add', '-A'], repoDir);
-    git(['commit', '-m', 'init'], repoDir);
+    commitEverything(repo, 'init');
   }
 
-  function initBracketRepo(repoDir) {
+  function initBracketRepo(repo) {
+    const repoDir = repo.main;
     fs.mkdirSync(path.join(repoDir, '.planning', 'phases'), { recursive: true });
     fs.writeFileSync(
       path.join(repoDir, '.planning', 'config.json'),
@@ -56,19 +67,18 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
       path.join(repoDir, '.planning', 'ROADMAP.md'),
       '# Roadmap\n\n## [CK.02] v2.0 — Foundation\n',
     );
-    git(['init', '-b', 'main'], repoDir);
-    git(['config', 'user.email', 'test@example.com'], repoDir);
-    git(['config', 'user.name', 'Test'], repoDir);
-    git(['add', '-A'], repoDir);
-    git(['commit', '-m', 'init'], repoDir);
+    commitEverything(repo, 'init');
   }
 
-  /** Materialize the issue's repro: a sibling worktree branch holding Phase 441. */
-  function addSiblingHolding441(repoDir) {
-    const sha = git(['rev-parse', 'HEAD'], repoDir).trim();
-    const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-sib-'));
-    git(['worktree', 'add', '--detach', worktreeDir, sha], repoDir);
-    activeWorktrees.push({ repoDir, worktreeDir });
+  /** A second checkout of the repository at its current check-in. */
+  function addSibling(repo) {
+    n += 1;
+    return openCheckout(repo, `sibling-${n}`);
+  }
+
+  /** Materialize the issue's repro: a sibling checkout holding Phase 441. */
+  function addSiblingHolding441(repo) {
+    const worktreeDir = addSibling(repo);
     fs.mkdirSync(path.join(worktreeDir, '.planning', 'phases', '441-conversation-surface'), { recursive: true });
     fs.writeFileSync(
       path.join(worktreeDir, '.planning', 'ROADMAP.md'),
@@ -77,44 +87,30 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
     return worktreeDir;
   }
 
-  /** A sibling worktree whose checkout has no .planning at all (fail-open case). */
-  function addBareSibling(repoDir) {
-    const sha = git(['rev-parse', 'HEAD'], repoDir).trim();
-    const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-bare-'));
-    git(['worktree', 'add', '--detach', worktreeDir, sha], repoDir);
-    activeWorktrees.push({ repoDir, worktreeDir });
-    // eslint-disable-next-line local/no-raw-rmsync-in-tests -- fixture SETUP, not teardown: strips the tracked .planning/ so this worktree has none; cleanup() owns the dir's removal with the Windows retry budget
+  /** A sibling checkout with no .planning at all (fail-open case). */
+  function addBareSibling(repo) {
+    const worktreeDir = addSibling(repo);
+    // eslint-disable-next-line local/no-raw-rmsync-in-tests -- fixture SETUP, not teardown: strips the managed .planning/ so this checkout has none; cleanupFossilRepo() owns the dir's removal
     fs.rmSync(path.join(worktreeDir, '.planning'), { recursive: true, force: true });
     return worktreeDir;
   }
 
-  function teardown() {
-    while (activeWorktrees.length) {
-      const { repoDir, worktreeDir } = activeWorktrees.pop();
-      try {
-        git(['worktree', 'remove', '--force', worktreeDir], repoDir);
-      } catch (_) { /* best-effort; cleanup() below still removes the directory */ }
-      cleanup(worktreeDir);
-    }
-    while (activeDirs.length) cleanup(activeDirs.pop());
-  }
+  afterEach(() => { while (repos.length) cleanupFossilRepo(repos.pop()); });
 
-  afterEach(teardown);
+  test('phase add skips a number held only by a sibling checkout (dir + roadmap header)', () => {
+    const repo = newRepo('gsd-3849-main-');
+    const repoDir = repo.main;
+    initRepo(repo);
+    addSiblingHolding441(repo);
 
-  test('phase add skips a number held only by a sibling worktree (dir + roadmap header)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-main-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    addSiblingHolding441(repoDir);
-
-    const result = runGsdTools('phase add anything', repoDir);
+    const result = run(repo, 'phase add anything');
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
     assert.strictEqual(
       output.phase_number,
       442,
-      '#3849: sibling worktree holds Phase 441 — allocation must skip to 442, not collide'
+      '#3849: sibling checkout holds Phase 441 — allocation must skip to 442, not collide'
     );
     assert.ok(
       fs.existsSync(path.join(repoDir, '.planning', 'phases', '442-anything')),
@@ -122,13 +118,12 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
     );
   });
 
-  test('phase add-batch skips a number held only by a sibling worktree', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-batch-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    addSiblingHolding441(repoDir);
+  test('phase add-batch skips a number held only by a sibling checkout', () => {
+    const repo = newRepo('gsd-3849-batch-');
+    initRepo(repo);
+    addSiblingHolding441(repo);
 
-    const result = runGsdTools(['phase', 'add-batch', '--descriptions', '["New Thing"]'], repoDir);
+    const result = run(repo, ['phase', 'add-batch', '--descriptions', '["New Thing"]']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -140,20 +135,16 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
   });
 
   test('bracket allocation reserves reader-resolvable legacy directory and ROADMAP numbers in a sibling', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-bracket-'));
-    activeDirs.push(repoDir);
-    initBracketRepo(repoDir);
-    const sha = git(['rev-parse', 'HEAD'], repoDir).trim();
-    const sibling = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-bracket-sib-'));
-    git(['worktree', 'add', '--detach', sibling, sha], repoDir);
-    activeWorktrees.push({ repoDir, worktreeDir: sibling });
+    const repo = newRepo('gsd-3849-bracket-');
+    initBracketRepo(repo);
+    const sibling = addSibling(repo);
     fs.mkdirSync(path.join(sibling, '.planning', 'phases', 'CK-01-legacy'), { recursive: true });
     fs.appendFileSync(
       path.join(sibling, '.planning', 'ROADMAP.md'),
       '\n### Phase 02: sibling roadmap reservation\n\n**Goal:** taken\n',
     );
 
-    const result = runGsdTools(['phase', 'add', 'After Sibling'], repoDir);
+    const result = run(repo, ['phase', 'add', 'After Sibling']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -165,13 +156,10 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
   // project_code) contributes nothing, and resolving it must not print an
   // error to stderr while the local phase add succeeds.
   test('bracket allocation skips a sibling without a resolvable bracket context, with clean stderr', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-bracket-noctx-'));
-    activeDirs.push(repoDir);
-    initBracketRepo(repoDir);
-    const sha = git(['rev-parse', 'HEAD'], repoDir).trim();
-    const sibling = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-bracket-noctx-sib-'));
-    git(['worktree', 'add', '--detach', sibling, sha], repoDir);
-    activeWorktrees.push({ repoDir, worktreeDir: sibling });
+    const repo = newRepo('gsd-3849-bracket-noctx-');
+    const repoDir = repo.main;
+    initBracketRepo(repo);
+    const sibling = addSibling(repo);
     fs.writeFileSync(
       path.join(sibling, '.planning', 'config.json'),
       JSON.stringify({ phase_id_convention: 'bracket' }, null, 2) + '\n',
@@ -181,7 +169,7 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
       '\n### [CK.02] 05: sibling without a project code\n\n**Goal:** ignored\n',
     );
 
-    const result = require('./helpers.cjs').runGsdToolsCaptured(['phase', 'add', 'Local'], repoDir);
+    const result = withFossilEnv(repo, () => require('./helpers.cjs').runGsdToolsCaptured(['phase', 'add', 'Local'], repoDir));
 
     assert.strictEqual(result.exitCode, 0, result.stderr);
     assert.doesNotMatch(result.stderr || '', /Error:|project_code|phase_id_convention/);
@@ -190,30 +178,25 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
     assert.strictEqual(output.directory, '.planning/phases/CK.02-01-local');
   });
 
-  test('a sibling worktree without .planning/ changes nothing (fail open)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-failopen-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    addBareSibling(repoDir);
+  test('a sibling checkout without .planning/ changes nothing (fail open)', () => {
+    const repo = newRepo('gsd-3849-failopen-');
+    initRepo(repo);
+    addBareSibling(repo);
 
-    const result = runGsdTools('phase add next thing', repoDir);
+    const result = run(repo, 'phase add next thing');
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
     assert.strictEqual(output.phase_number, 441, 'no sibling numbers visible — max+1 from the local 440');
   });
 
-  test('allocation FROM a linked worktree counts the main checkout too (the incident topology)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-linked-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    // The real incident ran the other direction: cwd is a linked worktree and
+  test('allocation FROM a second checkout counts the main checkout too (the incident topology)', () => {
+    const repo = newRepo('gsd-3849-linked-');
+    initRepo(repo);
+    // The real incident ran the other direction: cwd is a second checkout and
     // the MAIN checkout (scanned as a sibling here) holds the higher number.
-    const sha = git(['rev-parse', 'HEAD'], repoDir).trim();
-    const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3849-linked-wt-'));
-    git(['worktree', 'add', '--detach', worktreeDir, sha], repoDir);
-    activeWorktrees.push({ repoDir, worktreeDir });
-    // eslint-disable-next-line local/no-raw-rmsync-in-tests -- fixture SETUP, not teardown: strips the tracked .planning/ so this worktree has none; cleanup() owns the dir's removal with the Windows retry budget
+    const worktreeDir = addSibling(repo);
+    // eslint-disable-next-line local/no-raw-rmsync-in-tests -- fixture SETUP, not teardown: strips the managed .planning/ so this checkout has none; cleanupFossilRepo() owns the dir's removal
     fs.rmSync(path.join(worktreeDir, '.planning'), { recursive: true, force: true });
     fs.mkdirSync(path.join(worktreeDir, '.planning', 'phases'), { recursive: true });
     fs.writeFileSync(
@@ -221,14 +204,14 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
       ['# Roadmap v1.0', '', '### Phase 440: base', '**Goal:** Setup', '', '---', ''].join('\n')
     );
 
-    const result = runGsdTools('phase add from linked', worktreeDir);
+    const result = run(repo, 'phase add from linked', worktreeDir);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
     assert.strictEqual(
       output.phase_number,
       441,
-      '#3849: the main checkout (440) must be visible when allocating from a linked worktree'
+      '#3849: the main checkout (440) must be visible when allocating from a second checkout'
     );
   });
 
@@ -240,20 +223,16 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
   // the migration — proving the swap did not (accidentally) start admitting
   // the ANY_BRACKET grammar the real-heading readers use.
   test('#5007: a bracket-tagged sibling heading does not corrupt (or widen) the numeric allocation horizon', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5007-bracket-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    const sha = gitOrThrow(['rev-parse', 'HEAD'], { cwd: repoDir, timeoutMs: GIT_TIMEOUT_MS }).trim();
-    const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5007-bracket-sib-'));
-    gitOrThrow(['worktree', 'add', '--detach', worktreeDir, sha], { cwd: repoDir, timeoutMs: GIT_TIMEOUT_MS });
-    activeWorktrees.push({ repoDir, worktreeDir });
+    const repo = newRepo('gsd-5007-bracket-');
+    initRepo(repo);
+    const worktreeDir = addSibling(repo);
     fs.mkdirSync(path.join(worktreeDir, '.planning', 'phases'), { recursive: true });
     fs.writeFileSync(
       path.join(worktreeDir, '.planning', 'ROADMAP.md'),
       ['# Roadmap v1.0', '', '### [GSD.01] Phase 441: bracket-tagged sibling phase', '**Goal:** Talk', '', '---', ''].join('\n')
     );
 
-    const result = runGsdTools('phase add anything', repoDir);
+    const result = run(repo, 'phase add anything');
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -284,15 +263,15 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
     }
   });
 
-  // #5113 claim 3: `Depends on` was `newId - 1`, but newId is max+1 over sibling-worktree phases too,
+  // #5113 claim 3: `Depends on` was `newId - 1`, but newId is max+1 over sibling-checkout phases too,
   // so N-1 could be a phase that exists only on another branch.
   test('#5113: phase add depends on a phase this roadmap has, not a number only a sibling holds', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5113-main-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    addSiblingHolding441(repoDir);
+    const repo = newRepo('gsd-5113-main-');
+    const repoDir = repo.main;
+    initRepo(repo);
+    addSiblingHolding441(repo);
 
-    const result = runGsdTools('phase add anything', repoDir);
+    const result = run(repo, 'phase add anything');
     assert.ok(result.success, `Command failed: ${result.error}`);
     assert.strictEqual(JSON.parse(result.output).phase_number, 442);
 
@@ -302,12 +281,12 @@ describe('phase add allocation vs sibling git worktrees (#3849)', () => {
   });
 
   test('#5113: phase add-batch chains each phase to one that exists, the first to the real predecessor', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5113-batch-'));
-    activeDirs.push(repoDir);
-    initRepo(repoDir);
-    addSiblingHolding441(repoDir);
+    const repo = newRepo('gsd-5113-batch-');
+    const repoDir = repo.main;
+    initRepo(repo);
+    addSiblingHolding441(repo);
 
-    const result = runGsdTools(['phase', 'add-batch', '--descriptions', '["First New","Second New"]'], repoDir);
+    const result = run(repo, ['phase', 'add-batch', '--descriptions', '["First New","Second New"]']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const roadmap = fs.readFileSync(path.join(repoDir, '.planning', 'ROADMAP.md'), 'utf-8');
@@ -350,19 +329,13 @@ describe('phase add / add-batch allocation: non-bracket repos are unchanged, bra
     const found = roadmapPhase(num);
     assert.ok(found.found && found.phase_name === title, `ROADMAP.md gains "### Phase ${num}: ${title}"`);
   }
-  // A git repo at tmp plus one detached sibling worktree of it (removed with the test).
-  function addSiblingWorktree(t, prefix) {
-    const git = (args, cwd) => gitOrThrow(args, { cwd, timeoutMs: GIT_TIMEOUT_MS });
-    git(['init', '-b', 'main'], tmp);
-    git(['config', 'user.email', 'test@example.com'], tmp);
-    git(['config', 'user.name', 'Test'], tmp);
-    git(['add', '-A'], tmp);
-    git(['commit', '-m', 'init', '--allow-empty'], tmp);
-    const sibling = createTempProject(prefix);
-    cleanup(sibling); // `git worktree add` needs a path that does not exist yet
-    t.after(() => cleanup(sibling)); // the worktree's git metadata lives in tmp, which afterEach removes
-    git(['worktree', 'add', '--detach', sibling, 'HEAD'], tmp);
-    return sibling;
+  // A Fossil checkout at tmp plus one sibling checkout of it (removed with the test).
+  function addSiblingCheckout(t, prefix) {
+    const repo = createFossilRepo({ prefix, commit: false });
+    t.after(() => cleanupFossilRepo(repo));
+    fossilOrThrow(repo, ['open', repo.repository, '--nosync', '--force'], tmp);
+    commitEverything(repo, 'init', tmp);
+    return { repo, sibling: openCheckout(repo, 'sibling') };
   }
   test('legacy (non-bracket) roadmaps step past the 999 sentinel too', () => {
     setup(['# Roadmap', '', '## Milestone v2.0', '', '### Phase 998: Near the sentinel', ''], { convention: null });
@@ -402,7 +375,7 @@ describe('phase add / add-batch allocation: non-bracket repos are unchanged, bra
 
   // Bracket repos write through the bracket writer (#4304): the project code is required, headings are
   // `[GSD.02] NN`, directories `GSD.02-NN-slug`. Allocation must count every representation of an
-  // existing phase of the active milestone (heading, checklist bullet, directory, sibling worktree).
+  // existing phase of the active milestone (heading, checklist bullet, directory, sibling checkout).
   const bracketSetup = (roadmapLines, { dirs = [] } = {}) => {
     const planning = setup(roadmapLines, { dirs });
     fs.writeFileSync(path.join(planning, 'config.json'), JSON.stringify({ phase_id_convention: 'bracket', project_code: 'GSD' }));
@@ -467,18 +440,18 @@ describe('phase add / add-batch allocation: non-bracket repos are unchanged, bra
     assert.deepStrictEqual(JSON.parse(result.output).phases.map((p) => p.phase_number), [5, 6]);
   });
 
-  test('bracket: a directory held only by a sibling worktree blocks reuse of its number', (t) => {
+  test('bracket: a directory held only by a sibling checkout blocks reuse of its number', { skip: fossilSkip }, (t) => {
     bracketSetup(BRACKET_ROADMAP);
-    const sibling = addSiblingWorktree(t, 'gsd-5528-sibd-');
+    const { repo, sibling } = addSiblingCheckout(t, 'gsd-5528-sibd-');
     fs.mkdirSync(path.join(sibling, '.planning', 'phases', 'GSD.02-50-elsewhere'), { recursive: true });
-    assert.strictEqual(runGsdTools('phase add "New thing" --raw', tmp).output.trim(), '51');
+    assert.strictEqual(withFossilEnv(repo, () => runGsdTools('phase add "New thing" --raw', tmp)).output.trim(), '51');
   });
 
-  test('bracket: a checklist bullet held only by a sibling worktree ROADMAP blocks reuse of its number', (t) => {
+  test('bracket: a checklist bullet held only by a sibling checkout ROADMAP blocks reuse of its number', { skip: fossilSkip }, (t) => {
     bracketSetup(BRACKET_ROADMAP);
-    const sibling = addSiblingWorktree(t, 'gsd-5528-sibb-');
+    const { repo, sibling } = addSiblingCheckout(t, 'gsd-5528-sibb-');
     fs.writeFileSync(path.join(sibling, '.planning', 'ROADMAP.md'), [...BRACKET_ROADMAP, '- [ ] **[GSD.02] 50: Elsewhere**', ''].join('\n'));
-    assert.strictEqual(runGsdTools('phase add "New thing" --raw', tmp).output.trim(), '51');
+    assert.strictEqual(withFossilEnv(repo, () => runGsdTools('phase add "New thing" --raw', tmp)).output.trim(), '51');
   });
 
   test('bracket: allocation steps past the 999 backlog sentinel', () => {
@@ -501,7 +474,7 @@ describe('phase add / add-batch allocation: non-bracket repos are unchanged, bra
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// workstream-scoped phase allocation vs sibling git worktrees (#4225)
+// workstream-scoped phase allocation vs sibling Fossil checkouts (#4225)
 //
 // The #3849 widening horizon (collectSiblingWorktreePhaseNums) scans each
 // sibling's ROOT .planning/. A --ws allocation must instead scan the sibling's
@@ -511,20 +484,18 @@ describe('phase add / add-batch allocation: non-bracket repos are unchanged, bra
 // leak into a workstream allocation.
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (#4225)', () => {
-  const activeWorktrees = [];
-  const activeDirs = [];
-
-  function git(args, cwd) {
-    return gitOrThrow(args, { cwd, timeoutMs: GIT_TIMEOUT_MS });
-  }
+describe('phase add --ws workstream-scoped allocation vs sibling Fossil checkouts (#4225)', { skip: fossilSkip }, () => {
+  const repos = [];
+  let n = 0;
+  const run = (repo, args, env) => withFossilEnv(repo, () => runGsdTools(args, repo.main, env));
 
   /**
    * The #4225 topology: a committed ROOT roadmap with phases 1..rootMax (every
-   * linked worktree carries it), plus workstream `wsName` whose own roadmap and
+   * sibling checkout carries it), plus workstream `wsName` whose own roadmap and
    * phases/ hold 1..wsMax.
    */
-  function initWsRepo(repoDir, rootMax, wsName, wsMax) {
+  function initWsRepo(repo, rootMax, wsName, wsMax) {
+    const repoDir = repo.main;
     const rootLines = ['# Roadmap', '', '## Milestone v1.0', ''];
     for (let i = 1; i <= rootMax; i++) {
       rootLines.push(`### Phase ${i}: root phase ${i}`, '', '**Goal:** root goal', '');
@@ -543,43 +514,26 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
     }
     fs.writeFileSync(path.join(wsBase, 'ROADMAP.md'), wsLines.join('\n') + '\n');
 
-    git(['init', '-b', 'main'], repoDir);
-    git(['config', 'user.email', 'test@example.com'], repoDir);
-    git(['config', 'user.name', 'Test'], repoDir);
-    git(['add', '-A'], repoDir);
-    git(['commit', '-m', 'init'], repoDir);
+    commitEverything(repo, 'init');
     return wsBase;
   }
 
-  /** A sibling linked worktree checked out at HEAD (carries the committed root roadmap). */
-  function addSiblingAtHead(repoDir) {
-    const sha = git(['rev-parse', 'HEAD'], repoDir).trim();
-    const worktreeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-sib-'));
-    git(['worktree', 'add', '--detach', worktreeDir, sha], repoDir);
-    activeWorktrees.push({ repoDir, worktreeDir });
-    return worktreeDir;
+  /** A sibling checkout at the current check-in (carries the committed root roadmap). */
+  function addSiblingAtHead(repo) {
+    n += 1;
+    return openCheckout(repo, `sibling-${n}`);
   }
 
-  function teardown() {
-    while (activeWorktrees.length) {
-      const { repoDir, worktreeDir } = activeWorktrees.pop();
-      try {
-        git(['worktree', 'remove', '--force', worktreeDir], repoDir);
-      } catch (_) { /* best-effort; cleanup() below still removes the directory */ }
-      cleanup(worktreeDir);
-    }
-    while (activeDirs.length) cleanup(activeDirs.pop());
-  }
-
-  afterEach(teardown);
+  afterEach(() => { while (repos.length) cleanupFossilRepo(repos.pop()); });
 
   test('phase add --ws numbers from the workstream, not the sibling root roadmaps (issue verbatim)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-main-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-alpha', 2);
-    addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-main-' });
+    repos.push(repo);
+    const repoDir = repo.main;
+    initWsRepo(repo, 39, 'ws-alpha', 2);
+    addSiblingAtHead(repo);
 
-    const result = runGsdTools(['query', 'phase.add', 'New workstream feature', '--ws', 'ws-alpha'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'New workstream feature', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -612,10 +566,10 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('phase add --ws still skips a number held by the SAME workstream in a sibling', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-same-ws-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-alpha', 2);
-    const sibling = addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-same-ws-' });
+    repos.push(repo);
+    initWsRepo(repo, 39, 'ws-alpha', 2);
+    const sibling = addSiblingAtHead(repo);
 
     // The sibling's ws-alpha copy holds Phase 3 (a branch that already minted it).
     const sibWsPhases = path.join(sibling, '.planning', 'workstreams', 'ws-alpha', 'phases');
@@ -623,7 +577,7 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
     const sibWsRoadmap = path.join(sibling, '.planning', 'workstreams', 'ws-alpha', 'ROADMAP.md');
     fs.appendFileSync(sibWsRoadmap, '\n### Phase 3: sibling-only phase\n\n**Goal:** taken\n');
 
-    const result = runGsdTools(['query', 'phase.add', 'Contended', '--ws', 'ws-alpha'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'Contended', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -635,12 +589,13 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('phase add --ws numbers the FIRST phase of an empty workstream as 1', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-empty-ws-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-empty', 0);
-    addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-empty-ws-' });
+    repos.push(repo);
+    const repoDir = repo.main;
+    initWsRepo(repo, 39, 'ws-empty', 0);
+    addSiblingAtHead(repo);
 
-    const result = runGsdTools(['query', 'phase.add', 'First steps', '--ws', 'ws-empty'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'First steps', '--ws', 'ws-empty']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -653,12 +608,13 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('phase add --ws at the root maximum is coincidentally equal, with an in-workstream dependency', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-ws39-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-alpha', 39);
-    addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-ws39-' });
+    repos.push(repo);
+    const repoDir = repo.main;
+    initWsRepo(repo, 39, 'ws-alpha', 39);
+    addSiblingAtHead(repo);
 
-    const result = runGsdTools(['query', 'phase.add', 'Fortieth in workstream', '--ws', 'ws-alpha'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'Fortieth in workstream', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -674,10 +630,10 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('a sibling holding only ANOTHER workstream\'s numbers does not affect --ws allocation', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-beta-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-alpha', 2);
-    const sibling = addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-beta-' });
+    repos.push(repo);
+    initWsRepo(repo, 39, 'ws-alpha', 2);
+    const sibling = addSiblingAtHead(repo);
 
     // The sibling's ws-beta (a different, independent numbering universe) is at 50.
     const betaPhases = path.join(sibling, '.planning', 'workstreams', 'ws-beta', 'phases');
@@ -686,7 +642,7 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
     fs.mkdirSync(path.dirname(betaRoadmap), { recursive: true });
     fs.writeFileSync(betaRoadmap, ['# Workstream Roadmap', '', '### Phase 50: beta heavy', '', '**Goal:** beta', ''].join('\n') + '\n');
 
-    const result = runGsdTools(['query', 'phase.add', 'Alpha next', '--ws', 'ws-alpha'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'Alpha next', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -698,16 +654,16 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('a sibling without the workstream directory contributes nothing (fail open)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-no-ws-sib-'));
-    activeDirs.push(repoDir);
-    const wsBase = initWsRepo(repoDir, 39, 'ws-alpha', 2);
-    const sibling = addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-no-ws-sib-' });
+    repos.push(repo);
+    const wsBase = initWsRepo(repo, 39, 'ws-alpha', 2);
+    const sibling = addSiblingAtHead(repo);
 
     // The sibling predates the workstream: its checkout has no ws-alpha at all.
-    // eslint-disable-next-line local/no-raw-rmsync-in-tests -- fixture SETUP, not teardown: strips the sibling's workstreams/ so it lacks the active scope; teardown() owns the dir's removal
+    // eslint-disable-next-line local/no-raw-rmsync-in-tests -- fixture SETUP, not teardown: strips the sibling's workstreams/ so it lacks the active scope; cleanupFossilRepo() owns the dir's removal
     fs.rmSync(path.join(sibling, '.planning', 'workstreams'), { recursive: true, force: true });
 
-    const result = runGsdTools(['query', 'phase.add', 'Local only', '--ws', 'ws-alpha'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'Local only', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -720,15 +676,12 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('phase add-batch --ws numbers sequentially from the workstream, not the root roadmap', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-batch-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-alpha', 2);
-    addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-batch-' });
+    repos.push(repo);
+    initWsRepo(repo, 39, 'ws-alpha', 2);
+    addSiblingAtHead(repo);
 
-    const result = runGsdTools(
-      ['query', 'phase.add-batch', '--descriptions', '["Batch A","Batch B"]', '--ws', 'ws-alpha'],
-      repoDir
-    );
+    const result = run(repo, ['query', 'phase.add-batch', '--descriptions', '["Batch A","Batch B"]', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -737,10 +690,10 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('without --ws, allocation keeps the #3849 global sibling horizon byte-for-byte', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-flat-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 440, 'ws-alpha', 2);
-    const sibling = addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-flat-' });
+    repos.push(repo);
+    initWsRepo(repo, 440, 'ws-alpha', 2);
+    const sibling = addSiblingAtHead(repo);
 
     // The sibling's ROOT roadmap holds Phase 441 (#3849's shape).
     fs.appendFileSync(
@@ -748,7 +701,7 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
       '\n### Phase 441: sibling root phase\n\n**Goal:** taken\n'
     );
 
-    const result = runGsdTools(['query', 'phase.add', 'Flat allocation'], repoDir);
+    const result = run(repo, ['query', 'phase.add', 'Flat allocation']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -760,16 +713,13 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('whitespace-only GSD_WORKSTREAM uses the root sibling horizon (#4462)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4462-blank-ws-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 2, 'ws-alpha', 39);
-    addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4462-blank-ws-' });
+    repos.push(repo);
+    const repoDir = repo.main;
+    initWsRepo(repo, 2, 'ws-alpha', 39);
+    addSiblingAtHead(repo);
 
-    const result = runGsdTools(
-      ['query', 'phase.add', 'Root next'],
-      repoDir,
-      { GSD_WORKSTREAM: '  ' },
-    );
+    const result = run(repo, ['query', 'phase.add', 'Root next'], { GSD_WORKSTREAM: '  ' });
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
@@ -782,12 +732,12 @@ describe('phase add --ws workstream-scoped allocation vs sibling git worktrees (
   });
 
   test('phase next-decimal --ws is unaffected (planningDir-scoped already)', () => {
-    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4225-dec-'));
-    activeDirs.push(repoDir);
-    initWsRepo(repoDir, 39, 'ws-alpha', 2);
-    addSiblingAtHead(repoDir);
+    const repo = createFossilRepo({ prefix: 'gsd-4225-dec-' });
+    repos.push(repo);
+    initWsRepo(repo, 39, 'ws-alpha', 2);
+    addSiblingAtHead(repo);
 
-    const result = runGsdTools(['query', 'phase.next-decimal', '2', '--ws', 'ws-alpha'], repoDir);
+    const result = run(repo, ['query', 'phase.next-decimal', '2', '--ws', 'ws-alpha']);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);

@@ -243,7 +243,7 @@ describe('bug #685: Windows spawns must set windowsHide:true (no console-window 
 
   const cts = () => read('src/shell-command-projection.cts');
   const helpers = [
-    ['execGit', 'export function execGit', "_spawnResult(result, 'git')"],
+    ['execFossil', 'export function execFossil', "_spawnResult(result, 'fossil')"],
     ['execNpm', 'export function execNpm', "_spawnResult(result, 'npm')"],
     ['execTool', 'export function execTool', '_spawnResult(result, program)'],
   ];
@@ -253,23 +253,6 @@ describe('bug #685: Windows spawns must set windowsHide:true (no console-window 
       assert.match(region, /windowsHide:\s*true/, `${name} spawnSync must set windowsHide: true`);
     });
   }
-
-  test('gsd-worktree-path-guard SPAWNOPT sets windowsHide', () => {
-    const region = regionBetween(read('hooks/gsd-worktree-path-guard.js'), 'const SPAWNOPT', '};');
-    assert.match(region, /windowsHide:\s*true/, 'gsd-worktree-path-guard SPAWNOPT must set windowsHide: true');
-  });
-
-  test('gsd-workflow-guard currentBranch spawnSync sets windowsHide', () => {
-    const region = regionBetween(read('hooks/gsd-workflow-guard.js'), "spawnSync('git', ['branch'", '});');
-    assert.match(region, /windowsHide:\s*true/, 'gsd-workflow-guard git-branch spawn must set windowsHide: true');
-  });
-
-  test('the execGit seam every evaluation-scope git call goes through sets windowsHide', () => {
-    // The git-log call that lived in decision-coverage-support (#5139) is now an evaluation-scope
-    // resolver call (#5164); the resolver spawns git only through the execGit seam.
-    const region = regionBetween(read('src/shell-command-projection.cts'), "childProcess.spawnSync('git'", '});');
-    assert.match(region, /windowsHide:\s*true/, 'execGit spawnSync must set windowsHide: true');
-  });
 
   test('gsd-check-update spawn retains windowsHide (precedent guard)', () => {
     assert.match(read('hooks/gsd-check-update.js'), /windowsHide:\s*true/,

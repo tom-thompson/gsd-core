@@ -49,7 +49,8 @@ const { renderBracketPhaseDisplay } = phaseIdDisplayMod;
 import roadmapParserMod = require('./roadmap-parser.cjs');
 // #3642: hasMilestoneSectioning no longer consumed here — its >=2 semantics answered sibling conflation, but this branch asks asserted-vs-section (>=1). It stays exported from roadmap-parser.cjs for its unit pins.
 const { getMilestoneInfo, extractCurrentMilestone, isMilestoneBoundedInRoadmap, hasAnyMilestoneSection, classifyMilestoneScalar, describeUnscopedMilestone } = roadmapParserMod;
-import { platformWriteSync, platformReadSync, platformEnsureDir, retryRenameSync, toPosixPath, execGit, normalizeContent, platformRestoreFileSync, platformReadBytesSync, type FileIdentity } from './shell-command-projection.cjs';
+import { platformWriteSync, platformReadSync, platformEnsureDir, retryRenameSync, toPosixPath, normalizeContent, platformRestoreFileSync, platformReadBytesSync, type FileIdentity } from './shell-command-projection.cjs';
+import { headId as vcsHeadId, isAncestor as vcsIsAncestor, checkinCount as vcsCheckinCount, CHECKOUT_DB_NAMES } from './vcs.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import planningWorkspace = require('./planning-workspace.cjs');
 const { planningDir, planningPaths, planningRoot, resolvePhaseIdConvention } = planningWorkspace;
@@ -135,7 +136,7 @@ import stateTransitionMod = require('./state-transition.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import stateMdSchemaMod = require('./state-md-schema.cjs');
 
-// #2573 D5: used to pin `git rev-parse` to the project's own repo. Imports only
+// #2573 D5: used to pin the head lookup to the project's own checkout. Imports only
 // node builtins, so it introduces no cycle on this path.
 import { resolveProjectContext, requireProjectContext, type ProjectContext } from './project-context.cjs';
 // #3311: advisory (phase, session) claim over the single Current Position slot.
@@ -1644,7 +1645,7 @@ type UpdateProgressPreview =
  * "current" milestone differs from the stored one.
  *
  * Perf note: this duplicates buildStateFrontmatter's own `getMilestoneInfo`
- * (re-reads/re-parses ROADMAP.md) and `readGitHeadSha` (a `git rev-parse`
+ * (re-reads/re-parses ROADMAP.md) and `readHeadId` (a `fossil whatis`
  * subprocess spawn) — neither is memoized, unlike the phase/plan disk scan
  * (`_diskScanCache`), which IS shared with the second `buildStateFrontmatter`
  * call `readModifyWriteStateMd` makes below. Both non-cached calls therefore
@@ -3949,11 +3950,11 @@ function buildStateFrontmatter(
   fm['last_updated'] = realClock.nowIso();
   if (lastActivity) fm['last_activity'] = lastActivity;
   if (lastActivityDesc) fm['last_activity_desc'] = lastActivityDesc;
-  // #2573: stamp the commit this STATE.md was written against, so consumers can
-  // report how far the codebase has moved since. Omitted entirely outside a git
-  // repo — an absent field reads as "unknown", which is the honest answer and
+  // #2573: stamp the check-in this STATE.md was written against, so consumers can
+  // report how far the codebase has moved since. Omitted entirely outside a Fossil
+  // checkout — an absent field reads as "unknown", which is the honest answer and
   // keeps every consumer's tri-state intact (see readStateHeadFreshness).
-  const stateHead = readGitHeadSha(ctx);
+  const stateHead = readHeadId(ctx);
   if (stateHead) fm['state_head'] = stateHead;
 
   const progress: Record<string, unknown> = {};
@@ -3973,107 +3974,60 @@ function buildStateFrontmatter(
 // derive how many commits the codebase has moved since. This mirrors the shipped
 // graphify commit-staleness contract (src/graphify.cts, #3170) rather than
 // inventing a second vocabulary: `commits_behind` is a count, and `commit_stale`
-// is TRI-STATE — null means "we don't know" (no git, no stamp, unresolvable
-// commit), which is deliberately distinct from false ("known fresh").
+// is TRI-STATE — null means "we don't know" (no checkout, no stamp, unresolvable
+// check-in), which is deliberately distinct from false ("known fresh").
 //
 // IMPORTANT — this is a freshness PROXY, never a drift measurement.
-// `rev-list state_head..HEAD` counts every commit in between, including ones
+// `checkinCount(state_head, current)` counts every check-in in between, including ones
 // that never touched anything STATE.md describes. And because `state_head`
 // restamps on EVERY state write, a low count means "something wrote STATE
 // recently", NOT "STATE's content is accurate". Consumers must word it as
 // approximate and must never gate on it.
 
-/** Strict hash fence before any value from disk reaches a git argument. */
-const STATE_HEAD_HASH_RE = /^[0-9a-f]{4,40}$/i;
+/** Strict hash fence before any value from disk reaches a fossil argument (SHA1 or SHA3). */
+const STATE_HEAD_HASH_RE = /^[0-9a-f]{4,64}$/i;
 
 /**
- * Resolve the project's current HEAD sha, or null when unavailable.
- * Bounded + non-interactive via execGit (10s timeout, GIT_TERMINAL_PROMPT=0);
- * a non-repo, missing git, or timeout degrades to null rather than throwing.
- */
-/**
- * Does the project root carry its own git repository?
+ * Does the project root hold its own Fossil checkout?
  *
- * #2573 D5. `git rev-parse HEAD` walks UP from cwd and stops at the FIRST
- * enclosing `.git`. So the repo that answered is the project's own exactly when
- * the project root itself carries a `.git` entry — a directory for a normal
- * clone, a file for a worktree or submodule, both of which `existsSync` accepts.
- * If it does not, the answer necessarily came from an ancestor repo and the
- * stamp would assert provenance the project cannot claim.
- *
- * Deliberately a filesystem-identity check rather than comparing
- * `--show-toplevel` against the project root as strings. That comparison is
- * unreliable across platforms — macOS resolves temp dirs through
- * `/private/var/…`, Windows adds 8.3 short names and separator/case variance —
- * and an over-strict compare degrades healthy projects to "unknown", which is
- * the very failure this check exists to prevent, inverted. No path spelling is
- * involved here at all.
+ * #2573 D5. Fossil walks UP from cwd to the first checkout database, so the
+ * checkout that answers is the project's own exactly when the project root
+ * holds the database itself. If it does not, an ancestor checkout answered and
+ * the stamp would assert provenance the project cannot claim. A filesystem
+ * identity check: no path spelling (8.3 names, /private/var) is compared.
  */
 function projectOwnsItsRepo(ctx: ProjectContext): boolean {
-  const projectRoot = ctx.projectRoot;
   try {
-    return fs.existsSync(path.join(projectRoot, '.git'));
+    return CHECKOUT_DB_NAMES.some((name) => fs.existsSync(path.join(ctx.projectRoot, name)));
   } catch {
     return false;
   }
 }
 
-function readGitHeadSha(ctx: ProjectContext | undefined): string | null {
+/**
+ * The project's current check-in hash, or null when unavailable. Bounded by
+ * the vcs seam's timeout; a non-checkout, missing fossil, or timeout is null.
+ *
+ * #2573 D5: unverified provenance degrades to unknown, never to fresh. Two
+ * conditions must hold: the project root owns its checkout (else an ancestor
+ * answered), and the project is not a declared `planning.sub_repos` workspace
+ * (else the outer checkout answers, whose head does not move when the code in
+ * the children does). Keyed on the declared config, not a filesystem probe,
+ * which would fire on a vendored dependency.
+ */
+function readHeadId(ctx: ProjectContext | undefined): string | null {
   const cwd = ctx?.projectRoot;
-  if (!cwd) return null;
-  // #2573 degrade path D5. `git rev-parse HEAD` walks UP from cwd to the nearest
-  // enclosing `.git`, and nothing pins that repo to the project. A GSD project
-  // living inside an unrelated checkout — a dotfiles/notes repo, or the outer
-  // workspace of a `planning.sub_repos` layout where all code commits land in
-  // the sub-repos — would otherwise measure freshness against a repo it has no
-  // relationship to, and report `commit_stale: false` ("known fresh") while
-  // doing it. Unverified provenance must degrade to unknown, never to fresh.
-  //
-  // TWO independent conditions must hold before a stamp is trustworthy, and both
-  // are checked below because either alone is insufficient:
-  //   1. the project root owns a `.git` (else an ancestor repo answered), and
-  //   2. the project is not a `sub_repos` workspace (else the repo that answers
-  //      is the outer wrapper, whose HEAD does not move when the code does).
-  // KNOWN LIMITATION, by design: in a `sub_repos` workspace this feature reports
-  // unknown rather than measuring the children. Per-child freshness needs a
-  // defined aggregate across N histories and is out of scope for this increment.
-  //
-  // `--show-toplevel HEAD` answers both in ONE spawn, so pinning costs no extra
-  // subprocess on this path (the caller holds the STATE lock).
-  // The context already names the project root the dispatcher resolved, so no second resolution happens here
-  // (#6933): the pin below is on that root.
-  if (ctx === undefined || !projectOwnsItsRepo(ctx)) return null;
-
-  // #2573 D5, sub_repos flavor. Owning a `.git` is necessary but NOT sufficient.
-  // In a `planning.sub_repos` workspace the outer directory can legitimately own
-  // BOTH `.planning/` and its own repo while every code commit lands in a nested
-  // child repo — `docs/CONFIGURATION.md` describes sub_repos as scoping work per
-  // sub-repo "instead of treating the outer repo as a monorepo". The outer HEAD
-  // then never advances, so `merge-base --is-ancestor` passes trivially and
-  // `rev-list` counts 0: the stamp would report `commit_stale: false`, i.e.
-  // "known fresh", while the code it describes has moved arbitrarily far.
-  //
-  // That is a WRONG answer, not a missing one, and it is the same invariant the
-  // ancestor-repo check above exists to protect: a freshness claim the project
-  // cannot substantiate must degrade to unknown, never to fresh. Measuring the
-  // children instead would mean picking one HEAD out of N unrelated histories
-  // (or inventing an aggregate), which is a design question beyond this
-  // increment — so this scopes to the honest tri-state and declines to answer.
-  // Deliberately keyed on the DECLARED config rather than probing the filesystem
-  // for nested `.git` entries: the declaration is what the workspace asserts
-  // about itself, and a probe would spuriously fire on a vendored dependency.
+  if (!cwd || ctx === undefined || !projectOwnsItsRepo(ctx)) return null;
   try {
     const subRepos = (loadConfig(ctx) as { sub_repos?: unknown }).sub_repos;
     if (Array.isArray(subRepos) && subRepos.length > 0) return null;
   } catch {
     return null; // cannot read the layout → cannot claim provenance → unknown
   }
-
-  const r = execGit(['rev-parse', 'HEAD'], { cwd });
-  if (r.exitCode !== 0) return null;
-
-  const sha = r.stdout.trim();
-  return STATE_HEAD_HASH_RE.test(sha) ? sha : null;
+  const r = vcsHeadId(cwd);
+  if (!r.ok) return null;
+  const id = r.value.trim();
+  return STATE_HEAD_HASH_RE.test(id) ? id : null;
 }
 
 interface StateHeadFreshness {
@@ -4104,37 +4058,24 @@ function readStateHeadFreshness(
   const cwd = ctx?.projectRoot;
   const raw = (typeof stateHead === 'string' ? stateHead : '').trim();
   const stamp = STATE_HEAD_HASH_RE.test(raw) ? raw : null;
-  const head = readGitHeadSha(ctx);
+  const head = readHeadId(ctx);
 
   let commitsBehind: number | null = null;
   let commitStale: boolean | null = null;
   if (stamp && head && cwd) {
-    // The stamp must be an ANCESTOR of HEAD before a distance means anything.
-    // `rev-list --count A..B` exits 0 with "0" when A is not reachable from B —
-    // which is what a `reset --hard` to an earlier commit, a rebase or squash
-    // that drops the stamped commit, or a force-push rewriting history all
-    // produce. Without this guard those cases report `commit_stale: false`,
-    // i.e. "known fresh", for a codebase that was actually rewound past the
-    // stamp — collapsing the exact unknown-vs-fresh distinction this tri-state
-    // exists to preserve. A non-ancestor stamp is UNKNOWN, so it stays null.
-    const ancestry = execGit(['merge-base', '--is-ancestor', stamp, head], { cwd });
-    if (ancestry.exitCode === 0) {
-      const r = execGit(['rev-list', '--count', `${stamp}..${head}`], { cwd });
-      if (r.exitCode === 0) {
-        const n = parseInt(r.stdout.trim(), 10);
-        if (Number.isFinite(n)) {
-          commitsBehind = n;
-          // #2573 D4 — deliberately RAW, not thresholded. `commit_stale` means
-          // exactly what its contract says: the codebase has moved since the
-          // stamp. Applying an advisory threshold here would make the field lie
-          // at n < threshold, and W024 needs the true count to threshold on.
-          // Alarm-fatigue is handled at the ALARMING surface, not the
-          // derivation: W024 (the only user-visible consumer) fires at
-          // STATE_HEAD_ADVISORY_COMMITS, which absorbs the `commit_docs: true`
-          // off-by-one. Smart-entry re-exports the raw tri-state as advisory
-          // JSON and is not consumed by classify().
-          commitStale = n > 0;
-        }
+    // The stamp must be an ANCESTOR of the current check-in before a distance
+    // means anything: a count from a non-ancestor (history moved back past the
+    // stamp, or the stamp's branch was abandoned) would read as "known fresh".
+    // A non-ancestor stamp is UNKNOWN, so it stays null.
+    const ancestry = vcsIsAncestor(cwd, stamp, head);
+    if (ancestry.ok && ancestry.value) {
+      const n = vcsCheckinCount(cwd, stamp, head);
+      if (n.ok) {
+        commitsBehind = n.value;
+        // #2573 D4 — deliberately RAW, not thresholded: `commit_stale` means the
+        // codebase has moved since the stamp. W024 (the only user-visible
+        // consumer) thresholds at STATE_HEAD_ADVISORY_COMMITS.
+        commitStale = n.value > 0;
       }
     }
   }
@@ -4434,7 +4375,7 @@ function syncStateFrontmatter(
 
     // #2573: a `source: 'free'` field is the writer's word on every write and
     // carries no preservation (see the FieldSource doc). When buildStateFrontmatter
-    // omits it — `state_head` outside a git repo, per its `if (stateHead)` guard —
+    // omits it — `state_head` outside a Fossil checkout, per its `if (stateHead)` guard —
     // carrying the old value forward would re-assert provenance the file no longer
     // has: a stale state_head would claim STATE.md was written against a commit it
     // wasn't, contradicting its own ADR-1769 row.
@@ -5369,10 +5310,10 @@ function bodyLabelFor(field: string): string {
  * ADR-3473 §8.7 (issue #3872): the provenance exclusion — the ONLY
  * frontmatter key measured to change on EVERY write, regardless of content.
  * Verified at the CLI (`40-design.md` "Two corrections from reproducing it"):
- * two content-identical writes to a git-backed fixture differ in exactly
+ * two content-identical writes to a checkout-backed fixture differ in exactly
  * this one key. `state_head` was deliberately measured OUT of this set —
- * it restamps every write but its PERSISTED VALUE changes only when git HEAD
- * actually moved, so it tracks a real fact and does not flood.
+ * it restamps every write but its PERSISTED VALUE changes only when the current
+ * check-in actually moved, so it tracks a real fact and does not flood.
  *
  * A CLOSED, ENUMERATED set — not a predicate or a callback (Greenspun's
  * Tenth Rule, ADR-3473 §8.7's Laws section: "the moment it takes a callback
@@ -6915,9 +6856,9 @@ function cmdStateMilestoneSwitch(ctx: ProjectContext, version: string | undefine
     releaseStateLock(lockPath);
   }
   // #3227: publish AFTER releaseStateLock — publishStateContract derives `next`
-  // from classifyProject, which shells out to git (bounded, but up to 3 x 10s).
+  // from classifyProject, which shells out to fossil (bounded, but up to 3 x 10s).
   // Holding the STATE.md lock across that would turn a millisecond hold into a
-  // git-bound one for every concurrent GSD process.
+  // fossil-bound one for every concurrent GSD process.
   if (switched) publishStateContract(ctx);
 }
 

@@ -1,6 +1,6 @@
 # How to execute a phase
 
-**Goal:** Run a planned phase through wave-based parallel execution and land every plan as an atomic git commit.
+**Goal:** Run a planned phase through wave-based parallel execution and land every plan as atomic Fossil check-ins.
 
 **Prerequisites:** The phase has at least one `PLAN.md` file. If planning is not yet done, run `/gsd-plan-phase N` first — see [Plan a phase](plan-a-phase.md).
 
@@ -27,7 +27,7 @@ Phase 1: Core middleware — 3 plans across 2 wave(s)
 | 2    | 01-03          | Express middleware wrapper |
 ```
 
-Wave 1 plans run in parallel (each in an isolated git worktree). Wave 2 waits until all Wave 1 commits are merged.
+Wave 1 plans run in parallel, each in its own Fossil checkout on its own `gsd/<phase>-<plan>` branch (GSD creates them with `gsd-tools checkout create`). Wave 2 waits until all Wave 1 branches are merged back, one at a time under the planning lock.
 
 For the underlying agent coordination model, see [Multi-agent orchestration](../explanation/multi-agent-orchestration.md).
 
@@ -79,7 +79,7 @@ After all waves complete, the phase directory contains:
 
 `STATE.md` and `ROADMAP.md` are updated automatically once all waves are done. `VERIFICATION.md` is written only when the phase is fully complete.
 
-Git history will show one commit per task (from each executor), followed by tracking commits from the orchestrator.
+`fossil timeline` will show one check-in per task (from each executor, committed with an explicit file list), the merge check-ins that bring each executor branch back, and tracking commits from the orchestrator. With `planning.store: "wiki"`, `SUMMARY.md`, `STATE.md` and the other planning docs go to the Fossil wiki rather than into check-ins.
 
 ---
 

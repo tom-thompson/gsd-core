@@ -90,7 +90,7 @@ Todo o estado fica em `.planning/` como Markdown e JSON legíveis por humanos. S
 
 - O estado sobrevive a reinicializações de contexto (`/clear`)
 - O estado é inspecionável tanto por humanos quanto por agentes
-- O estado pode ser commitado no git para visibilidade da equipe
+- O estado é compartilhado com a equipe pelo wiki do Fossil (`planning.store: "wiki"`: `.planning/<path>.md` vira a página `GSD/<path>`, e `.planning/` é um espelho local ignorado) ou, com `planning.store: "files"`, por check-ins no repositório Fossil
 
 ### 4. Ausente = Habilitado
 
@@ -194,8 +194,9 @@ Documentos de conhecimento compartilhado que workflows e agentes `@-referenciam`
 - `verification-patterns.md` — Como verificar diferentes tipos de artefatos
 - `verification-overrides.md` — Regras de substituição de verificação por artefato
 - `planning-config.md` — Schema completo de configuração e comportamento
-- `git-integration.md` — Padrões de commit no git, branching e histórico
+- `git-integration.md` — Padrões de check-in no Fossil, branching e histórico (o nome do arquivo é histórico)
 - `git-planning-commit.md` — Convenções de commit do diretório de planejamento
+- `ticketing.md` — Diretrizes de tickets Fossil (esquema GSD, responsável `clanker`)
 - `questioning.md` — Filosofia de extração de visão para inicialização de projetos
 - `tdd.md` — Padrões de integração de desenvolvimento orientado por testes
 - `ui-brand.md` — Padrões de formatação de saída visual
@@ -265,6 +266,7 @@ Hooks de runtime que se integram ao agente de IA anfitrião:
 | `gsd-session-state.sh` | `SessionStart` | Rastreamento de estado de sessão para runtimes baseados em shell |
 | `gsd-validate-commit.sh` | `PreToolUse` | Validação de commit para aplicação de commits convencionais |
 | `gsd-phase-boundary.sh` | `PostToolUse` | Detecção de limite de fase para transições de workflow |
+| `gsd-planning-wiki-sync.js` | `PostToolUse` | Envia cada Write/Edit em `.planning/` para a página correspondente do wiki do Fossil quando `planning.store` é `"wiki"` |
 
 Consulte [`docs/INVENTORY.md`](INVENTORY.md#hooks) para o roster oficial de 11 hooks.
 
@@ -381,7 +383,7 @@ O orquestrador lê `context_window` da configuração (`gsd-tools.cjs config-get
 
 Quando múltiplos executores rodam dentro da mesma onda, dois mecanismos previnem conflitos:
 
-1. Commits `--no-verify` — Agentes paralelos pulam hooks de pré-commit (que podem causar contenção de lock de build, por exemplo, disputas de cargo lock em projetos Rust). O orquestrador executa `git hook run pre-commit` uma vez após a conclusão de cada onda.
+1. Commits `--no-verify` — Agentes paralelos pulam hooks de pré-commit (que podem causar contenção de lock de build, por exemplo, disputas de cargo lock em projetos Rust). O orquestrador executa os hooks `before-commit` do repositório Fossil (`fossil hook test`) uma vez após a conclusão de cada onda. Cada executor paralelo trabalha em seu próprio checkout Fossil (`fossil open` extra do mesmo arquivo de repositório, branch `gsd/<phase>-<plan>`), e as mesclagens de volta para `trunk` são serializadas sob o lock de planejamento.
 2. **Bloqueio de arquivo STATE.md** — Todas as chamadas `writeStateMd()` usam exclusão mútua baseada em lockfile (`STATE.md.lock` com criação atômica `O_EXCL`). Isso previne a condição de corrida leitura-modificação-escrita onde dois agentes leem o STATE.md, modificam campos diferentes, e o último a escrever sobrescreve as alterações do outro. Inclui detecção de lock obsoleto (timeout de 10 s) e espera em spin com jitter.
 
 ---
@@ -562,7 +564,7 @@ Caminhos equivalentes para outros runtimes:
 │   ├── *.md                # Sessões ativas
 │   ├── resolved/           # Sessões arquivadas
 │   └── knowledge-base.md   # Aprendizados persistentes de depuração
-├── ui-reviews/             # Screenshots do /gsd-ui-review (ignoradas pelo git)
+├── ui-reviews/             # Screenshots do /gsd-ui-review (no ignore-glob do Fossil)
 └── continue-here.md        # Handoff de contexto (do pause-work)
 ```
 

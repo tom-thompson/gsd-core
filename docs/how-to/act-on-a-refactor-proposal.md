@@ -112,7 +112,7 @@ The hook is deliberately silent in several situations. If you expected a proposa
 | `refactor_no_touched_files` | The phase changed nothing the analyzer looks at. |
 | `refactor_analyzer_unsupported` | The file's language or path is out of scope. Only `.js .cjs .mjs .ts .cts .mts` are analyzed; `tests/` and generated `gsd-core/bin/lib/` paths are excluded by design. |
 | `refactor_analyzer_unparseable` | An unterminated string, template, or block comment. The analyzer **refuses to emit a score** it cannot defend rather than guessing — a silently wrong number is worse than none. |
-| `refactor_git_unavailable` | Not a git repository, `git` missing, the call timed out, or the phase has no committed `PLAN.md` to anchor against. Degrades quietly, exit 0. |
+| `refactor_git_unavailable` | (The reason name is historical.) Not a Fossil checkout, `fossil` missing, the call timed out, or no check-in added the phase's `PLAN.md` to anchor against. With `planning.store: "wiki"` plan files are never checked in, so pass `refactor evaluate --since <check-in>` to anchor the run yourself. Degrades quietly, exit 0. |
 | `refactor_file_unreadable` | One file could not be read, or resolved outside the project root. That file is skipped; the rest of the run continues. |
 | Nothing at all, `below_threshold` | Everything the phase touched is under both lines. This is the normal, healthy case. |
 

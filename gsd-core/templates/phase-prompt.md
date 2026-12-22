@@ -20,7 +20,7 @@ wave: N                     # Execution wave (1, 2, 3...). Pre-computed at plan 
 depends_on: []              # Plan IDs this plan requires (e.g., ["01-01"]).
 files_modified: []          # Files this plan modifies.
 files_deleted: []           # OPTIONAL. Files this plan REMOVES. Declaring a path here is what
-                            # lets worktree cleanup-wave merge the branch that deletes it; an
+                            # lets checkout cleanup-wave merge the branch that deletes it; an
                             # undeclared deletion still blocks. Exact paths, not globs or dirs.
 coupling_justified: []      # OPTIONAL. Deliberate, order-independent same-wave couplings: one
                             # "plan-id: reason" string per coupled peer, e.g.

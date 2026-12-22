@@ -3,8 +3,8 @@
 /**
  * In-process fault-injection adapter (issue #3056, Phase 2 of epic #3051).
  *
- * `makeFaultyGit()` and `withFaultyFs()` inject faults ONLY via the `deps`
- * parameters that production seams already accept (`execGit`-shaped
+ * `makeFaultyFossil()` and `withFaultyFs()` inject faults ONLY via the `deps`
+ * parameters that production seams already accept (`execFossil`-shaped
  * functions, `fs` module methods). This is in-process injection ONLY.
  *
  * The Phase 1 subprocess-dispatch seam (`tests/helpers/process-seam.cjs`,
@@ -17,11 +17,10 @@
  * row 24). Fault injection belongs at the `deps` seam, in-process, where the
  * test controls exactly what is faulted and exactly once.
  *
- * `makeFaultyGit(options)` returns a function structurally assignable to
- * `typeof execGit` from `shell-command-projection.cjs` — i.e. it satisfies
- * every `ExecGitFn` declaration in the tree (worktree-safety.cts,
- * git-base-branch.cts, worktree-base-ref.cts, verification.cts) because all
- * four are structural subsets/supersets of that one shape (#3071).
+ * `makeFaultyFossil(options)` returns a function structurally assignable to
+ * `typeof execFossil` from `shell-command-projection.cjs` — i.e. it can be
+ * passed as `deps.exec` to any src/vcs.cts query and as `deps.execFossil` to
+ * resolveProjectContext (#3071, ADR-XXXX).
  *
  * `withFaultyFs(patches, body)` monkeypatches named `fs` methods and
  * guarantees restoration in a `finally` — this file is a standalone helper
@@ -88,7 +87,7 @@ function _buildFaultResult(fault) {
       };
     }
     default:
-      throw new Error(`makeFaultyGit: unknown fault kind "${fault.kind}"`);
+      throw new Error(`makeFaultyFossil: unknown fault kind "${fault.kind}"`);
   }
 }
 
@@ -112,8 +111,8 @@ function _whenMatches(when, args) {
 }
 
 /**
- * Build a fault-injecting stand-in for `execGit` (and, by structural typing,
- * for every `ExecGitFn` site in the tree — see module doc). Faults are
+ * Build a fault-injecting stand-in for `execFossil` (and, by structural
+ * typing, for every vcs.cts `deps.exec` seam — see module doc). Faults are
  * configured, never global: a call only faults when it matches every
  * constraint on a configured fault; every other call delegates to
  * `options.passthrough` (default: a benign zero-exit result).
@@ -132,7 +131,7 @@ function _whenMatches(when, args) {
  *   benign `{exitCode:0, stdout:'', stderr:'', signal:null, error:null, timedOut:false}`.
  * @returns {((args: string[], opts?: object) => object) & { calls: Array<{args:string[], opts:object}> }}
  */
-function makeFaultyGit(options) {
+function makeFaultyFossil(options) {
   const opts = options || {};
   const faults = Array.isArray(opts.faults) ? opts.faults : [];
   const passthrough = typeof opts.passthrough === 'function'
@@ -141,7 +140,7 @@ function makeFaultyGit(options) {
 
   const calls = [];
 
-  function faultyGit(args, callOpts) {
+  function faultyFossil(args, callOpts) {
     const recordedArgs = Array.isArray(args) ? args.slice() : args;
     const recordedOpts = callOpts || {};
     calls.push({ args: recordedArgs, opts: recordedOpts });
@@ -156,8 +155,8 @@ function makeFaultyGit(options) {
     return passthrough(recordedArgs, recordedOpts);
   }
 
-  faultyGit.calls = calls;
-  return faultyGit;
+  faultyFossil.calls = calls;
+  return faultyFossil;
 }
 
 /**
@@ -196,4 +195,4 @@ function withFaultyFs(patches, body) {
   }
 }
 
-module.exports = { makeFaultyGit, withFaultyFs };
+module.exports = { makeFaultyFossil, withFaultyFs };

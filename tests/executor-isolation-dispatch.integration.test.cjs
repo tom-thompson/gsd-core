@@ -32,8 +32,8 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
 
   const PHASE = '7';
   const PLAN = '3';
-  // The wave id the blocks take from $WAVE_WORKTREE_MANIFEST, so one wave's file is another wave's stranger.
-  const WAVE = 'gsd-worktree-wave-aBc123';
+  // The wave id the blocks take from $WAVE_CHECKOUT_MANIFEST, so one wave's file is another wave's stranger.
+  const WAVE = 'gsd-checkout-wave-aBc123';
   const BOM = String.fromCharCode(0xfeff);
   // Every halt #5531 adds exits 69 UNAVAILABLE (the exit-code registry doc), so the exit code does not tell them apart: each case below
   // is a separate input, and a stub mark or a payload check shows that its own guard fired. The older guards keep exit 1.
@@ -51,7 +51,7 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
   /** `text` as its own bash command with this plan's identifiers substituted, as the orchestrator does. */
   function runBlock(root, text, tail = '') {
     const script = `${root}.sh`;
-    const code = text.replaceAll('{phase_number}', PHASE).replaceAll('{plan_number}', PLAN);
+    const code = text.replaceAll('{phase_number}', PHASE).replaceAll('{plan_number}', PLAN).replaceAll('{plan_id}', `${PHASE}-${PLAN}`);
     fs.mkdirSync(path.dirname(root), { recursive: true });
     // The substitution must leave no placeholder behind except those in comments and in the stubbed TDD lookup line.
     const live = code.split('\n').filter((l) => !l.trimStart().startsWith('#') && !l.startsWith('_TDD_APPLICABLE_RAW='));
@@ -59,7 +59,7 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
     // failglob makes an unquoted glob that matches nothing fatal, as zsh does: the blocks must not rely on one.
     fs.writeFileSync(script, `set -euo pipefail\nshopt -s failglob\n${code}\n${tail}`);
     // Each block fans out to find, cat, rm and a printf|grep pipeline per guard: the fan-out bound of timeouts.cjs.
-    return runHook(script, [], { interpreter: 'bash', timeoutMs: HOOK_FANOUT_TIMEOUT_MS, env: isolatedEnv({ home: path.dirname(root), override: { ORCH_ROOT: root, WAVE_WORKTREE_MANIFEST: path.join(path.dirname(root), `${WAVE}.json`) } }) });
+    return runHook(script, [], { interpreter: 'bash', timeoutMs: HOOK_FANOUT_TIMEOUT_MS, env: isolatedEnv({ home: path.dirname(root), override: { ORCH_ROOT: root, WAVE_CHECKOUT_MANIFEST: path.join(path.dirname(root), `${WAVE}.json`) } }) });
   }
 
   /** Block 1 (its TDD lookup stubbed to a successful "false"); returns the prompt file path it printed. */
@@ -173,10 +173,12 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
   test('#5531: block 1 prints the TDD verdict it resolved, so the orchestrator can fill the ${TDD_APPLICABLE ? ...} line', (t) => {
     const root = path.join(tempDir(t), 'orch');
     for (const verdict of ['true', 'false']) {
-      const r = runBlock(root, `gsd_run() { echo ${verdict}; }\n${createBlock(content)}`);
+      // `checkout list --pick placement_root` answers the placement root; every other call is the TDD lookup.
+      const r = runBlock(root, `gsd_run() { case "$1" in checkout) echo /placement;; *) echo ${verdict};; esac; }\n${createBlock(content)}`);
       assert.equal(r.exitCode, 0, r.stderr);
       const [made] = fs.readdirSync(path.join(root, '.claude'));
-      assert.equal(r.stdout, `PROMPT_FILE=${path.join(root, '.claude', made)}\nTDD_APPLICABLE=${verdict}\n`, `block 1 prints its file and the verdict ${verdict}`);
+      const slashes = (s) => s.split('\\').join('/');
+      assert.equal(slashes(r.stdout), slashes(`PROMPT_FILE=${path.join(root, '.claude', made)}\nTDD_APPLICABLE=${verdict}\nCHECKOUT_PATH=/placement/${PHASE}-${PLAN}\n`), `block 1 prints its file, the verdict ${verdict} and the checkout path`);
     }
   });
 
@@ -315,7 +317,7 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
 
   test('#5531: the name pattern keeps plan 3 apart from plan 30, plan 9 and the plan 3 of another wave for the lookup and for the leftover removal', (t) => {
     const root = path.join(tempDir(t), 'orch');
-    const others = [place(root, `${PREFIX}-${WAVE}-${PHASE}-30-abcdef`, GUARDED), place(root, `${PREFIX}-${WAVE}-${PHASE}-9-abcdef`, GUARDED), place(root, `${PREFIX}-gsd-worktree-wave-zZ9876-${PHASE}-${PLAN}-abcdef`, GUARDED)];
+    const others = [place(root, `${PREFIX}-${WAVE}-${PHASE}-30-abcdef`, GUARDED), place(root, `${PREFIX}-${WAVE}-${PHASE}-9-abcdef`, GUARDED), place(root, `${PREFIX}-gsd-checkout-wave-zZ9876-${PHASE}-${PLAN}-abcdef`, GUARDED)];
     const r = readAndCheck(root);
     assert.equal(r.exitCode, EXIT.none, 'plan 3 finds no file when only other plans have one');
     for (const f of others) assert.ok(fs.existsSync(f), 'the halt removes only this plan\'s matches');
@@ -347,12 +349,12 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
       return file;
     };
     const minute = 60;
-    const over = aged('gsd-worktree-wave-oLd111', 1441 * minute);
+    const over = aged('gsd-checkout-wave-oLd111', 1441 * minute);
     // find -mmin +1440 counts the age in whole minutes rounded up, so a file 30 seconds short of the limit is the limit input
     // that stays; a file at exactly the limit is a little older by the time find runs and joins the swept side.
-    const atLimit = aged('gsd-worktree-wave-oLd333', 1440 * minute - 30);
-    const under = aged('gsd-worktree-wave-oLd222', 1439 * minute);
-    const fresh = aged('gsd-worktree-wave-zZ9876', 0);
+    const atLimit = aged('gsd-checkout-wave-oLd333', 1440 * minute - 30);
+    const under = aged('gsd-checkout-wave-oLd222', 1439 * minute);
+    const fresh = aged('gsd-checkout-wave-zZ9876', 0);
     create(root);
     assert.ok(!fs.existsSync(over), 'a file one minute over the limit is swept');
     assert.ok([atLimit, under, fresh].every((f) => fs.existsSync(f)), 'a file at the limit, one minute under it and a fresh one stay');
@@ -385,7 +387,7 @@ describe('executor-isolation-dispatch: the compose blocks run in real bash (#553
     // A leftover of this wave and plan, and a crashed wave's two-day-old file, both sit in the target.
     const leftover = path.join(target, `${STEM}-abcdef`);
     fs.writeFileSync(leftover, 'old');
-    const crashed = path.join(target, `${PREFIX}-gsd-worktree-wave-oLd111-${PHASE}-${PLAN}-abcdef`);
+    const crashed = path.join(target, `${PREFIX}-gsd-checkout-wave-oLd111-${PHASE}-${PLAN}-abcdef`);
     fs.writeFileSync(crashed, 'old');
     const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
     fs.utimesSync(crashed, twoDaysAgo, twoDaysAgo);

@@ -33,7 +33,7 @@ const isControl = (ch) => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127;
 // A NUL in an env value makes spawn throw, so every control character is stripped from the session name.
 const cleanName = (name) => (typeof name === 'string' ? Array.from(name).filter((ch) => !isControl(ch)).join('') : '');
 
-// `query commit` exits 0 when it skips on purpose (commit_docs, .gitignore), finds nothing to commit, or reports a
+// `query commit` exits 0 when it skips on purpose (commit_docs, an ignored path), finds nothing to commit, or reports a
 // failed stage or commit in its JSON. Returns `{ commit: 'skipped' | 'failed', reason }` for any of those (reason is
 // a plain token, else 'not_committed'), or null when the output reports no non-commit.
 function commitOutcome(stdout) {
@@ -183,8 +183,8 @@ function resume(ctx) {
   const slotFile = path.join(cwd, slotRel);
   const mdFile = path.join(cwd, mdRel);
   // Recorded before the slot is touched: the claim renames it, and only a path that was tracked and clean is committed.
-  const git = safely(() => deps.gitState(cwd, [slotRel, mdRel]), {}) || {};
-  const tracked = (rel) => isObject(git[rel]) && git[rel].tracked === true && git[rel].clean === true;
+  const vcsState = safely(() => deps.checkoutState(cwd, [slotRel, mdRel]), {}) || {};
+  const tracked = (rel) => isObject(vcsState[rel]) && vcsState[rel].tracked === true && vcsState[rel].clean === true;
 
   const marker = path.join(cwd, '.planning', `.handoff-claim.${role}`);
   const marked = takeMarker(marker, nowMs);
@@ -307,17 +307,31 @@ function resume(ctx) {
   return { text: lines.join('\n') };
 }
 
-function gitState(cwd, rels) {
-  // A hook cannot require the compiled CLI (#3582), so readOnlyGitEnv() is unavailable; GIT_OPTIONAL_LOCKS=0 below is the same block.
-  const run = (args) => spawnSync('git', ['-c', 'core.quotepath=off', ...args], { // allow-index-refresh: GIT_OPTIONAL_LOCKS=0 keeps `status` from taking .git/index.lock
-    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0' },
-  });
+// Whether each checkout-relative `rels` path (relative to `cwd`) is managed in the version the checkout is on and
+// has no pending change. Two bounded fossil spawns through gsd-core/bin/lib/vcs.cjs (`fossil ls` and
+// `fossil changes --differ --hash`; fossil reads take no lock a concurrent commit needs). The library is a build
+// artifact (#3582): when it is absent or the cwd is not in a checkout the answer is {} — nothing is committed, the
+// same outcome as a path that is not tracked.
+function checkoutState(cwd, rels) {
+  let vcs;
+  try {
+    const { ensureRuntimeBuild } = require('../gsd-core/bin/ensure-runtime-build.cjs');
+    ensureRuntimeBuild();
+    vcs = require('../gsd-core/bin/lib/vcs.cjs');
+  } catch {
+    return {};
+  }
+  const root = vcs.findCheckoutRoot(cwd);
+  if (root === null) return {};
+  const tracked = vcs.trackedFiles(root);
+  const status = vcs.status(root);
   const out = {};
   for (const rel of rels) {
-    const tracked = run(['ls-files', '--error-unmatch', '--', rel]);
-    const status = run(['status', '--porcelain', '--', rel]);
-    out[rel] = { tracked: tracked.status === 0, clean: status.status === 0 && status.stdout.trim() === '' };
+    const key = path.relative(root, path.resolve(cwd, rel)).split(path.sep).join('/');
+    out[rel] = {
+      tracked: tracked.ok && tracked.value.includes(key),
+      clean: status.ok && !status.value.some((f) => f.path === key),
+    };
   }
   return out;
 }
@@ -332,18 +346,18 @@ function runTool(args, cwd) {
   const tools = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
   const r = spawnSync(process.execPath, [tools, ...args], {
     cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    env: process.env,
   });
   return { status: r.error || r.status === null ? null : r.status, stdout: typeof r.stdout === 'string' ? r.stdout : '' };
 }
 
 function productionDeps() {
-  return { env: process.env, home: os.homedir(), now: () => Date.now(), host: undefined, runCommand, runTool, gitState };
+  return { env: process.env, home: os.homedir(), now: () => Date.now(), host: undefined, runCommand, runTool, checkoutState };
 }
 
 /**
  * The hook's whole behavior. Returns `{ outcome: 'allow', output }`, where `output` is the SessionStart object to print or
- * null. Every host seam is in `deps` so a test supplies the clock, the host process, the spawns and the git state.
+ * null. Every host seam is in `deps` so a test supplies the clock, the host process, the spawns and the checkout state.
  */
 function decide(input, deps = productionDeps()) {
   const allowed = { outcome: 'allow', output: null };
@@ -401,4 +415,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { decide, COMMIT_REASON_RE };
+module.exports = { decide, checkoutState, COMMIT_REASON_RE };

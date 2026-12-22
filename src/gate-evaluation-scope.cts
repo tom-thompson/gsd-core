@@ -3,14 +3,14 @@
  * "which commits and which file set does this gate or workflow step evaluate for this plan,
  * phase or quick task".
  *
- * Before this module every consumer derived its own answer — `HEAD~1..HEAD`, `DIFF_BASE..HEAD`,
- * `git log --all --grep` — and all of them disagreed with each other and with the work they
+ * Before this module every consumer derived its own answer — the last commit, a `DIFF_BASE..HEAD`
+ * range, a grep over every branch's log — and all of them disagreed with each other and with the work they
  * meant to scope. Three constraints from the design lock hold here:
  *
  *   1. The scope is the UNION of each commit's own file set, never a range. A range keeps every
  *      interleaved non-phase commit in its window (measured on a 9,676-commit repo: the range
  *      held 23, 194 and 602 files where the union of the phase's commits held 9, 42 and 69).
- *   2. Only commits reachable from the evaluated ref count (`git log --all` is gone). A commit
+ *   2. Only check-ins reachable from the evaluated ref count (no all-branches grep). A check-in
  *      that lives only on another branch is NAMED in `unreachable` and contributes nothing.
  *   3. An empty union never becomes an empty scope that reviews nothing and reports success. It
  *      degrades to wider evidence (the phase-directory range) and SAYS so (`status: 'degraded'`,
@@ -22,8 +22,9 @@
  * reachable commits whose SUBJECT is `<type>(<phase>-<plan>):`, anchored and zero-padding
  * tolerant (#4003). The row parse is a port of the byte-parity model from the closed PR #4127.
  *
- * Every git call goes through the `execGit` seam, which bounds each subprocess (its default
- * budget); a timeout or a missing git is `unresolvable`, never a throw and never an empty scope.
+ * Every fossil call goes through src/vcs.cts (history from `fossil sql` over the repository tables,
+ * file sets from `fossil diff --brief`), bounded per subprocess; a timeout or a missing fossil is
+ * `unresolvable`, never a throw and never an empty scope.
  *
  * A gate module: imports no io module and writes nothing; `evaluateEvaluationScope` returns a
  * `GateResult` the command router formats (`check evaluation-scope`).
@@ -31,8 +32,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execGit as execGitSeam } from './shell-command-projection.cjs';
-import type { SpawnResultOutput } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
+import type { VcsDeps, VcsResult } from './vcs.cjs';
 import { gateVerdict, gateUnreadable, gateUsageFailure, isGateUsageFailure, GATE_FAILURE_CODE } from './gate-verdict.cjs';
 import type { GateResult } from './gate-verdict.cjs';
 import { resolveContainedPath, resolvePhaseDir } from './gate-phase-context.cjs';
@@ -42,7 +43,7 @@ import { tryWithinRoot, PathAcceptance } from './security.cjs';
 import planningWorkspaceMod = require('./planning-workspace.cjs');
 const { readScopedConfigValue } = planningWorkspaceMod;
 import { readPlanScanEvidence, statEvidence } from './gate-evidence.cjs';
-import { requireProjectContext, probeGitTopLevel, type ProjectContext } from './project-context.cjs';
+import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -53,11 +54,11 @@ export type ScopeUnit =
   | { kind: 'quick'; id: string };
 
 export interface ScopeOptions {
-  /** The ref the scope is evaluated on. Default `HEAD`. */
+  /** The check-in name the scope is evaluated on (branch, tag, hash prefix). Default `current`. */
   ref?: string;
   /** Commits that are ancestors of (or equal to) this commit are excluded — wave scoping (#3661). */
   since?: string;
-  /** Git pathspecs: only commits touching one of these count (plan/quick units). */
+  /** Project-relative path filters in git pathspec spelling (see pathspecMatcher): only check-ins touching one count (plan/quick units). */
   pathspecs?: readonly string[];
   /** Bound a plan/quick lookup at the latest reachable tag (`<tag>..<ref>`). Default false. */
   milestoneBound?: boolean;
@@ -69,22 +70,20 @@ export interface ScopeOptions {
   maxCommits?: number;
   /** Plan/quick units only: answer "which commits" and skip the per-commit file lookups. */
   commitsOnly?: boolean;
-  /** Plan/quick units only: only commits made since this git date ("1 hour ago", "2026-10-01"). */
+  /** Plan/quick units only: only commits made since this date ("1 hour ago", "2026-10-01"; see parseCommittedSince). */
   committedSince?: string;
   /**
    * Plan/quick units only: look the commits up across every local branch instead of the ones reachable from `ref`,
-   * and report the newest commit's time as `latestCommitTime` (#6117). For a progress probe: a worktree executor's
+   * and report the newest commit's time as `latestCommitTime` (#6117). For a progress probe: an executor checkout's
    * commits sit on its own unmerged agent branch until the wave merges. The gates keep the reachable-from-ref
    * contract (#5164); only this explicit opt-in widens the lookup.
    */
   allBranches?: boolean;
-  /** Git runner. Default: `execGit` from shell-command-projection. */
-  execGit?: GitRunner;
-  /** Shas per git argv chunk (default 400, safely under the Windows 32,767-char limit). A test seam. */
+  /** Fossil runner passed to src/vcs.cts. Default: `execFossil` from shell-command-projection. */
+  execFossil?: vcs.ExecFossilFn;
+  /** Ids per fossil argv chunk (default 200, safely under the Windows 32,767-char limit). A test seam. */
   shaChunk?: number;
 }
-
-export type GitRunner = (args: string[], opts?: { cwd?: string }) => SpawnResultOutput;
 
 export interface ScopeCommit {
   sha: string;
@@ -99,7 +98,7 @@ export type ScopeSource = 'task-commits' | 'plan-subjects' | 'quick-subjects' | 
  * `resolved`      the scope is exactly what the unit's own commits touched.
  * `degraded`      the preferred evidence was absent or empty; `files` come from WIDER evidence and
  *                 `reason` says why. A consumer must surface this, never treat it as a clean scope.
- * `unresolvable`  git or the phase could not be read; `files` is empty and means "could not look".
+ * `unresolvable`  fossil or the phase could not be read; `files` is empty and means "could not look".
  */
 export type ScopeStatus = 'resolved' | 'degraded' | 'unresolvable';
 
@@ -109,7 +108,7 @@ export interface EvaluationScope {
   source: ScopeSource;
   /**
    * Present whenever `status` is not `resolved`, and for a plan/quick unit that matched no commits
-   * (`no-matching-commits`: git was read and the answer is "none" — not an unread scope).
+   * (`no-matching-commits`: fossil was read and the answer is "none" — not an unread scope).
    */
   reason: string | null;
   commits: ScopeCommit[];
@@ -139,15 +138,18 @@ export interface EvaluationScope {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-/** Paths that are never part of a code-review or UI scope (planning artifacts, lockfiles). */
-export const SCOPE_EXCLUSION_PATHSPECS: readonly string[] = Object.freeze([
-  ':!.planning/', ':!ROADMAP.md', ':!STATE.md',
-  ':!*-SUMMARY.md', ':!*-VERIFICATION.md', ':!*-PLAN.md',
-  ':!package-lock.json', ':!yarn.lock', ':!Gemfile.lock', ':!poetry.lock',
+/**
+ * Paths that are never part of a code-review or UI scope (planning artifacts, lockfiles), as fossil
+ * globs matched against the project-relative path (`*` crosses `/`, case-sensitive).
+ */
+export const SCOPE_EXCLUSION_GLOBS: readonly string[] = Object.freeze([
+  '.planning/*', 'ROADMAP.md', 'STATE.md',
+  '*-SUMMARY.md', '*-VERIFICATION.md', '*-PLAN.md',
+  'package-lock.json', 'yarn.lock', 'Gemfile.lock', 'poetry.lock',
 ]);
 
-/** 41 chars per sha; 400 of them stay well under the 28K Windows-safe argv chunk. */
-const SHA_CHUNK = 400;
+/** Up to 75 chars per id in a SQL VALUES list; 200 of them stay well under the Windows argv limit. */
+const SHA_CHUNK = 200;
 const DEFAULT_MAX_COMMITS = 200;
 const MAX_PATHSPECS = 20;
 const MAX_SUB_REPOS = 64;
@@ -164,7 +166,7 @@ const TASK_ROW_LOOSE = /^[ \t]*(?:(?:[0-9]+\.|[-*])[ \t]*)?\*\*Task[ \t]+[0-9]+/
 // A list item nested under a task row (`  - RED \`<sha>\``): the TDD commits gsd-executor writes under the task (#6215).
 const SUB_BULLET = /^([ \t]+)(?:[-*+]|[0-9]+\.)[ \t]/;
 const PLAN_METADATA_LINE = /\*\*Plan metadata:?\*\*/;
-const HEX_TOKEN = /`[0-9a-f]{7,40}`/g;
+const HEX_TOKEN = /`[0-9a-f]{7,64}`/g;
 
 /** Indentation width in columns, a tab advancing to the next multiple of 4. */
 function indentWidth(line: string): number {
@@ -268,8 +270,8 @@ function phasePlanPattern(id: string): string | null {
  * Every spelling of a plan id goes through this one builder: the bare id, the id carrying the
  * configured project code (#5271), and the workstream-qualified id `<ws>-<phase>-<plan>` that #5177
  * proposes. The qualifier is ERE-escaped, so a workstream name (a path segment, not a project-code
- * token) is matched literally. The group is a real capture group, never `(?:…)`: the pattern goes
- * to `git log --extended-regexp`, and POSIX ERE has no non-capturing group.
+ * token) is matched literally. The group is a real capture group, never `(?:…)`: the pattern stays
+ * valid POSIX ERE, which has no non-capturing group, for the workflows that grep with it.
  */
 export function qualifiedPlanSubjectPattern(fragment: string, qualifier: string | null = null): string {
   const group = qualifier === null ? '' : `(${escapeEre(qualifier)}-)?`;
@@ -365,86 +367,57 @@ function configuredProjectCode(ctx: ProjectContext): string | null {
   return isUsableProjectCode(value) ? value : null;
 }
 
-// ─── Git plumbing ─────────────────────────────────────────────────────────────
+// ─── Fossil plumbing ──────────────────────────────────────────────────────────
 
 class ScopeUnreadable extends Error {
   readonly reason: string;
-  /** git's exit status when the failure was a plain non-zero exit (not a timeout or a missing git). */
-  readonly exitCode: number | null;
-  constructor(reason: string, exitCode: number | null = null) {
+  constructor(reason: string) {
     super(reason);
     this.reason = reason;
-    this.exitCode = exitCode;
   }
 }
 
-type Git = (args: string[], cwd?: string) => string;
-
-/** The git subcommand of `args`: the first argument after any leading `-c <key=value>` pairs. */
-function gitSubcommand(args: readonly string[]): string {
-  let index = 0;
-  while (args[index] === '-c') index += 2;
-  return args[index] ?? '';
+/** One Fossil checkout the scope reads: the project's, or one sub-repo of a `planning.sub_repos` workspace. */
+interface Repo {
+  /** A directory inside the checkout; every fossil call runs here. */
+  dir: string;
+  deps: VcsDeps;
+  /** The project's checkout-relative prefix (forward slashes, trailing `/`, '' at the root): only paths under it count. */
+  scopePrefix: string;
+  /** Per-resolve cache of the ids reachable from a check-in. */
+  reach: Map<string, Set<string>>;
 }
 
 /**
- * git settings a `planning.sub_repos` workspace's own `.git/config` must not override: a configured
- * repo is checkout content, so no setting that makes a read-only command run a program may apply
- * (an fsmonitor command; `log.showSignature` with a `gpg.program` on a signed commit). Applied to
- * every git call of the sub_repos path, root included; the single-repo path keeps its exact argv.
- * Bounded by construction: at most MAX_SUB_REPOS + 1 repos, each a fixed number of calls, each
- * bounded by the runner's timeout.
+ * A vcs answer, or the unreadable reason: a timeout is `fossil-timeout`, a fossil
+ * that could not run is `fossil-unavailable`, and a fossil that ran and failed is
+ * `fossil-failed:<op>`. Each is "could not look", never an empty scope.
  */
-const SUB_REPO_GIT_HARDENING: readonly string[] = [
-  '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'gpg.program=false',
-];
-
-/**
- * #6272: every `git log` and `git show` whose output this module parses (a sha, a time, a name list) states
- * `--no-show-signature`.
- * The single-repo path keeps the user's git config, and with `log.showSignature=true` a signed commit's `gpg:` lines
- * land before its record, so the parser read the first field as something other than a sha and dropped the commit
- * silently, and a `git show --name-only` listed the `gpg:` text as file names. The flag is also stated on the sub_repos
- * path, where `SUB_REPO_GIT_HARDENING` already sets the config. The name-listing calls likewise state
- * `-c diff.relative=false`: a user's `diff.relative=true` strips the working directory's prefix from the listed
- * paths, which the repo-root join then reports as missing (a config, not an option, so every git version accepts it).
- */
-const NO_SHOW_SIGNATURE = '--no-show-signature';
-
-// `dir` is a directory per call (the project root, or one sub-repo of a `planning.sub_repos` workspace), not a project root.
-function stdoutOrThrow(result: SpawnResultOutput, args: readonly string[]): string {
-  if (result.timedOut) throw new ScopeUnreadable('git-timeout');
-  if (result.exitCode === 127) throw new ScopeUnreadable('git-unavailable');
-  if (result.exitCode !== 0) throw new ScopeUnreadable(`git-failed:${gitSubcommand(args)}`, result.exitCode);
-  return result.stdout;
+function need<T>(result: VcsResult<T>, op: string): T {
+  if (result.ok) return result.value;
+  if (result.indeterminate) throw new ScopeUnreadable(/timed out/i.test(result.reason) ? 'fossil-timeout' : 'fossil-unavailable');
+  throw new ScopeUnreadable(`fossil-failed:${op}`);
 }
 
-function makeGit(dir: string, runner: GitRunner, leading: readonly string[] = []): Git {
-  return (args, cwd = dir) => stdoutOrThrow(runner([...leading, ...args], { cwd }), args);
+/** The full hash `name` resolves to in `repo`, or null when the repository has no such check-in. A hung fossil still throws. */
+function resolveName(repo: Repo, name: string): string | null {
+  const r = vcs.resolveCheckin(repo.dir, name, repo.deps);
+  if (r.ok) return r.value;
+  if (r.indeterminate) need(r, 'whatis');
+  return null;
 }
 
-/** The top level of the work tree that owns `dir`, asked through the seam's probe (ADR-4908 §6) and judged like every other git answer here. */
-function topLevelOf(dir: string, runner: GitRunner, leading: readonly string[] = []): string {
-  return stdoutOrThrow(probeGitTopLevel(dir, runner, { leading }), ['rev-parse']);
+function openRepo(dir: string, deps: VcsDeps, scopePrefix: string): Repo {
+  return { dir, deps, scopePrefix, reach: new Map() };
 }
 
-/**
- * Run a git question whose exit status 1 is a legitimate "no" (`merge-base --is-ancestor`,
- * `rev-parse --verify --quiet`). Exit 1 returns `null`; every other failure — a timeout, a missing
- * git, a bad object (exit 128) — still rethrows, so a hung or broken git is `unresolvable`, never a
- * silent "no".
- */
-function gitOrNo(git: Git, args: string[], cwd?: string): string | null {
-  try {
-    return git(args, cwd);
-  } catch (error) {
-    if (error instanceof ScopeUnreadable && error.exitCode === 1) return null;
-    throw error;
-  }
-}
-
-function splitNul(output: string): string[] {
-  return output.split('\0').filter((entry) => entry.length > 0);
+/** Every check-in reachable from `id` (inclusive), cached for the resolve: one walk answers every ancestry question. */
+function reachableFrom(repo: Repo, id: string): Set<string> {
+  const cached = repo.reach.get(id);
+  if (cached) return cached;
+  const set = new Set(need(vcs.reachableCheckins(repo.dir, { from: [id] }, repo.deps), 'walk').map((m) => m.id));
+  repo.reach.set(id, set);
+  return set;
 }
 
 function chunk<T>(items: readonly T[], size: number): T[][] {
@@ -457,56 +430,130 @@ function uniqueSorted(items: Iterable<string>): string[] {
   return [...new Set(items)].sort();
 }
 
-/** True when `candidate` cannot be read as a git option and carries no whitespace or control byte. */
+/** True when `candidate` cannot be read as a fossil option and carries no whitespace or control byte. */
 export function isSafeRefArgument(candidate: string): boolean {
   return candidate.length > 0 && candidate.length <= 256 && !candidate.startsWith('-') && !/[\s\x00-\x1f\x7f]/.test(candidate);
 }
 
-/** A git approxidate: words, digits and `- : . ,` only, so it can never read as an option or a pathspec. */
+/** A `--committed-since` date: words, digits and `- : . ,` only, so it can never read as an option. */
 export function isSafeDateArgument(candidate: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9 .,:+-]{0,63}$/.test(candidate);
 }
 
-function isAncestor(git: Git, sha: string, of: string): boolean {
-  return gitOrNo(git, ['merge-base', '--is-ancestor', sha, of]) !== null;
+const DATE_UNIT_SECONDS: Record<string, number> = {
+  second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2629746, year: 31556952,
+};
+
+/**
+ * A `--committed-since` value as unix seconds: `N <unit>[s] ago` or an ISO date
+ * (`2026-10-01`, `2026-10-01T12:00:00Z`). The subset of git's approxidate GSD's
+ * workflows use; anything else is null.
+ */
+export function parseCommittedSince(value: string, now: number = Date.now()): number | null {
+  const relative = /^(\d{1,9})\s+(second|minute|hour|day|week|month|year)s?\s+ago$/i.exec(value.trim());
+  if (relative) return Math.floor(now / 1000) - Number(relative[1]) * (DATE_UNIT_SECONDS[(relative[2] ?? '').toLowerCase()] ?? 0);
+  if (!/^\d{4}-\d{2}-\d{2}([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$/.test(value.trim())) return null;
+  const ms = Date.parse(value.trim());
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : null;
+}
+
+const exclusionRes = SCOPE_EXCLUSION_GLOBS.map((glob) => vcs.fossilGlobToRegExp(glob, false));
+
+/** Checkout-relative paths under the project prefix whose project-relative form no exclusion glob matches. */
+function scoped(repo: Repo, files: readonly string[]): string[] {
+  return files.filter((file) => {
+    if (!file.startsWith(repo.scopePrefix)) return false;
+    const rel = file.slice(repo.scopePrefix.length);
+    return !exclusionRes.some((re) => re.test(rel));
+  });
+}
+
+function changedBetween(repo: Repo, from: string, to: string): string[] {
+  return need(vcs.diffRange(repo.dir, from, to, repo.deps), 'diff').map((f) => f.path);
+}
+
+/**
+ * A check-in's own file set. A non-merge contributes what it changed against its
+ * parent. A two-parent merge contributes only the files whose merged content
+ * differs from BOTH parents (resolutions and edits): a clean merge contributes
+ * nothing and a catch-up merge never reports the base branch's work (#5751; git
+ * used `--remerge-diff`). An octopus merge contributes nothing. Exclusions apply.
+ */
+function commitFiles(repo: Repo, meta: vcs.CheckinMeta): string[] {
+  const [p1, p2] = meta.parents;
+  if (p1 === undefined || meta.parents.length > 2) return [];
+  const first = changedBetween(repo, p1, meta.id);
+  if (p2 === undefined) return scoped(repo, first);
+  const second = new Set(changedBetween(repo, p2, meta.id));
+  return scoped(repo, first.filter((file) => second.has(file)));
+}
+
+function rangeFiles(repo: Repo, base: string, tip: string): string[] {
+  return scoped(repo, changedBetween(repo, base, tip));
+}
+
+function finalizeFiles(scope: EvaluationScope, repoRoot: string, changed: Iterable<string>): void {
+  scope.changedFiles = uniqueSorted(changed);
+  const existing: string[] = [];
+  const missing: string[] = [];
+  for (const file of scope.changedFiles) {
+    (fs.existsSync(path.join(repoRoot, file)) ? existing : missing).push(file);
+  }
+  scope.files = existing;
+  scope.missingOnDisk = missing;
+}
+
+/** Parent ids by check-in id, as read with the check-ins themselves. */
+type ParentMap = Map<string, string[]>;
+
+function toCommit(meta: vcs.CheckinMeta, withBody: boolean, parentsOut?: ParentMap): ScopeCommit {
+  const comment = meta.comment.replace(/\r\n/g, '\n');
+  const newline = comment.indexOf('\n');
+  const commit: ScopeCommit = { sha: meta.id, subject: newline === -1 ? comment : comment.slice(0, newline) };
+  if (withBody) commit.body = newline === -1 ? '' : comment.slice(newline + 1).trim();
+  parentsOut?.set(meta.id, meta.parents);
+  return commit;
+}
+
+function metasFor(repo: Repo, ids: readonly string[], chunkSize: number): vcs.CheckinMeta[] {
+  return chunk(ids, chunkSize).flatMap((group) => need(vcs.checkinMeta(repo.dir, group, repo.deps), 'read-checkins'));
+}
+
+/** Check-in time (unix seconds) per id, for ordering commits that come from different repos. */
+function commitTimes(repo: Repo, ids: readonly string[]): Map<string, number> {
+  return new Map(metasFor(repo, ids, SHA_CHUNK).map((m) => [m.id, m.time]));
+}
+
+function isAncestorIn(repo: Repo, id: string, of: string): boolean {
+  return reachableFrom(repo, of).has(id);
 }
 
 /**
  * Whether commit `sha` is an ancestor of commit `of` (#5275): ancestry, never log position or commit
- * date, so a history merged from worktree branches is judged by what it descends from. `null` means
- * git could not answer (missing, hung, a bad object): the caller must not read that as "no".
+ * date, so a history merged from executor branches is judged by what it descends from. `null` means
+ * fossil could not answer (missing, hung, an unknown check-in): the caller must not read that as "no".
  */
-export function commitIsAncestor(ctx: ProjectContext, sha: string, of: string, execGit?: GitRunner): boolean | null {
+export function commitIsAncestor(ctx: ProjectContext, sha: string, of: string, execFossil?: vcs.ExecFossilFn): boolean | null {
   requireProjectContext(ctx, 'commitIsAncestor');
-  const projectDir = ctx.projectRoot;
   if (!isSafeRefArgument(sha) || !isSafeRefArgument(of)) return null;
-  const runner = execGit ?? execGitSeam;
+  const deps: VcsDeps = execFossil ? { exec: execFossil } : {};
   try {
     const names = readSubRepoNames(ctx);
-    if (names.length === 0) return isAncestor(makeGit(ctx.projectRoot, runner), sha, of);
-    // #5867: the commits of a `planning.sub_repos` workspace live in the sub-repos (and the
-    // workspace root, when it is a repo itself). A repo that does not hold the commit cannot answer
-    // (exit 128 -> unanswered). The first repo that holds both commits is authoritative (a clone's
-    // answer is the same).
-    let rootGit: Git | null = null;
-    try {
-      const rootTop = topLevelOf(ctx.projectRoot, runner, SUB_REPO_GIT_HARDENING);
-      if (realDir(rootTop) === realDir(projectDir)) rootGit = makeGit(ctx.projectRoot, runner, SUB_REPO_GIT_HARDENING);
-    } catch (error) {
-      if (!(error instanceof ScopeUnreadable && error.exitCode === 128)) throw error;
+    const dirs: string[] = [];
+    if (names.length === 0) dirs.push(ctx.projectRoot);
+    else {
+      // #5867: a sub_repos workspace's commits live in the sub-repos (and the workspace root, when
+      // it is its own checkout). The first checkout that holds both check-ins answers.
+      const top = vcs.repoRoot(ctx.projectRoot, deps);
+      if (top.ok && realDir(top.value) === realDir(ctx.projectRoot)) dirs.push(ctx.projectRoot);
+      else if (!top.ok && top.indeterminate) return null;
+      dirs.push(...names.map((name) => containedSubRepoDir(ctx, name)));
     }
-    const gits: Git[] = [
-      ...(rootGit === null ? [] : [rootGit]),
-      ...names.map((name) => makeGit(containedSubRepoDir(ctx, name), runner, SUB_REPO_GIT_HARDENING)),
-    ];
-    for (const git of gits) {
-      try {
-        return isAncestor(git, sha, of);
-      } catch (error) {
-        // Only "this repo does not hold the commit" (exit 128) is unanswered; a timeout or a missing
-        // git is not an answer and must not let another repo's "no" stand for it.
-        if (!(error instanceof ScopeUnreadable && error.exitCode === 128)) throw error;
-      }
+    for (const dir of dirs) {
+      const r = vcs.isAncestor(dir, sha, of, deps);
+      if (r.ok) return r.value;
+      // Only "this checkout does not hold the check-in" moves on; a hung fossil is not an answer.
+      if (r.indeterminate) return null;
     }
     return null;
   } catch (error) {
@@ -529,15 +576,15 @@ function emptyScope(unit: ScopeUnit): EvaluationScope {
 /**
  * The configured `planning.sub_repos` names (a legacy top-level `sub_repos` is honored when the
  * nested key is absent, the order `detectSubRepos` and `loadConfig` apply). Empty when none are
- * configured. Read with the scope-aware config reader (no `loadConfig`: it rewrites config.json and
- * spawns git). A blank string is dropped like `detectSubRepos` drops it; any other non-string is
+ * configured. Read with the scope-aware config reader (no `loadConfig`: it rewrites config.json).
+ * A blank string is dropped like `detectSubRepos` drops it; any other non-string is
  * `unresolvable`, never silently skipped, because a skipped repo narrows the scope.
  */
 function readSubRepoNames(ctx: ProjectContext): string[] {
   const nested = readScopedConfigValue(ctx, ['planning', 'sub_repos']);
   const raw = nested.present ? nested.value : readScopedConfigValue(ctx, ['sub_repos']).value;
   if (!Array.isArray(raw)) return [];
-  // Each repo costs several bounded git spawns; refuse rather than amplify.
+  // Each repo costs several bounded fossil spawns; refuse rather than amplify.
   if (raw.length > MAX_SUB_REPOS) throw new ScopeUnreadable('sub-repo-too-many');
   const names: string[] = [];
   raw.forEach((entry: unknown, index: number) => {
@@ -562,11 +609,13 @@ function containedSubRepoDir(ctx: ProjectContext, name: string): string {
 interface RepoSource {
   /** '' for the workspace root; otherwise the sub-repo name, which prefixes its paths. */
   prefix: string;
-  git: Git;
+  repo: Repo;
   repoRoot: string;
+  /** The evaluated ref, resolved in this checkout. */
+  refId: string;
 }
 
-/** The real path of a directory git or the config named; one that cannot be resolved is unreadable. */
+/** The real path of a directory fossil or the config named; one that cannot be resolved is unreadable. */
 function realDir(dir: string): string {
   try {
     return fs.realpathSync.native(dir);
@@ -576,27 +625,23 @@ function realDir(dir: string): string {
 }
 
 /**
- * Every repo a `planning.sub_repos` workspace's history lives in: the workspace root when it is
- * itself a repo (its own toplevel), then each configured sub-repo. A configured sub-repo that
- * cannot be read, or is not the root of its own repo (git would otherwise answer from a parent),
+ * Every checkout a `planning.sub_repos` workspace's history lives in: the workspace root when it is
+ * itself a checkout root, then each configured sub-repo. A configured sub-repo that cannot be read,
+ * or is not the root of its own checkout (fossil would otherwise answer from an enclosing one),
  * makes the whole scope `unresolvable` and names the repo.
  */
-function openSources(ctx: ProjectContext, names: readonly string[], runner: GitRunner, ref: string): RepoSource[] {
+function openSources(ctx: ProjectContext, names: readonly string[], deps: VcsDeps, ref: string): RepoSource[] {
   const projectDir = ctx.projectRoot;
   const sources: RepoSource[] = [];
   const seen = new Set<string>();
-  const rootGit = makeGit(ctx.projectRoot, runner, SUB_REPO_GIT_HARDENING);
-  try {
-    const top = topLevelOf(ctx.projectRoot, runner, SUB_REPO_GIT_HARDENING);
-    if (realDir(top) === realDir(projectDir)) {
-      seen.add(realDir(projectDir));
-      rootGit(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-      sources.push({ prefix: '', git: rootGit, repoRoot: top });
-    }
-  } catch (error) {
-    // Not a repo (128) or no such commit yet (1): the workspace root contributes nothing. A timeout
-    // or a missing git still rethrows.
-    if (!(error instanceof ScopeUnreadable && (error.exitCode === 128 || error.exitCode === 1))) throw error;
+  const rootTop = vcs.repoRoot(projectDir, deps);
+  if (!rootTop.ok && rootTop.indeterminate) need(rootTop, 'info');
+  if (rootTop.ok && realDir(rootTop.value) === realDir(projectDir)) {
+    seen.add(realDir(projectDir));
+    const repo = openRepo(projectDir, deps, '');
+    // No such check-in in the workspace root: it contributes nothing.
+    const refId = resolveName(repo, ref);
+    if (refId !== null) sources.push({ prefix: '', repo, repoRoot: rootTop.value, refId });
   }
   const rootCovers = seen.has(realDir(projectDir));
   for (const name of names) {
@@ -604,77 +649,65 @@ function openSources(ctx: ProjectContext, names: readonly string[], runner: GitR
     const stat = statEvidence(dir);
     if (stat.kind === 'unreadable') throw new ScopeUnreadable(`sub-repo-unreadable:${name}:${stat.reason}`);
     if (stat.kind === 'none' || !stat.value.isDirectory()) throw new ScopeUnreadable(`sub-repo-unreadable:${name}:not-a-directory`);
-    const git = makeGit(dir, runner, SUB_REPO_GIT_HARDENING);
-    let top: string;
-    try {
-      top = topLevelOf(dir, runner, SUB_REPO_GIT_HARDENING);
-    } catch (error) {
-      if (error instanceof ScopeUnreadable) throw new ScopeUnreadable(`sub-repo-unreadable:${name}:${error.reason}`, error.exitCode);
-      throw error;
+    const top = vcs.repoRoot(dir, deps);
+    if (!top.ok) {
+      const why = top.indeterminate ? (/timed out/i.test(top.reason) ? 'fossil-timeout' : 'fossil-unavailable') : 'not-a-checkout';
+      throw new ScopeUnreadable(`sub-repo-unreadable:${name}:${why}`);
     }
-    if (realDir(top) !== realDir(dir)) {
-      // A plain folder of the workspace root's own repo is already covered by the root source; any
-      // other directory would make git answer from a parent repo it does not own.
-      if (rootCovers && realDir(top) === realDir(projectDir)) continue;
-      throw new ScopeUnreadable(`sub-repo-unreadable:${name}:not-a-repo-root`);
+    if (realDir(top.value) !== realDir(dir)) {
+      // A plain folder of the workspace root's own checkout is already covered by the root source;
+      // any other directory would make fossil answer from a checkout it does not own.
+      if (rootCovers && realDir(top.value) === realDir(projectDir)) continue;
+      throw new ScopeUnreadable(`sub-repo-unreadable:${name}:not-a-checkout-root`);
     }
     if (seen.has(realDir(dir))) continue;
     seen.add(realDir(dir));
+    const repo = openRepo(dir, deps, '');
+    let refId: string | null;
     try {
-      git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+      refId = resolveName(repo, ref);
     } catch (error) {
-      // No such commit in this repo (an empty repo, or a ref only another repo has): it holds nothing
-      // to scope. A timeout or a missing git still rethrows.
-      if (error instanceof ScopeUnreadable && error.exitCode === 1) continue;
-      if (error instanceof ScopeUnreadable) throw new ScopeUnreadable(`sub-repo-unreadable:${name}:${error.reason}`, error.exitCode);
+      if (error instanceof ScopeUnreadable) throw new ScopeUnreadable(`sub-repo-unreadable:${name}:${error.reason}`);
       throw error;
     }
-    sources.push({ prefix: name, git, repoRoot: top });
+    // No such check-in in this checkout (a ref only another repo has): it holds nothing to scope.
+    if (refId === null) continue;
+    sources.push({ prefix: name, repo, repoRoot: top.value, refId });
   }
-  // No repo could answer for the ref: the same "could not look" the single-repo path gives.
-  if (sources.length === 0) throw new ScopeUnreadable('git-failed:rev-parse', 1);
+  // No checkout could answer for the ref: the same "could not look" the single-repo path gives.
+  if (sources.length === 0) throw new ScopeUnreadable('ref-not-found');
   return sources;
 }
 
 const withPrefix = (prefix: string, file: string): string => (prefix === '' ? file : `${prefix}/${file}`);
 
-/** Committer time (unix seconds) per sha, for ordering commits that come from different repos. */
-function commitTimes(git: Git, shas: readonly string[]): Map<string, number> {
-  const times = new Map<string, number>();
-  for (const group of chunk(shas, SHA_CHUNK)) {
-    for (const line of git(['log', NO_SHOW_SIGNATURE, '--no-walk=unsorted', '--format=%H%x1f%ct', ...group, '--']).split('\n')) {
-      const [sha, time] = line.split('\x1f');
-      if (sha && time !== undefined && /^[0-9]+$/.test(time)) times.set(sha, Number(time));
-    }
-  }
-  return times;
-}
-
 interface SinceSplit {
-  /** The repos that hold the `since` commit; it filters those by ancestry. */
-  holders: Set<RepoSource>;
-  /** The `since` commit's committer time: every OTHER repo drops commits made at or before it. */
+  /** The repos that hold the `since` check-in (its id per repo); it filters those by ancestry. */
+  holders: Map<RepoSource, string>;
+  /** The `since` check-in's time: every OTHER repo drops commits made at or before it. */
   time: number | null;
 }
 
 function splitSince(options: ScopeOptions, sources: readonly RepoSource[]): SinceSplit {
-  const split: SinceSplit = { holders: new Set(), time: null };
+  const split: SinceSplit = { holders: new Map(), time: null };
   const since = options.since;
   if (since === undefined) return split;
   for (const source of sources) {
-    const sha = gitOrNo(source.git, ['rev-parse', '--verify', '--quiet', `${since}^{commit}`]);
-    if (sha === null) continue;
-    split.holders.add(source);
-    split.time ??= commitTimes(source.git, [sha]).get(sha) ?? null;
+    const id = resolveName(source.repo, since);
+    if (id === null) continue;
+    split.holders.set(source, id);
+    split.time ??= commitTimes(source.repo, [id]).get(id) ?? null;
   }
   if (split.holders.size === 0) throw new ScopeUnreadable('since-not-found');
   if (split.time === null) throw new ScopeUnreadable('since-time-unreadable');
   return split;
 }
 
-/** `options` for one source: a repo that does not hold the `since` commit is filtered by its time instead. */
+/** `options` for one source: `since` resolved to that repo's id; a repo that does not hold it is filtered by time instead. */
 function optionsForSource(options: ScopeOptions, source: RepoSource, split: SinceSplit): ScopeOptions {
-  if (options.since === undefined || split.holders.has(source)) return options;
+  if (options.since === undefined) return options;
+  const id = split.holders.get(source);
+  if (id !== undefined) return { ...options, since: id };
   const { since: _since, ...rest } = options;
   void _since;
   return rest;
@@ -684,16 +717,16 @@ function withSourcePrefix(commit: ScopeCommit, prefix: string): ScopeCommit {
   return commit.files === undefined ? commit : { ...commit, files: commit.files.map((f) => withPrefix(prefix, f)) };
 }
 
-function resolveAcrossSources(ctx: ProjectContext, unit: ScopeUnit, options: ScopeOptions, sources: readonly RepoSource[], ref: string): EvaluationScope {
-  if (unit.kind === 'phase') return resolvePhaseAcrossSources(ctx, unit, options, sources, ref);
+function resolveAcrossSources(ctx: ProjectContext, unit: ScopeUnit, options: ScopeOptions, sources: readonly RepoSource[]): EvaluationScope {
+  if (unit.kind === 'phase') return resolvePhaseAcrossSources(ctx, unit, options, sources);
   const scope = emptyScope(unit);
   const max = clampMaxCommits(options.maxCommits);
   type Found = { source: RepoSource; opts: ScopeOptions; lookup: SubjectLookup; times: Map<string, number> };
   const split = splitSince(options, sources);
   const found: Found[] = sources.map((source) => {
     const opts = optionsForSource(options, source, split);
-    const lookup = lookupSubjectCommits(ctx, unit, emptyScope(unit), source.git, ref, opts);
-    const times = commitTimes(source.git, lookup.commits.map((c) => c.sha));
+    const lookup = lookupSubjectCommits(ctx, unit, emptyScope(unit), source.repo, source.refId, opts);
+    const times = lookup.times;
     if (split.time !== null && !split.holders.has(source)) {
       const boundary = split.time;
       lookup.commits = lookup.commits.filter((c) => (times.get(c.sha) ?? 0) > boundary);
@@ -701,8 +734,8 @@ function resolveAcrossSources(ctx: ProjectContext, unit: ScopeUnit, options: Sco
     return { source, opts, lookup, times };
   });
   scope.source = unit.kind === 'plan' ? 'plan-subjects' : 'quick-subjects';
-  // Newest first across repos: a k-way merge that keeps each repo's own log order (a stable pick:
-  // ties go to the earlier source); one entry per sha.
+  // Newest first across repos: a k-way merge that keeps each repo's own order (a stable pick: ties
+  // go to the earlier source); one entry per id.
   const seenShas = new Set<string>();
   const queues = found.map((entry) => entry.lookup.commits.filter((commit) => {
     if (seenShas.has(commit.sha)) return false;
@@ -729,9 +762,9 @@ function resolveAcrossSources(ctx: ProjectContext, unit: ScopeUnit, options: Sco
 
   const finished = found.map((entry, index) => {
     const part = emptyScope(unit);
-    // The newest time is taken across the repos below; the per-repo part must not look the times up again.
+    // The newest time is taken across the repos below; the per-repo part must not compute it again.
     const partOptions = entry.opts.allBranches === true ? { ...entry.opts, allBranches: false } : entry.opts;
-    finishSubjectScope(part, entry.source.git, kept.filter((k) => k.index === index).map((k) => k.commit), entry.lookup.parentsOf, partOptions, entry.source.repoRoot);
+    finishSubjectScope(part, entry.source.repo, kept.filter((k) => k.index === index).map((k) => k.commit), entry.lookup, partOptions, entry.source.repoRoot);
     return part;
   });
   const byRepo = new Map<string, ScopeCommit>();
@@ -762,7 +795,7 @@ function resolveAcrossSources(ctx: ProjectContext, unit: ScopeUnit, options: Sco
 
 function resolvePhaseAcrossSources(
   ctx: ProjectContext, unit: { kind: 'phase'; phase: string; phaseDir?: string }, options: ScopeOptions,
-  sources: readonly RepoSource[], ref: string,
+  sources: readonly RepoSource[],
 ): EvaluationScope {
   const gathered = gatherPhase(ctx, unit);
   const primary = sources[0];
@@ -770,25 +803,18 @@ function resolvePhaseAcrossSources(
   // A task commit id belongs to the repo that holds it: an id only another repo has is not
   // "unreachable" here. An id no repo holds goes to the primary source, which names it unreachable.
   const ids = [...new Set(gathered.refs)];
-  // One lookup per id per repo: bound the aggregate, not just the repo count.
   if (ids.length * sources.length > MAX_ID_LOOKUPS) throw new ScopeUnreadable('sub-repo-too-many-lookups');
-  const holders = ids.map((id) => sources.filter((source) => {
-    try {
-      return gitOrNo(source.git, ['rev-parse', '--verify', '--quiet', `${id}^{commit}`]) !== null;
-    } catch (error) {
-      // exit 128 = an ambiguous short id: that repo owns it, and names it unreachable below.
-      if (error instanceof ScopeUnreadable && error.exitCode === 128) return true;
-      throw error;
-    }
-  }));
+  // One prefix query per repo; an ambiguous prefix is still "held" (that repo names it unreachable).
+  const matches = sources.map((source) => new Map(chunk(ids, SHA_CHUNK).flatMap((group) =>
+    [...need(vcs.matchCheckinPrefixes(source.repo.dir, group, source.repo.deps), 'match-prefixes')])));
   const assigned = new Map<RepoSource, string[]>();
-  ids.forEach((id, i) => {
-    const owners = holders[i] ?? [];
+  ids.forEach((id) => {
+    const owners = sources.filter((_source, s) => (matches[s]?.get(id)?.length ?? 0) > 0);
     for (const owner of owners.length > 0 ? owners : [primary]) assigned.set(owner, [...(assigned.get(owner) ?? []), id]);
   });
   const active = sources.filter((source) => assigned.has(source));
-  // The workspace root (when it is a repo) always takes part: it may hold the phase-start anchor a
-  // sub-repo cannot, so a phase whose task commits add nothing still degrades to its range.
+  // The workspace root (when it is a checkout) always takes part: it may hold the phase-start anchor
+  // a sub-repo cannot, so a phase whose task commits add nothing still degrades to its range.
   const run = sources.filter((source) => assigned.has(source) || source.prefix === '');
   if (run.length === 0) run.push(primary);
   const split = splitSince(options, sources);
@@ -797,7 +823,7 @@ function resolvePhaseAcrossSources(
     const part = emptyScope(unit);
     const subset = { ...gathered, refs: assigned.get(source) ?? (active.length === 0 ? gathered.refs : []) };
     const notAfter = split.time !== null && !split.holders.has(source) ? split.time : undefined;
-    resolvePhase(ctx, unit, part, source.git, ref, optionsForSource(options, source, split), source.repoRoot, subset, source.prefix === '', true, notAfter);
+    resolvePhase(ctx, unit, part, source.repo, source.refId, optionsForSource(options, source, split), source.repoRoot, subset, source.prefix === '', true, notAfter);
     return { source, part };
   });
 
@@ -842,9 +868,8 @@ function resolvePhaseAcrossSources(
 export function resolveEvaluationScope(ctx: ProjectContext, unit: ScopeUnit, options: ScopeOptions = {}): EvaluationScope {
   requireProjectContext(ctx, 'resolveEvaluationScope');
   const scope = emptyScope(unit);
-  const runner = options.execGit ?? execGitSeam;
-  const git = makeGit(ctx.projectRoot, runner);
-  const ref = options.ref ?? 'HEAD';
+  const deps: VcsDeps = options.execFossil ? { exec: options.execFossil } : {};
+  const ref = options.ref ?? 'current';
   try {
     if (!isSafeRefArgument(ref)) throw new ScopeUnreadable('unsafe-ref');
     if (options.since !== undefined && !isSafeRefArgument(options.since)) throw new ScopeUnreadable('unsafe-since');
@@ -852,12 +877,23 @@ export function resolveEvaluationScope(ctx: ProjectContext, unit: ScopeUnit, opt
     if (options.allBranches === true && unit.kind === 'phase') throw new ScopeUnreadable('all-branches-needs-plan-or-quick');
     // #5867: a `planning.sub_repos` workspace keeps its history in the sub-repos, not at the root.
     const subRepoNames = readSubRepoNames(ctx);
-    if (subRepoNames.length > 0) return resolveAcrossSources(ctx, unit, options, openSources(ctx, subRepoNames, runner, ref), ref);
-    git(['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-    const repoRoot = topLevelOf(ctx.projectRoot, runner);
+    if (subRepoNames.length > 0) return resolveAcrossSources(ctx, unit, options, openSources(ctx, subRepoNames, deps, ref));
+    const root = vcs.repoRoot(ctx.projectRoot, deps);
+    if (!root.ok && !root.indeterminate) throw new ScopeUnreadable('not-a-checkout');
+    const repoRoot = need(root, 'info');
+    const prefix = need(vcs.relativePrefix(ctx.projectRoot, deps), 'info');
+    const repo = openRepo(ctx.projectRoot, deps, prefix);
+    const refId = resolveName(repo, ref);
+    if (refId === null) throw new ScopeUnreadable('ref-not-found');
+    let resolved = options;
+    if (options.since !== undefined) {
+      const sinceId = resolveName(repo, options.since);
+      if (sinceId === null) throw new ScopeUnreadable('since-not-found');
+      resolved = { ...options, since: sinceId };
+    }
 
-    if (unit.kind === 'phase') resolvePhase(ctx, unit, scope, git, ref, options, repoRoot);
-    else resolveBySubject(ctx, unit, scope, git, ref, options, repoRoot);
+    if (unit.kind === 'phase') resolvePhase(ctx, unit, scope, repo, refId, resolved, repoRoot);
+    else resolveBySubject(ctx, unit, scope, repo, refId, resolved, repoRoot);
     return scope;
   } catch (error) {
     const reason = error instanceof ScopeUnreadable ? error.reason : 'resolver-error';
@@ -865,169 +901,30 @@ export function resolveEvaluationScope(ctx: ProjectContext, unit: ScopeUnit, opt
   }
 }
 
-/** First git release with `show --remerge-diff` (#5751). */
-const REMERGE_DIFF_MIN_GIT: readonly [number, number] = [2, 36];
-
 /**
- * The first `<major>.<minor>` in `git --version` output ("git version 2.45.1.windows.1",
- * "2.36.0-rc0", "2.54.0 (Apple Git-157)"), or null when there is none.
+ * Whether the merge-base of `p1` and `p2` is `rangeBase` or one of its ancestors: the second side was
+ * forked from history that predates the phase, so it is base work. False when there is no merge-base
+ * or fossil cannot answer: the caller then subtracts nothing and the files stay in `outsideUnion`.
  */
-export function parseGitVersion(output: string): { major: number; minor: number } | null {
-  const match = /(\d+)\.(\d+)/.exec(output);
-  return match ? { major: Number(match[1]), minor: Number(match[2]) } : null;
-}
-
-/** Whether `git --version` output names a git that has `show --remerge-diff`; unparseable reads as no. */
-export function remergeDiffSupported(output: string): boolean {
-  const version = parseGitVersion(output);
-  if (version === null) return false;
-  return version.major > REMERGE_DIFF_MIN_GIT[0]
-    || (version.major === REMERGE_DIFF_MIN_GIT[0] && version.minor >= REMERGE_DIFF_MIN_GIT[1]);
-}
-
-/** Per-resolve cache of the `git --version` probe, keyed by the bound git function. */
-const remergeSupportCache = new WeakMap<Git, boolean>();
-
-/**
- * Whether this git can report a merge's own changes (`--remerge-diff`, git >= 2.36). Detected from
- * `git --version`, never from error output: an unknown option exits 128 or 129 depending on where
- * it is parsed. An unparseable version reads as unsupported, the safe side. A timeout still
- * rethrows (unresolvable); any other probe failure reads as unsupported.
- */
-function supportsRemergeDiff(git: Git): boolean {
-  const cached = remergeSupportCache.get(git);
-  if (cached !== undefined) return cached;
-  let supported = false;
-  try {
-    supported = remergeDiffSupported(git(['--version']));
-  } catch (error) {
-    if (error instanceof ScopeUnreadable && error.reason === 'git-timeout') throw error;
-  }
-  remergeSupportCache.set(git, supported);
-  return supported;
-}
-
-/**
- * A commit's own file set. A non-merge commit contributes what it changed. A merge commit
- * contributes only what the merge itself changed (conflict resolutions and edits, from
- * `--remerge-diff`), so a clean merge contributes nothing and both merge orientations agree (#5751).
- * `--first-parent` would report a catch-up merge's whole base branch. On a git without
- * `--remerge-diff`, or for an octopus merge (remerge covers two-parent merges), a merge contributes
- * nothing: it may under-report, and never reports the base branch's work. `parents` is the commit's
- * parent count, read from the log that listed it (no per-commit lookup).
- */
-function commitFiles(git: Git, sha: string, parents: number): string[] {
-  if (parents > 1) {
-    if (parents !== 2 || !supportsRemergeDiff(git)) return [];
-    return splitNul(git(
-      ['-c', 'core.quotepath=off', '-c', 'diff.relative=false', 'show', NO_SHOW_SIGNATURE, '--remerge-diff', '--pretty=format:', '--name-only', '-z', sha, '--', '.', ...SCOPE_EXCLUSION_PATHSPECS],
-    ));
-  }
-  const out = git(
-    ['-c', 'core.quotepath=off', '-c', 'diff.relative=false', 'show', NO_SHOW_SIGNATURE, '--first-parent', '--pretty=format:', '--name-only', '-z', sha, '--', '.', ...SCOPE_EXCLUSION_PATHSPECS],
-  );
-  return splitNul(out);
-}
-
-function rangeFiles(git: Git, base: string, tip: string): string[] {
-  const out = git(
-    ['-c', 'core.quotepath=off', '-c', 'diff.relative=false', 'diff', '--name-only', '-z', `${base}..${tip}`, '--', '.', ...SCOPE_EXCLUSION_PATHSPECS],
-  );
-  return splitNul(out);
-}
-
-function finalizeFiles(scope: EvaluationScope, repoRoot: string, changed: Iterable<string>): void {
-  scope.changedFiles = uniqueSorted(changed);
-  const existing: string[] = [];
-  const missing: string[] = [];
-  for (const file of scope.changedFiles) {
-    (fs.existsSync(path.join(repoRoot, file)) ? existing : missing).push(file);
-  }
-  scope.files = existing;
-  scope.missingOnDisk = missing;
-}
-
-/** `%P` rides every log so a commit's parents come from the listing itself, never a per-commit lookup. */
-function logFormat(withBody: boolean): string {
-  return withBody ? '--format=%H%x1f%P%x1f%s%x1f%b%x1e' : '--format=%H%x1f%P%x1f%s%x1e';
-}
-
-/** Parent shas by commit sha, as read from the logs that listed the commits. */
-type ParentMap = Map<string, string[]>;
-
-function parseLog(out: string, withBody: boolean, parentsOut?: ParentMap): ScopeCommit[] {
-  const commits: ScopeCommit[] = [];
-  for (const record of out.split('\x1e')) {
-    const trimmed = record.replace(/^\n+/, '');
-    if (!trimmed) continue;
-    const [sha, parents, subject, body] = trimmed.split('\x1f');
-    if (!sha || !/^[0-9a-f]{40}$/.test(sha)) continue;
-    const commit: ScopeCommit = { sha, subject: subject ?? '' };
-    if (withBody) commit.body = (body ?? '').trim();
-    commits.push(commit);
-    parentsOut?.set(sha, (parents ?? '').split(' ').filter(Boolean));
-  }
-  return commits;
-}
-
-function subjectsFor(git: Git, shas: readonly string[], withBody: boolean, chunkSize: number, parentsOut: ParentMap): ScopeCommit[] {
-  const out: ScopeCommit[] = [];
-  for (const group of chunk(shas, chunkSize)) {
-    out.push(...parseLog(git(['log', NO_SHOW_SIGNATURE, '--no-walk=unsorted', logFormat(withBody), ...group, '--']), withBody, parentsOut));
-  }
-  return out;
-}
-
-/**
- * Whether every merge-base of `p1` and `p2` is `rangeBase` or one of its ancestors: the second side
- * was forked from history that predates the phase, so it is base work. False when `rangeBase` is the
- * empty tree, when there is no merge-base, and when git cannot answer (a timeout or a failure): the
- * caller then subtracts nothing and the files stay in `outsideUnion`.
- */
-function forkedAtOrBeforePhaseStart(git: Git, p1: string, p2: string, rangeBase: string): boolean {
-  if (rangeBase === EMPTY_TREE) return false;
-  try {
-    const bases = (gitOrNo(git, ['merge-base', '--all', p1, p2]) ?? '').split('\n').filter(Boolean);
-    return bases.length > 0 && bases.every((base) => isAncestor(git, base, rangeBase));
-  } catch (error) {
-    if (error instanceof ScopeUnreadable) return false;
-    throw error;
-  }
+function forkedAtOrBeforePhaseStart(repo: Repo, p1: string, p2: string, rangeBase: string): boolean {
+  const base = vcs.mergeBase(repo.dir, p1, p2, repo.deps);
+  if (!base.ok) return false;
+  const full = resolveName(repo, base.value);
+  return full !== null && isAncestorIn(repo, full, rangeBase);
 }
 
 /**
  * The files a listed two-parent merge brought in from its SECOND parent's side: base work, not the
  * unit's. A merge contributes nothing when ANY of these holds, so unlisted phase work is never hidden:
  * a listed commit sits on that side (`<p2> ^<p1>`: a phase branch merged into its base); a listed
- * non-merge commit is an ancestor of `<p2>` after the phase start (`<p2> ^<rangeBase>`, one walk: a
- * branch forked from the phase, whose unlisted commits are phase work); the fork point
- * (`git merge-base <p1> <p2>`) is not at or before `rangeBase` (a side forked from phase work, or a
- * later catch-up whose fork point is an earlier catch-up's base commit: reported as an advisory
- * false positive, never hidden); `rangeBase` is the empty tree or there is no merge-base; any git
- * call for this merge fails or times out (this merge subtracts nothing, the others are unaffected);
- * or the file was touched by a commit of the phase window (`<rangeBase>..<tip>` minus what `<p2>`
- * reaches, listed or not, before or after the merge, other merge commits included through their own
- * changes against each parent, `git log -m`; the merge itself is not counted). Only files touched
- * solely by the second parent's side are subtracted.
+ * non-merge commit is an ancestor of `<p2>` after the phase start (a branch forked from the phase);
+ * the fork point is not at or before `rangeBase`; any fossil call for this merge fails (this merge
+ * subtracts nothing, the others are unaffected); or the file was touched by a check-in of the phase
+ * window that `<p2>` does not reach (the merge itself excluded; over-inclusive through `filesTouched`,
+ * which only keeps a file in outsideUnion). Only files touched solely by the second side are subtracted.
  */
-function phaseSideFiles(git: Git, tip: string, p2: string, rangeBase: string, mergeSha: string): Set<string> {
-  const files = new Set<string>();
-  const out = git([
-    '-c', 'core.quotepath=off', '-c', 'diff.relative=false', 'log', NO_SHOW_SIGNATURE, '-m', '--format=%x01%H', '--name-only', '-z', tip, `^${p2}`,
-    ...(rangeBase === EMPTY_TREE ? [] : [`^${rangeBase}`]), '--', '.', ...SCOPE_EXCLUSION_PATHSPECS,
-  ]);
-  let own = false;
-  for (const raw of out.split('\0')) {
-    const token = raw.replace(/^\n+/, '');
-    if (token.length === 0) continue;
-    if (token.startsWith('\x01')) { own = token.slice(1) === mergeSha; continue; }
-    if (!own) files.add(token);
-  }
-  return files;
-}
-
 function baseSideMergeFiles(
-  git: Git, merges: readonly string[], parentsOf: ParentMap, listed: ReadonlySet<string>,
+  repo: Repo, merges: readonly string[], parentsOf: ParentMap, listed: ReadonlySet<string>,
   listedNonMerge: readonly string[], rangeBase: string, tip: string,
 ): Set<string> {
   const files = new Set<string>();
@@ -1036,22 +933,15 @@ function baseSideMergeFiles(
     if (parents.length !== 2) continue;
     const [p1 = '', p2 = ''] = parents;
     try {
-      const secondSide = git(['rev-list', p2, `^${p1}`, '--']).split('\n').filter(Boolean);
-      if (secondSide.some((entry) => listed.has(entry))) continue;
-      // One walk of the second parent's history after the phase start, intersected with the listed
-      // non-merge commits (never one ancestry spawn per listed commit).
-      const reachable = new Set(git([
-        'rev-list', p2, ...(rangeBase === EMPTY_TREE ? [] : [`^${rangeBase}`]), '--',
-      ]).split('\n').filter(Boolean));
+      const walk = (from: string[], exclude: string[]): string[] =>
+        need(vcs.reachableCheckins(repo.dir, { from, exclude }, repo.deps), 'walk').map((m) => m.id);
+      if (walk([p2], [p1]).some((entry) => listed.has(entry))) continue;
+      const reachable = new Set(walk([p2], [rangeBase]));
       if (listedNonMerge.some((entry) => reachable.has(entry))) continue;
-      if (!forkedAtOrBeforePhaseStart(git, p1, p2, rangeBase)) continue;
-      // Every commit in the window `<rangeBase>..<tip>` the second parent does not reach, before AND
-      // after this merge, minus this merge's own records (its first-parent diff is what is being
-      // subtracted from). `-m` lists a merge commit's changes against each parent: another merge's
-      // conflict resolution or edit is phase work. Over-inclusion only keeps a file in outsideUnion.
-      const phaseSide = phaseSideFiles(git, tip, p2, rangeBase, sha);
-      const brought = rangeFiles(git, `${sha}^1`, sha).filter((file) => !phaseSide.has(file));
-      for (const file of brought) files.add(file);
+      if (!forkedAtOrBeforePhaseStart(repo, p1, p2, rangeBase)) continue;
+      const window = walk([tip], [p2, rangeBase]).filter((id) => id !== sha);
+      const phaseSide = new Set(window.length === 0 ? [] : need(vcs.filesTouched(repo.dir, window, repo.deps), 'files-touched'));
+      for (const file of rangeFiles(repo, p1, sha)) if (!phaseSide.has(file)) files.add(file);
     } catch (error) {
       // A merge whose check could not be answered subtracts nothing (its files stay named).
       if (!(error instanceof ScopeUnreadable)) throw error;
@@ -1061,19 +951,16 @@ function baseSideMergeFiles(
 }
 
 /**
- * The tip of `shas`: topological order lists a descendant before its ancestors, so the first
- * commit of a walk started at all of them is one no other listed commit descends from. (Commit
- * DATES are not used — commits made within one second tie, and a tie picks an arbitrary tip.)
+ * The tip of `shas`: the listed check-in no other listed one descends from (ancestry, not dates —
+ * check-ins made within one second tie). More than one chunk is reduced chunk by chunk.
  */
-function newestOf(git: Git, shas: readonly string[], chunkSize: number): string {
-  // More shas than fit one argv chunk are reduced chunk by chunk: the chunks' tips are themselves a
-  // (shorter) list, until one chunk holds them all. Nothing is silently dropped.
+function newestOf(repo: Repo, shas: readonly string[], chunkSize: number): string {
   if (shas.length > chunkSize) {
-    const tips = chunk(shas, chunkSize).map((group) => newestOf(git, group, chunkSize));
-    return newestOf(git, tips, chunkSize);
+    const tips = chunk(shas, chunkSize).map((group) => newestOf(repo, group, chunkSize));
+    return newestOf(repo, tips, chunkSize);
   }
-  const tip = git(['rev-list', '--topo-order', '-n', '1', ...shas, '--']).split('\n').filter(Boolean)[0];
-  return tip ?? shas[0] ?? 'HEAD';
+  const tip = need(vcs.tipCheckins(repo.dir, [...shas], repo.deps), 'tips')[0];
+  return tip ?? shas[0] ?? '';
 }
 
 /** One clamp for every commit cap, so the CLI limit and the resolver's ceiling cannot diverge. */
@@ -1082,19 +969,21 @@ function clampMaxCommits(requested: number | undefined): number {
   return Math.max(1, Math.min(requested ?? DEFAULT_MAX_COMMITS, MAX_COMMITS_CEILING));
 }
 
-/** git's empty tree (SHA-1 repositories): the base a range needs to include a root commit's own files. */
-const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
-
 /**
- * The phase-start anchor on `ref`: the parent of the commit that first added anything under the
- * phase dir. A phase directory that arrived with the repository's root commit has no parent, so the
- * anchor is the empty tree — `<empty>..<ref>` then includes the root commit's own files.
+ * The phase-start anchor on `refId`: the primary parent of the oldest check-in that added anything
+ * under the phase dir. Every Fossil repository starts with an empty initial check-in, so that parent
+ * exists (git needed its empty tree here); a phase dir outside the checkout has no anchor.
  */
-function phaseRangeBase(git: Git, phaseDir: string, ref: string): string | null {
-  const first = git(['log', NO_SHOW_SIGNATURE, ref, '--format=%H', '--diff-filter=A', '--', '.'], phaseDir)
-    .split('\n').filter(Boolean).pop();
-  if (!first) return null;
-  return gitOrNo(git, ['rev-parse', '--verify', '--quiet', `${first}^`]) ?? EMPTY_TREE;
+function phaseRangeBase(repo: Repo, phaseDir: string, refId: string): string | null {
+  const rel = vcs.relativePrefix(phaseDir, repo.deps);
+  if (!rel.ok) {
+    if (rel.indeterminate) need(rel, 'info');
+    return null;
+  }
+  if (rel.value === '') return null;
+  const first = need(vcs.firstCheckinAddingUnder(repo.dir, refId, rel.value, repo.deps), 'first-adding');
+  if (first === null) return null;
+  return metasFor(repo, [first], SHA_CHUNK)[0]?.parents[0] ?? null;
 }
 
 interface PhaseGather {
@@ -1142,54 +1031,55 @@ function gatherPhase(ctx: ProjectContext, unit: { kind: 'phase'; phase: string; 
  * read once and each repo resolves only the ids it holds (`gathered`); only the workspace root can
  * hold the phase directory's history, so a sub-repo has no phase-start anchor (`anchored` false); and
  * a repo whose own ids add nothing returns an empty `none` scope instead of degrading (`partial`),
- * because another repo may have the phase's files.
+ * because another repo may have the phase's files. `options.since`, when set, is a full id.
  */
 function resolvePhase(
   ctx: ProjectContext, unit: { kind: 'phase'; phase: string; phaseDir?: string }, scope: EvaluationScope,
-  git: Git, ref: string, options: ScopeOptions, repoRoot: string,
+  repo: Repo, refId: string, options: ScopeOptions, repoRoot: string,
   gathered?: PhaseGather, anchored = true, partial = false, notAfter?: number,
 ): void {
   const { phaseDir, refs, summaryCount, unparsed } = gathered ?? gatherPhase(ctx, unit);
   scope.unparsedSummaries = [...unparsed].sort();
+  // At least 2: a chunk of one never shrinks the list `newestOf` reduces.
+  const chunkSize = Math.max(2, options.shaChunk ?? SHA_CHUNK);
 
-  // Resolve each listed id to a full sha reachable from the ref (and, for wave scoping, newer than `since`).
+  // Resolve each listed id to a full id reachable from the ref (and, for wave scoping, newer than `since`).
+  // No check-in with that prefix (gone, another repository) or an ambiguous prefix: named, per id.
+  const ids = [...new Set(refs)];
+  const matched = new Map<string, string[]>();
+  for (const group of chunk(ids, chunkSize)) {
+    for (const [id, found] of need(vcs.matchCheckinPrefixes(repo.dir, group, repo.deps), 'match-prefixes')) matched.set(id, found);
+  }
   const shas: string[] = [];
   const unreachable: string[] = [];
   let sinceDropped = 0;
-  for (const id of [...new Set(refs)]) {
-    // Exit 1 = no object answers to the id (rebased away); exit 128 = an ambiguous short id. Both
-    // are named below, per id, and neither poisons the phase. A timeout still rethrows.
-    let full = '';
-    try {
-      full = gitOrNo(git, ['rev-parse', '--verify', '--quiet', `${id}^{commit}`]) ?? '';
-    } catch (error) {
-      if (!(error instanceof ScopeUnreadable && error.exitCode === 128)) throw error;
-    }
-    if (!full || !isAncestor(git, full, ref)) { unreachable.push(id); continue; }
-    if (options.since !== undefined && isAncestor(git, full, options.since)) { sinceDropped += 1; continue; }
-    if (notAfter !== undefined && (commitTimes(git, [full]).get(full) ?? 0) <= notAfter) { sinceDropped += 1; continue; }
+  const times = notAfter === undefined ? null : commitTimes(repo, ids.flatMap((id) => matched.get(id) ?? []));
+  for (const id of ids) {
+    const found = matched.get(id) ?? [];
+    const full = found.length === 1 ? (found[0] ?? '') : '';
+    if (!full || !isAncestorIn(repo, full, refId)) { unreachable.push(id); continue; }
+    if (options.since !== undefined && isAncestorIn(repo, full, options.since)) { sinceDropped += 1; continue; }
+    if (notAfter !== undefined && (times?.get(full) ?? 0) <= notAfter) { sinceDropped += 1; continue; }
     shas.push(full);
   }
   scope.unreachable = unreachable.sort();
-  scope.rangeBase = options.since ?? (anchored ? phaseRangeBase(git, phaseDir, ref) : null);
+  scope.rangeBase = options.since ?? (anchored ? phaseRangeBase(repo, phaseDir, refId) : null);
 
   const union = new Set<string>();
   const merges: string[] = [];
   const parentsOf: ParentMap = new Map();
   const commits: ScopeCommit[] = [];
   const withFiles = options.includeFiles ?? true;
-  // At least 2: a chunk of one never shrinks the list `newestOf` reduces.
-  const chunkSize = Math.max(2, options.shaChunk ?? SHA_CHUNK);
-  for (const meta of subjectsFor(git, [...new Set(shas)], options.includeBody === true, chunkSize, parentsOf)) {
-    const parentCount = parentsOf.get(meta.sha)?.length ?? 0;
-    const files = commitFiles(git, meta.sha, parentCount);
-    if (parentCount > 1) merges.push(meta.sha);
+  for (const meta of metasFor(repo, [...new Set(shas)], chunkSize)) {
+    const meta2 = toCommit(meta, options.includeBody === true, parentsOf);
+    const files = commitFiles(repo, meta);
+    if (meta.parents.length > 1) merges.push(meta.id);
     for (const file of files) union.add(file);
-    commits.push(withFiles ? { ...meta, files: [...files].sort() } : meta);
+    commits.push(withFiles ? { ...meta2, files: [...files].sort() } : meta2);
   }
 
   // Every listed commit is a merge: a merge carries only its resolutions, so the union is not the
-  // phase's work (a SUMMARY that lists just the phase-into-base merge sha). A listed task commit that
+  // phase's work (a SUMMARY that lists just the phase-into-base merge). A listed task commit that
   // touched only excluded paths is still a task commit, so it keeps the pre-existing reasons.
   const mergeOnly = merges.length > 0 && merges.length === commits.length;
   if (union.size > 0 && !mergeOnly) {
@@ -1198,12 +1088,12 @@ function resolvePhase(
     finalizeFiles(scope, repoRoot, union);
     if (scope.rangeBase) {
       const listed = new Set(commits.map((c) => c.sha));
-      const tip = newestOf(git, [...listed], chunkSize);
-      const window = rangeFiles(git, scope.rangeBase, tip);
+      const tip = newestOf(repo, [...listed], chunkSize);
+      const window = rangeFiles(repo, scope.rangeBase, tip);
       // The window still holds what a listed catch-up merge brought in from the base; that is base
       // work the union deliberately omits, not phase work another commit did.
       const listedNonMerge = commits.filter((c) => (parentsOf.get(c.sha)?.length ?? 0) <= 1).map((c) => c.sha);
-      const baseSide = baseSideMergeFiles(git, merges, parentsOf, listed, listedNonMerge, scope.rangeBase, tip);
+      const baseSide = baseSideMergeFiles(repo, merges, parentsOf, listed, listedNonMerge, scope.rangeBase, tip);
       scope.outsideUnion = uniqueSorted(window.filter((f) => !union.has(f) && !baseSide.has(f)));
     }
     return;
@@ -1224,77 +1114,153 @@ function resolvePhase(
   scope.reason = reason;
   scope.source = 'phase-range';
   const max = clampMaxCommits(options.maxCommits);
-  scope.commits = parseLog(
-    git(['log', NO_SHOW_SIGNATURE, `${scope.rangeBase}..${ref}`, logFormat(options.includeBody === true), '-n', String(max), '--']),
-    options.includeBody === true,
-  );
-  finalizeFiles(scope, repoRoot, rangeFiles(git, scope.rangeBase, ref));
+  scope.commits = need(vcs.reachableCheckins(repo.dir, { from: [refId], exclude: [scope.rangeBase], limit: max }, repo.deps), 'walk')
+    .map((meta) => toCommit(meta, options.includeBody === true));
+  finalizeFiles(scope, repoRoot, rangeFiles(repo, scope.rangeBase, refId));
 }
 
 interface SubjectLookup {
   commits: ScopeCommit[];
   parentsOf: ParentMap;
+  /** Check-in time per id, read with the listing. */
+  times: Map<string, number>;
+  metas: Map<string, vcs.CheckinMeta>;
+}
+
+/** A double-star-aware glob (git's `:(glob)` magic): a `**` segment spans directories, `*` and `?` stop at `/`. */
+function wildmatchToRegExp(glob: string, icase: boolean): RegExp {
+  let re = '';
+  for (let i = 0; i < glob.length; i += 1) {
+    const c = glob[i] ?? '';
+    if (glob.startsWith('**/', i)) {
+      re += '(?:.*/)?';
+      i += 2;
+    } else if (glob.startsWith('**', i)) {
+      re += '.*';
+      i += 1;
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else if (c === '[') {
+      const close = glob.indexOf(']', i + 2);
+      if (close === -1) { re += '\\['; continue; }
+      let cls = glob.slice(i + 1, close);
+      if (cls.startsWith('!')) cls = '^' + cls.slice(1);
+      re += '[' + cls.replace(/\\/g, '\\\\') + ']';
+      i = close;
+    } else re += c.replace(/[.+^${}()|\\/]/g, '\\$&');
+  }
+  return new RegExp('^' + re + '$', icase ? 'i' : '');
+}
+
+/**
+ * A path filter as a predicate over project-relative paths (forward slashes), or null when the filter
+ * uses a magic this resolver does not implement. The spelling is git's pathspec, which the shipped
+ * workflows pass: an optional `:(icase,glob,literal,top)` magic prefix, then a literal path prefix
+ * (`tests/`), or a pattern whose `*` crosses `/` (`*_test.go`), or with `glob` a double-star glob.
+ * `.` is every path. Exclusion magic (`:!x`, `:(exclude)`) and other magic are refused (null).
+ */
+export function pathspecMatcher(spec: string): ((file: string) => boolean) | null {
+  if (/[\x00-\x1f]/.test(spec)) return null;
+  let body = spec;
+  const magic = new Set<string>();
+  if (body.startsWith(':')) {
+    const m = /^:\(([a-z,]*)\)(.*)$/.exec(body);
+    if (!m) return null;
+    for (const word of (m[1] ?? '').split(',').filter(Boolean)) magic.add(word);
+    if ([...magic].some((word) => !['icase', 'glob', 'literal', 'top'].includes(word))) return null;
+    body = m[2] ?? '';
+  }
+  const icase = magic.has('icase');
+  const clean = body.replace(/\\/g, '/').replace(/^(\.\/)+/, '');
+  const fold = (text: string): string => (icase ? text.toLowerCase() : text);
+  if (clean === '' || clean === '.' || clean === './') return () => true;
+  if (!magic.has('literal') && /[*?[]/.test(clean)) {
+    const re = magic.has('glob') ? wildmatchToRegExp(clean, icase) : vcs.fossilGlobToRegExp(clean, icase);
+    return (file) => re.test(file);
+  }
+  const prefix = fold(clean.replace(/\/+$/, ''));
+  return (file) => fold(file) === prefix || fold(file).startsWith(`${prefix}/`); // allow-handrolled-containment: prefix filtering of repository path names for selection, not a filesystem boundary
+}
+
+/** Whether a check-in's own changes (against its primary parent) touch one of the path filters. */
+function touchesPathspecs(repo: Repo, meta: vcs.CheckinMeta, matchers: ReadonlyArray<(file: string) => boolean>): boolean {
+  const parent = meta.parents[0];
+  if (parent === undefined) return false;
+  const files = changedBetween(repo, parent, meta.id)
+    .filter((file) => file.startsWith(repo.scopePrefix))
+    .map((file) => file.slice(repo.scopePrefix.length));
+  return files.some((file) => matchers.some((matches) => matches(file)));
 }
 
 /** The plan/quick unit's matching commits (newest first, subject-anchored, `since` applied). */
 function lookupSubjectCommits(
   ctx: ProjectContext,
   unit: { kind: 'plan'; planId: string } | { kind: 'quick'; id: string }, scope: EvaluationScope,
-  git: Git, ref: string, options: ScopeOptions,
+  repo: Repo, refId: string, options: ScopeOptions,
 ): SubjectLookup {
   const withBody = options.includeBody === true;
   // Refuse rather than truncate: a silently dropped positive pathspec narrows the match.
   const pathspecs = options.pathspecs ?? [];
   if (pathspecs.length > MAX_PATHSPECS) throw new ScopeUnreadable('too-many-pathspecs');
+  const matchers = pathspecs.map(pathspecMatcher);
+  if (matchers.some((m) => m === null)) throw new ScopeUnreadable('unsupported-pathspec');
+  const pathFilters = matchers.filter((m): m is (file: string) => boolean => m !== null);
   const max = clampMaxCommits(options.maxCommits);
-  let range = ref;
+  const exclude: string[] = [];
   if (options.milestoneBound === true) {
-    let tag = '';
-    try {
-      tag = git(['describe', '--tags', '--abbrev=0', ref]);
-    } catch (error) {
-      // Exit 128 = no reachable tag → unbounded; a timeout or a missing git still rethrows.
-      if (!(error instanceof ScopeUnreadable && error.exitCode === 128)) throw error;
-    }
-    if (tag) range = `${tag}..${ref}`;
+    // The nearest tagged ancestor bounds the lookup (`<tag>..<ref>`); none means unbounded.
+    const tagged = need(vcs.nearestTaggedAncestor(repo.dir, refId, repo.deps), 'tags');
+    if (tagged !== null) exclude.push(tagged.id);
   }
-  const grepArgs: string[] = [];
-  let anchored: RegExp | null = null;
+  let matches: (subject: string, comment: string) => boolean;
   if (unit.kind === 'plan') {
     const pattern = planSubjectPattern(unit.planId, configuredProjectCode(ctx));
     if (pattern === null) throw new ScopeUnreadable('invalid-plan-id');
-    grepArgs.push('--extended-regexp', `--grep=${pattern}`);
-    anchored = new RegExp(pattern);
+    const anchored = new RegExp(pattern);
+    matches = (subject) => anchored.test(subject);
     scope.source = 'plan-subjects';
   } else {
     if (!isSafeRefArgument(unit.id)) throw new ScopeUnreadable('invalid-quick-id');
-    grepArgs.push('--fixed-strings', `--grep=${unit.id}`);
+    const id = unit.id;
+    // A quick id may appear on any line of the comment (git's `--fixed-strings --grep`).
+    matches = (_subject, comment) => comment.includes(id);
     scope.source = 'quick-subjects';
   }
-  const sinceArgs: string[] = [];
+  let sinceTime: number | undefined;
   if (options.committedSince !== undefined) {
     if (!isSafeDateArgument(options.committedSince)) throw new ScopeUnreadable('unsafe-committed-since');
-    sinceArgs.push(`--since=${options.committedSince}`);
+    const parsed = parseCommittedSince(options.committedSince);
+    if (parsed === null) throw new ScopeUnreadable('unparseable-committed-since');
+    sinceTime = parsed;
   }
-  const rangeArgs = options.allBranches === true ? ['--branches'] : [range];
-  const out = git(
-    ['log', NO_SHOW_SIGNATURE, ...rangeArgs, logFormat(withBody), '-n', String(max * 2), ...sinceArgs, ...grepArgs, '--', ...pathspecs],
-  );
-  // `--grep` matches ANY message line; a plan lookup is subject-anchored, so filter on the subject.
+  const walk: vcs.ReachableOptions = { from: options.allBranches === true ? 'all' : [refId], exclude };
+  if (sinceTime !== undefined) walk.since = sinceTime;
+  const listing = need(vcs.reachableCheckins(repo.dir, walk, repo.deps), 'walk');
   const parentsOf: ParentMap = new Map();
-  let commits = parseLog(out, withBody, parentsOf).filter((c) => anchored === null || anchored.test(c.subject)).slice(0, max);
-  const since = options.since;
-  if (since !== undefined) commits = commits.filter((c) => !isAncestor(git, c.sha, since));
-  return { commits, parentsOf };
+  const times = new Map<string, number>();
+  const metas = new Map<string, vcs.CheckinMeta>();
+  const everything = pathspecs.length === 0 || (repo.scopePrefix === '' && pathspecs.every((s) => s === '.' || s === './'));
+  const commits: ScopeCommit[] = [];
+  for (const meta of listing) {
+    if (commits.length >= max) break;
+    const commit = toCommit(meta, withBody);
+    if (!matches(commit.subject, meta.comment.replace(/\r\n/g, '\n'))) continue;
+    if (options.since !== undefined && isAncestorIn(repo, meta.id, options.since)) continue;
+    if (!everything && !touchesPathspecs(repo, meta, pathFilters)) continue;
+    parentsOf.set(meta.id, meta.parents);
+    times.set(meta.id, meta.time);
+    metas.set(meta.id, meta);
+    commits.push(commit);
+  }
+  return { commits, parentsOf, times, metas };
 }
 
 /** The scope (commits, file sets, reason) of the commits `lookupSubjectCommits` found. */
 function finishSubjectScope(
-  scope: EvaluationScope, git: Git, commits: readonly ScopeCommit[], parentsOf: ParentMap, options: ScopeOptions, repoRoot: string,
+  scope: EvaluationScope, repo: Repo, commits: readonly ScopeCommit[], lookup: SubjectLookup, options: ScopeOptions, repoRoot: string,
 ): void {
   if (options.allBranches === true) {
-    const times = commitTimes(git, commits.map((c) => c.sha));
-    const known = commits.flatMap((c) => (times.has(c.sha) ? [times.get(c.sha) as number] : []));
+    const known = commits.flatMap((c) => (lookup.times.has(c.sha) ? [lookup.times.get(c.sha) as number] : []));
     // A commit whose time cannot be read is "could not look", never a time of 0 beside non-empty commits.
     if (commits.length > 0 && known.length === 0) throw new ScopeUnreadable('commit-time-unreadable');
     scope.latestCommitTime = commits.length === 0 ? null : Math.max(...known);
@@ -1308,16 +1274,17 @@ function finishSubjectScope(
   const union = new Set<string>();
   const result: ScopeCommit[] = [];
   let mergeCount = 0;
-  for (const meta of commits) {
-    const parentCount = parentsOf.get(meta.sha)?.length ?? 0;
-    if (parentCount > 1) mergeCount += 1;
-    const files = commitFiles(git, meta.sha, parentCount);
+  for (const commit of commits) {
+    const meta = lookup.metas.get(commit.sha);
+    const parents = lookup.parentsOf.get(commit.sha) ?? [];
+    if (parents.length > 1) mergeCount += 1;
+    const files = meta ? commitFiles(repo, meta) : [];
     for (const file of files) union.add(file);
-    result.push(withFiles ? { ...meta, files: [...files].sort() } : meta);
+    result.push(withFiles ? { ...commit, files: [...files].sort() } : commit);
   }
   scope.commits = result;
   finalizeFiles(scope, repoRoot, union);
-  // Found nothing: a truthful "none" (status stays `resolved` — git was read), said out loud so a
+  // Found nothing: a truthful "none" (status stays `resolved` — fossil was read), said out loud so a
   // caller can tell "no such commits" from "an empty scope that was never computed". Commits whose
   // every path is excluded (planning-only) are an empty scope too, and say so; so are matches that
   // are all merges (a merge carries only its own resolutions, #5751).
@@ -1328,10 +1295,10 @@ function finishSubjectScope(
 function resolveBySubject(
   ctx: ProjectContext,
   unit: { kind: 'plan'; planId: string } | { kind: 'quick'; id: string }, scope: EvaluationScope,
-  git: Git, ref: string, options: ScopeOptions, repoRoot: string,
+  repo: Repo, refId: string, options: ScopeOptions, repoRoot: string,
 ): void {
-  const { commits, parentsOf } = lookupSubjectCommits(ctx, unit, scope, git, ref, options);
-  finishSubjectScope(scope, git, commits, parentsOf, options, repoRoot);
+  const lookup = lookupSubjectCommits(ctx, unit, scope, repo, refId, options);
+  finishSubjectScope(scope, repo, lookup.commits, lookup, options, repoRoot);
 }
 
 // ─── The `check evaluation-scope` verb ────────────────────────────────────────
@@ -1392,14 +1359,14 @@ function parseScopeArgs(args: readonly string[]): { unit: ScopeUnit; options: Sc
 }
 
 /** `check evaluation-scope` — argv after the verb. A resolver, not a policy: it never blocks. */
-export function evaluateEvaluationScope(input: { ctx: ProjectContext; args: readonly string[]; execGit?: GitRunner }): GateResult {
+export function evaluateEvaluationScope(input: { ctx: ProjectContext; args: readonly string[]; execFossil?: vcs.ExecFossilFn }): GateResult {
   requireProjectContext(input.ctx, 'evaluateEvaluationScope');
   const ctx = input.ctx;
   const parsed = parseScopeArgs(input.args);
   if (typeof parsed === 'string') {
     return gateUsageFailure(GATE_FAILURE_CODE.USAGE, `check evaluation-scope: ${parsed}`);
   }
-  const options: ScopeOptions = input.execGit ? { ...parsed.options, execGit: input.execGit } : parsed.options;
+  const options: ScopeOptions = input.execFossil ? { ...parsed.options, execFossil: input.execFossil } : parsed.options;
   let unit = parsed.unit;
   if (unit.kind === 'phase' && unit.phaseDir !== undefined) {
     // `--phase-dir` is caller-supplied: it must stay inside the project (realpath containment).
@@ -1408,7 +1375,7 @@ export function evaluateEvaluationScope(input: { ctx: ProjectContext; args: read
     unit = { kind: 'phase', phase: '', phaseDir: contained };
   }
   const scope = resolveEvaluationScope(ctx, unit, options);
-  // An unresolvable scope is "could not look" (a missing git, a timeout): outcome `unreadable`, exit
+  // An unresolvable scope is "could not look" (a missing fossil, a timeout): outcome `unreadable`, exit
   // UNAVAILABLE, never a pass-shaped exit 0 (#5170). The payload is unchanged.
   if (scope.status === 'unresolvable') return gateUnreadable(false, { ...scope });
   // `pass` only for a scope with nothing to explain; an empty-but-resolved scope (it carries a reason) is advisory.

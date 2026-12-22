@@ -11,14 +11,44 @@ const fs = require('fs');
 const path = require('path');
 const { runGsdTools, createTempProject, createTempDir, cleanup, homeSandboxEnv } = require('./helpers.cjs');
 const { detectChildRepos } = require('../gsd-core/bin/lib/init.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-// #3145: class-norm timeout, not a per-suite value — see helpers/timeouts.cjs.
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { runFossil } = require('./helpers/process-seam.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { FOSSIL_FIXTURE_TIMEOUT_MS } = require('./helpers/fossil-repo.cjs');
+
+const fossilSkip = skipUnless('fossil');
+
+/**
+ * Make `dir` a Fossil checkout: the repository file goes in `<base>/.repos/` and
+ * FOSSIL_HOME in `<base>/.fossil-home`, so nothing reaches the developer's
+ * `fossil all` list. Returns the env to run gsd-tools under.
+ */
+function fossilCheckoutIn(base, dir) {
+  const home = path.join(base, '.fossil-home');
+  const repos = path.join(base, '.repos');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(repos, { recursive: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const env = { ...process.env, FOSSIL_HOME: home, FOSSIL_USER: 'gsd-test' };
+  const repo = path.join(repos, `${path.basename(dir)}.fossil`);
+  const run = (args, cwd) => throwIfFailed(runFossil(args, { cwd, env, timeoutMs: FOSSIL_FIXTURE_TIMEOUT_MS }), `fossil ${args.join(' ')}`);
+  run(['init', '--admin-user', 'gsd-test', repo], repos);
+  run(['open', repo, '--nosync'], dir);
+  return { FOSSIL_HOME: home, FOSSIL_USER: 'gsd-test' };
+}
+
+function withEnv(vars, fn) {
+  const saved = {};
+  for (const k of Object.keys(vars)) { saved[k] = process.env[k]; process.env[k] = vars[k]; }
+  try { return fn(); } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+}
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 
 // ─── detectChildRepos ────────────────────────────────────────────────────────
 
-describe('detectChildRepos', () => {
+describe('detectChildRepos', { skip: fossilSkip }, () => {
   let tmpDir;
 
   beforeEach(() => {
@@ -29,39 +59,40 @@ describe('detectChildRepos', () => {
     cleanup(tmpDir);
   });
 
-  test('detects child git repos', () => {
-    // Create two child git repos
-    const repo1 = path.join(tmpDir, 'repo-a');
-    const repo2 = path.join(tmpDir, 'repo-b');
-    fs.mkdirSync(repo1);
-    fs.mkdirSync(repo2);
-    gitOrThrow(['init'], { cwd: repo1, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['init'], { cwd: repo2, timeoutMs: GIT_TIMEOUT_MS });
+  test('detects child Fossil checkouts', () => {
+    fossilCheckoutIn(tmpDir, path.join(tmpDir, 'repo-a'));
+    const env = fossilCheckoutIn(tmpDir, path.join(tmpDir, 'repo-b'));
 
-    const repos = detectChildRepos(stubProjectContext(tmpDir));
+    const repos = withEnv(env, () => detectChildRepos(stubProjectContext(tmpDir)));
     assert.strictEqual(repos.length, 2);
     const names = repos.map(r => r.name).sort();
     assert.deepStrictEqual(names, ['repo-a', 'repo-b']);
+    assert.ok(repos.every(r => r.has_uncommitted === false));
   });
 
-  test('skips non-git directories', () => {
-    const gitRepo = path.join(tmpDir, 'real-repo');
-    const notRepo = path.join(tmpDir, 'just-a-dir');
-    fs.mkdirSync(gitRepo);
-    fs.mkdirSync(notRepo);
-    gitOrThrow(['init'], { cwd: gitRepo, timeoutMs: GIT_TIMEOUT_MS });
+  test('skips directories that are not checkouts', () => {
+    fs.mkdirSync(path.join(tmpDir, 'just-a-dir'));
+    const env = fossilCheckoutIn(tmpDir, path.join(tmpDir, 'real-repo'));
 
-    const repos = detectChildRepos(stubProjectContext(tmpDir));
+    const repos = withEnv(env, () => detectChildRepos(stubProjectContext(tmpDir)));
     assert.strictEqual(repos.length, 1);
     assert.strictEqual(repos[0].name, 'real-repo');
   });
 
-  test('skips hidden directories', () => {
-    const hiddenRepo = path.join(tmpDir, '.hidden-repo');
-    fs.mkdirSync(hiddenRepo);
-    gitOrThrow(['init'], { cwd: hiddenRepo, timeoutMs: GIT_TIMEOUT_MS });
+  test('a child with an unmanaged file reports has_uncommitted', () => {
+    const repo = path.join(tmpDir, 'dirty');
+    const env = fossilCheckoutIn(tmpDir, repo);
+    fs.writeFileSync(path.join(repo, 'new.txt'), 'x');
 
-    const repos = detectChildRepos(stubProjectContext(tmpDir));
+    const repos = withEnv(env, () => detectChildRepos(stubProjectContext(tmpDir)));
+    assert.strictEqual(repos.length, 1);
+    assert.strictEqual(repos[0].has_uncommitted, true);
+  });
+
+  test('skips hidden directories', () => {
+    const env = fossilCheckoutIn(tmpDir, path.join(tmpDir, '.hidden-repo'));
+
+    const repos = withEnv(env, () => detectChildRepos(stubProjectContext(tmpDir)));
     assert.strictEqual(repos.length, 0);
   });
 
@@ -103,18 +134,23 @@ describe('init new-workspace', () => {
     assert.ok('project_root' in data);
   });
 
-  test('detects child git repos in cwd', () => {
-    const repo = path.join(tmpDir, 'my-repo');
-    fs.mkdirSync(repo);
-    gitOrThrow(['init'], { cwd: repo, timeoutMs: GIT_TIMEOUT_MS });
+  test('detects child Fossil checkouts in cwd', { skip: fossilSkip }, () => {
+    const env = fossilCheckoutIn(tmpDir, path.join(tmpDir, 'my-repo'));
 
-    const result = runGsdTools('init new-workspace', tmpDir);
+    const result = withEnv(env, () => runGsdTools('init new-workspace', tmpDir, env));
     const data = JSON.parse(result.output);
     assert.strictEqual(data.child_repo_count, 1);
     assert.strictEqual(data.child_repos[0].name, 'my-repo');
   });
 
-  test('reports no git repo when cwd is not a git repo', () => {
+  test('reports is_git_repo: true when cwd is a Fossil checkout', { skip: fossilSkip }, () => {
+    const env = fossilCheckoutIn(tmpDir, tmpDir);
+    const result = withEnv(env, () => runGsdTools('init new-workspace', tmpDir, env));
+    const data = JSON.parse(result.output);
+    assert.strictEqual(data.is_git_repo, true);
+  });
+
+  test('reports is_git_repo: false when cwd is not a checkout', () => {
     const result = runGsdTools('init new-workspace', tmpDir);
     const data = JSON.parse(result.output);
     assert.strictEqual(data.is_git_repo, false);
@@ -264,99 +300,6 @@ describe('init remove-workspace', () => {
   });
 });
 
-// ─── Integration: worktree creation and removal ─────────────────────────────
-
-describe('workspace worktree integration', () => {
-  let tmpDir;
-  let sourceRepo;
-
-  beforeEach(() => {
-    tmpDir = createTempDir('gsd-ws-integ-');
-    // Create a source git repo with a commit
-    sourceRepo = path.join(tmpDir, 'source-repo');
-    fs.mkdirSync(sourceRepo);
-    gitOrThrow(['init'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['config', 'user.email', 'test@test.com'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['config', 'user.name', 'Test'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-    fs.writeFileSync(path.join(sourceRepo, 'README.md'), '# Test Repo\n');
-    gitOrThrow(['add', '-A'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['commit', '-m', 'initial'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-  });
-
-  afterEach(() => {
-    // Clean up worktrees before removing tmp dir
-    try {
-      gitOrThrow(['worktree', 'prune'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-    } catch { /* best-effort */ }
-    cleanup(tmpDir);
-  });
-
-  test('creates workspace with git worktree', () => {
-    const wsPath = path.join(tmpDir, 'my-workspace');
-    fs.mkdirSync(wsPath);
-    fs.mkdirSync(path.join(wsPath, '.planning'));
-
-    // Create worktree
-    gitOrThrow(['worktree', 'add', path.join(wsPath, 'source-repo'), '-b', 'workspace/test'], {
-      cwd: sourceRepo,
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
-
-    // Verify worktree was created
-    assert.ok(fs.existsSync(path.join(wsPath, 'source-repo', 'README.md')));
-
-    // Verify it's a worktree (has .git file, not .git directory)
-    const gitPath = path.join(wsPath, 'source-repo', '.git');
-    assert.ok(fs.existsSync(gitPath));
-    const stat = fs.statSync(gitPath);
-    assert.ok(stat.isFile(), '.git should be a file (worktree link), not a directory');
-  });
-
-  test('creates workspace with git clone', () => {
-    const wsPath = path.join(tmpDir, 'cloned-workspace');
-    fs.mkdirSync(wsPath);
-
-    // Clone repo
-    gitOrThrow(['clone', sourceRepo, path.join(wsPath, 'source-repo')], {
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
-
-    // Verify clone
-    assert.ok(fs.existsSync(path.join(wsPath, 'source-repo', 'README.md')));
-
-    // Verify it's a full clone (has .git directory)
-    const gitPath = path.join(wsPath, 'source-repo', '.git');
-    const stat = fs.statSync(gitPath);
-    assert.ok(stat.isDirectory(), '.git should be a directory (full clone)');
-  });
-
-  test('worktree removal cleans up properly', () => {
-    const wsPath = path.join(tmpDir, 'removable-ws');
-    fs.mkdirSync(wsPath);
-
-    // Create worktree
-    gitOrThrow(['worktree', 'add', path.join(wsPath, 'source-repo'), '-b', 'workspace/removable'], {
-      cwd: sourceRepo,
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
-
-    assert.ok(fs.existsSync(path.join(wsPath, 'source-repo', 'README.md')));
-
-    // Remove worktree
-    gitOrThrow(['worktree', 'remove', path.join(wsPath, 'source-repo')], {
-      cwd: sourceRepo,
-      timeoutMs: GIT_TIMEOUT_MS,
-    });
-
-    // Verify worktree is gone
-    assert.ok(!fs.existsSync(path.join(wsPath, 'source-repo')));
-
-    // Verify worktree list doesn't include it
-    const worktrees = gitOrThrow(['worktree', 'list'], { cwd: sourceRepo, timeoutMs: GIT_TIMEOUT_MS });
-    assert.ok(!worktrees.includes('removable-ws'));
-  });
-});
-
 // ─── Command and workflow file existence ────────────────────────────────────
 // #2790: new-workspace.md, list-workspaces.md, remove-workspace.md were
 // consolidated into a single workspace.md command with --new/--list/--remove flags.
@@ -475,8 +418,9 @@ describe('workspace command files', () => {
       'expected init new-workspace (CJS) or gsd-sdk query init.new-workspace'
     );
     assert.ok(content.includes('WORKSPACE.md'));
-    assert.ok(content.includes('git worktree add'));
-    assert.ok(content.includes('git clone'));
+    assert.ok(content.includes('fossil open "$REPO_FILE" "$BRANCH_NAME"'));
+    assert.ok(content.includes('fossil clone "$REPO_FILE"'));
+    assert.ok(!/\bgit (worktree|clone|checkout)\b/.test(content), 'new-workspace must not run git');
   });
 
   test('list-workspaces workflow exists', () => {
@@ -493,7 +437,8 @@ describe('workspace command files', () => {
       content.includes('init remove-workspace') || content.includes('init.remove-workspace'),
       'expected init remove-workspace or gsd-sdk query init.remove-workspace'
     );
-    assert.ok(content.includes('git worktree remove'));
+    assert.ok(content.includes('fossil close'));
+    assert.ok(!/\bgit worktree\b/.test(content), 'remove-workspace must not run git');
   });
 });
 

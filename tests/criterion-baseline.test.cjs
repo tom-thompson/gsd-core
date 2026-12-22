@@ -280,8 +280,8 @@ describe('#4309 GUARD MUTATION', () => {
 describe('#4309 rev pinning', () => {
   const hex = (n) => 'a'.repeat(n);
 
-  test('[M14] rev boundary: 6 bad, 7 ok, 40 ok, 41 bad (parser)', () => {
-    const expected = [[6, false], [7, true], [40, true], [41, false]];
+  test('[M14] rev boundary: 6 bad, 7 ok, 40 ok, 64 ok, 65 bad (parser)', () => {
+    const expected = [[6, false], [7, true], [40, true], [64, true], [65, false]];
     for (const [n, ok] of expected) {
       const parsed = parseBaselineNotation(`HEAD=1 EXPECT>=3 @${hex(n)}`);
       assert.strictEqual(parsed.notation.rev, ok ? hex(n) : null, `${n} hex`);
@@ -298,7 +298,7 @@ describe('#4309 rev pinning', () => {
   });
 
   test('[M14] rev boundary through the scanner: B1 is still evaluated with a bad rev', () => {
-    const expected = [[6, false], [7, true], [40, true], [41, false]];
+    const expected = [[6, false], [7, true], [40, true], [64, true], [65, false]];
     for (const [n, ok] of expected) {
       const result = scanBaselineNotation(crit(`[HEAD=3 EXPECT>=3 @${hex(n)}]`));
       assert.deepStrictEqual(codes(result), ok ? [] : ['bad_rev'], `${n} hex`);

@@ -1455,22 +1455,19 @@ describe('#4100 — code-review-fix --auto zero-scope convergence', () => {
 });
 
 // ---------------------------------------------------------------------------
-// #5876 — gsd-code-fixer fast-forwards the branch the fixes were made for, in the
-// worktree that has it checked out, not in the first `git worktree list` entry
-// (the main checkout). The shipped setup_worktree and cleanup-tail fences run
-// verbatim against a real repo with a linked worktree.
+// #5876 — gsd-code-fixer merges the fixes onto the branch they were made for, in the
+// session checkout (the one that has $branch), never in another checkout. The shipped
+// setup_worktree and cleanup-tail fences run verbatim against a real Fossil repository
+// with a second checkout on a `feature` branch (ADR-XXXX Fossil port).
 // ---------------------------------------------------------------------------
-describe('#5876 — gsd-code-fixer cleanup fast-forwards the worktree that owns $branch', () => {
+describe('#5876 — gsd-code-fixer cleanup merges onto $branch in the session checkout', () => {
+  const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+  const FOSSIL_SKIP = BASH_SKIP || skipUnless('fossil');
+  // pi/package-agents is installer-generated (regenerated with the installer, not here).
   const FIXER_COPIES = [
     path.join('agents', 'gsd-code-fixer.md'),
     path.join('agents', 'gsd-code-fixer.compact.md'),
-    path.join('pi', 'package-agents', 'gsd-code-fixer.md'),
   ];
-  const GIT_ENV = {
-    GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid',
-    GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid',
-    GIT_TERMINAL_PROMPT: '0',
-  };
 
   /** Every bash fence of <step name="setup_worktree">, in order: [setup, cleanup tail]. */
   function setupFences(rel) {
@@ -1488,97 +1485,109 @@ describe('#5876 — gsd-code-fixer cleanup fast-forwards the worktree that owns 
     return fences;
   }
 
-  const runBash = (cwd, script) => runHook('-c', [script], {
-    interpreter: 'bash', cwd, timeoutMs: SEAM_DEFAULT_TIMEOUT_MS, env: { ...process.env, ...GIT_ENV },
-  });
-  /** Run one git command in `cwd` and return its trimmed stdout. */
-  const gitOut = (cwd, args) => runBash(cwd, `git ${args}`).stdout.trim();
-
-  /** repo (main, on `main`) + a linked worktree on `feature`; the root name carries a space. */
+  /** repo file + main checkout on trunk + a second checkout on `feature`; the root name carries a space. */
   function fixture() {
     const base = createTempDir('gsd-5876-');
-    const root = path.join(base, 'with space');
+    const root = path.join(fs.realpathSync(base), 'with space');
     fs.mkdirSync(root);
-    const repo = path.join(root, 'repo');
-    const featureWt = path.join(root, 'feature-wt');
-    fs.mkdirSync(repo);
-    gitOrThrow(['init', '-q', '-b', 'main'], { cwd: repo });
-    gitOrThrow(['commit', '-q', '--allow-empty', '-m', 'base'], { cwd: repo, env: { ...process.env, ...GIT_ENV } });
-    gitOrThrow(['worktree', 'add', '-q', '-b', 'feature', featureWt], { cwd: repo });
-    gitOrThrow(['commit', '-q', '--allow-empty', '-m', 'feature work'], { cwd: featureWt, env: { ...process.env, ...GIT_ENV } });
-    const phaseDir = path.join(root, 'phase');
-    fs.mkdirSync(phaseDir);
-    return { base, root, repo, featureWt, phaseDir };
+    const f = { base, root, repository: path.join(root, 'repo.fossil'), home: path.join(root, 'home'),
+      main: path.join(root, 'repo'), featureCo: path.join(root, 'feature-co'), phaseDir: path.join(root, 'phase') };
+    for (const d of [f.home, f.main, f.featureCo, f.phaseDir]) fs.mkdirSync(d);
+    const fossil = (args, cwd) => fossilOrThrow(f, args, cwd);
+    fossil(['init', '--admin-user', 'gsd-test', f.repository], root);
+    fossil(['open', f.repository, '--nosync'], f.main);
+    fs.writeFileSync(path.join(f.main, 'README.md'), 'base\n');
+    fossil(['add', 'README.md'], f.main);
+    fossil(['commit', '-m', 'base', '--no-warnings', '--nosync', '--hash', '--', 'README.md'], f.main);
+    fossil(['open', f.repository, 'trunk', '--nosync'], f.featureCo);
+    fs.writeFileSync(path.join(f.featureCo, 'feature.txt'), 'feature\n');
+    fossil(['add', 'feature.txt'], f.featureCo);
+    fossil(['commit', '-m', 'feature work', '--branch', 'feature', '--no-warnings', '--nosync', '--hash', '--', 'feature.txt'], f.featureCo);
+    f.fossil = fossil;
+    return f;
   }
 
-  function run(rel, cwd, phaseDir, featureWt, between) {
-    const [setup, cleanup] = setupFences(rel);
-    const script = `padded_phase=06\nphase_dir=${JSON.stringify(phaseDir)}\nFEATURE_WT=${JSON.stringify(featureWt)}\n${setup}\n`
-      + 'git commit -q --allow-empty -m "fix(06): CR-01"\n'
-      + `${between || ''}\n${cleanup}\n`;
-    return runBash(cwd, script);
+  /** Newest check-in comment on `branch`. */
+  const tipComment = (f, branch) => f.fossil(['timeline', '-n', '1', '-t', 'ci', '-b', branch, '-F', '%c'], f.main).split('\n')[0].trim();
+  const openBranches = (f) => f.fossil(['branch', 'ls'], f.main);
+
+  function run(rel, f, cwd, between) {
+    const [setup, cleanupTail] = setupFences(rel);
+    const script = `padded_phase=06\nphase_dir=${JSON.stringify(f.phaseDir)}\nFEATURE_CO=${JSON.stringify(f.featureCo)}\n${setup}\n`
+      + 'printf "fix\\n" > fix.txt && gsd_run vcs commit --files fix.txt --message "fix(06): CR-01" --add-new >/dev/null || echo "FIX_COMMIT_FAILED"\n'
+      + `${between || ''}\n${cleanupTail}\n`;
+    return runHook('-c', [script], {
+      interpreter: 'bash', cwd, timeoutMs: SEAM_DEFAULT_TIMEOUT_MS,
+      env: { ...process.env, RUNTIME_DIR: ROOT, FOSSIL_HOME: f.home, FOSSIL_USER: 'gsd-test' },
+    });
   }
 
   for (const rel of FIXER_COPIES) {
-    describe(rel, { skip: BASH_SKIP }, () => {
-      test('from a linked worktree, the fixes land on $branch and the main checkout is untouched', () => {
+    describe(rel, { skip: FOSSIL_SKIP }, () => {
+      test('from the feature checkout, the fixes land on $branch and trunk is untouched', () => {
         const f = fixture();
         try {
-          const r = run(rel, f.featureWt, f.phaseDir, f.featureWt);
+          const r = run(rel, f, f.featureCo);
           assert.strictEqual(r.exitCode, 0, `fixer shell failed: ${r.stderr}${r.stdout}`);
-          assert.strictEqual(gitOut(f.featureWt, 'log -1 --format=%s feature'), 'fix(06): CR-01', '$branch gets the fix commit');
-          assert.strictEqual(gitOut(f.repo, 'log -1 --format=%s main'), 'base', 'main is not fast-forwarded');
-          assert.strictEqual(gitOut(f.repo, 'branch --list "gsd-reviewfix/*"'), '', 'the temp branch is deleted after the fast-forward');
+          assert.ok(!r.stdout.includes('FIX_COMMIT_FAILED'), r.stdout);
+          assert.ok(!r.stdout.includes('WARN:'), r.stdout);
+          assert.match(tipComment(f, 'feature'), /merge review fixes/, '$branch gets the merge of the fixes');
+          assert.ok(fs.existsSync(path.join(f.featureCo, 'fix.txt')), 'the fix is in the session checkout');
+          assert.strictEqual(tipComment(f, 'trunk'), 'base', 'trunk is not touched');
+          assert.ok(!/gsd\/reviewfix-06-/.test(openBranches(f)), 'the temp branch is closed after the merge');
+          assert.ok(!fs.existsSync(path.join(f.phaseDir, '.review-fix-recovery-pending.json')), 'the sentinel is removed');
         } finally { cleanup(f.base); }
       });
 
-      test('the fixer worktree is placed inside the session checkout, also when started from a subdirectory', () => {
+      test('the fixer checkout is placed by checkout create, also when started from a subdirectory', () => {
         const f = fixture();
         try {
-          const sub = path.join(f.featureWt, 'src', 'deep');
+          const sub = path.join(f.featureCo, 'src', 'deep');
           fs.mkdirSync(sub, { recursive: true });
-          const r = run(rel, sub, f.phaseDir, f.featureWt, 'echo "WT_PATH=$wt"');
+          const r = run(rel, f, sub, 'echo "WT_PATH=$wt"');
           assert.strictEqual(r.exitCode, 0, `fixer shell failed: ${r.stderr}${r.stdout}`);
           const printed = /^WT_PATH=(.*)$/m.exec(r.stdout);
           assert.ok(printed, `the fence exposes $wt: ${r.stdout}`);
-          assert.ok(fs.realpathSync(path.dirname(printed[1])).startsWith(fs.realpathSync(path.join(f.featureWt, '.claude', 'worktrees'))),
-            `$wt lives under the session worktree's .claude/worktrees, got ${printed[1]}`);
-          assert.strictEqual(gitOut(f.featureWt, 'log -1 --format=%s feature'), 'fix(06): CR-01');
+          assert.ok(printed[1].replace(/\\/g, '/').includes('/.gsd-checkouts/'), `$wt lives under the .gsd-checkouts placement root, got ${printed[1]}`);
+          assert.ok(!fs.existsSync(printed[1]), 'the checkout is removed by the cleanup tail');
+          assert.match(tipComment(f, 'feature'), /merge review fixes/);
         } finally { cleanup(f.base); }
       });
 
-      test('with no worktree holding $branch, nothing is merged, the temp branch is preserved and the warning says so', () => {
+      test('when the session checkout left $branch, nothing is merged, the temp branch stays open and the warning says why', () => {
         const f = fixture();
         try {
-          const r = run(rel, f.featureWt, f.phaseDir, f.featureWt, 'git -C "$FEATURE_WT" checkout -q --detach');
+          const r = run(rel, f, f.featureCo, '(cd "$FEATURE_CO" && fossil update trunk --nosync >/dev/null)');
           assert.strictEqual(r.exitCode, 0, `fixer shell failed: ${r.stderr}${r.stdout}`);
-          assert.ok(r.stdout.includes('WARN: could not fast-forward feature to gsd-reviewfix/06-'), `warning names $branch: ${r.stdout}`);
-          assert.ok(r.stdout.includes('<no worktree has it checked out>'), `warning says no worktree owns it: ${r.stdout}`);
-          assert.strictEqual(gitOut(f.repo, 'log -1 --format=%s main'), 'base', 'main is not touched');
-          assert.notStrictEqual(gitOut(f.repo, 'branch --list "gsd-reviewfix/*"'), '', 'the temp branch is preserved');
+          assert.ok(r.stdout.includes('WARN: could not merge gsd/reviewfix-06-'), `warning names the temp branch: ${r.stdout}`);
+          assert.ok(r.stdout.includes('no longer on feature'), `warning says why: ${r.stdout}`);
+          assert.strictEqual(tipComment(f, 'trunk'), 'base', 'trunk is not touched');
+          assert.strictEqual(tipComment(f, 'feature'), 'feature work', 'feature is not touched');
+          assert.match(openBranches(f), /gsd\/reviewfix-06-/, 'the temp branch is preserved');
         } finally { cleanup(f.base); }
       });
 
-      test('from the primary checkout, the outcome is unchanged', () => {
+      test('from the main checkout, the fixes land on trunk', () => {
         const f = fixture();
         try {
-          const r = run(rel, f.repo, f.phaseDir, f.featureWt);
+          const r = run(rel, f, f.main);
           assert.strictEqual(r.exitCode, 0, `fixer shell failed: ${r.stderr}${r.stdout}`);
-          assert.strictEqual(gitOut(f.repo, 'log -1 --format=%s main'), 'fix(06): CR-01');
-          assert.strictEqual(gitOut(f.featureWt, 'log -1 --format=%s feature'), 'feature work', 'the linked branch is untouched');
-          assert.strictEqual(gitOut(f.repo, 'branch --list "gsd-reviewfix/*"'), '');
+          assert.match(tipComment(f, 'trunk'), /merge review fixes/);
+          assert.strictEqual(tipComment(f, 'feature'), 'feature work', 'the feature branch is untouched');
+          assert.ok(!/gsd\/reviewfix-06-/.test(openBranches(f)));
         } finally { cleanup(f.base); }
       });
 
-      test('a diverged $branch preserves the temp branch and the warning names the branch and its worktree', () => {
+      test('a diverged $branch preserves the temp branch and the warning names the branch and the checkout', () => {
         const f = fixture();
         try {
-          const r = run(rel, f.featureWt, f.phaseDir, f.featureWt, 'git -C "$FEATURE_WT" commit -q --allow-empty -m concurrent');
+          const between = '(cd "$FEATURE_CO" && printf "c\\n" > concurrent.txt && fossil add concurrent.txt >/dev/null && fossil commit -m concurrent --no-warnings --nosync --hash -- concurrent.txt >/dev/null)';
+          const r = run(rel, f, f.featureCo, between);
           assert.strictEqual(r.exitCode, 0, `fixer shell failed: ${r.stderr}${r.stdout}`);
-          assert.ok(r.stdout.includes('WARN: could not fast-forward feature to gsd-reviewfix/06-'), `warning names $branch: ${r.stdout}`);
-          assert.ok(r.stdout.includes(fs.realpathSync(f.featureWt)), `warning names the worktree the merge was tried in: ${r.stdout}`);
-          assert.strictEqual(gitOut(f.repo, 'log -1 --format=%s main'), 'base', 'main is not touched');
-          assert.notStrictEqual(gitOut(f.repo, 'branch --list "gsd-reviewfix/*"'), '', 'the temp branch is preserved for a manual merge');
+          assert.ok(r.stdout.includes('WARN: could not merge gsd/reviewfix-06-'), `warning names the temp branch: ${r.stdout}`);
+          assert.ok(r.stdout.includes('feature has diverged'), `warning says it diverged: ${r.stdout}`);
+          assert.strictEqual(tipComment(f, 'feature'), 'concurrent', 'no merge on the diverged branch');
+          assert.match(openBranches(f), /gsd\/reviewfix-06-/, 'the temp branch is preserved for a manual merge');
         } finally { cleanup(f.base); }
       });
     });

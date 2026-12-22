@@ -74,7 +74,7 @@ GSD 核心循环为：**discuss → plan → execute → verify → ship**，每
 | `--skip-research` | `/gsd-plan-phase` | 在领域已熟悉时跳过研究 Agent |
 | `--draft` | `/gsd-ship` | 创建草稿 PR 而非待审查 PR |
 
-完整命令参考（含所有标志）请参阅 [`docs/COMMANDS.md`](COMMANDS.md)。配置选项（模型配置文件、工作流 Agent、git 分支策略）请参阅 [`docs/CONFIGURATION.md`](CONFIGURATION.md)。
+完整命令参考（含所有标志）请参阅 [`docs/COMMANDS.md`](COMMANDS.md)。配置选项（模型配置文件、工作流 Agent、Fossil 分支策略（`vcs.*`））请参阅 [`docs/CONFIGURATION.md`](CONFIGURATION.md)。
 
 ---
 
@@ -329,9 +329,9 @@ AI 生成的前端在视觉上不一致，原因不在于 Claude Code 在 UI 方
 
 工作流（Workstreams）和工作区（Workspaces）都提供隔离，但级别不同。
 
-**Workstreams** 共享同一代码库和 git 历史，但隔离规划产物——更轻量，适合并发处理多个里程碑区域。参见 [使用 Workstreams 并行工作](how-to/work-in-parallel-with-workstreams.md)。
+**Workstreams** 共享同一代码库和 Fossil 历史，但隔离规划产物——更轻量，适合并发处理多个里程碑区域。参见 [使用 Workstreams 并行工作](how-to/work-in-parallel-with-workstreams.md)。
 
-**Workspaces** 创建各自拥有 `.planning/` 的独立仓库工作树——更重，用于特性分支或多仓库隔离。参见 [使用 Workspaces 隔离工作](how-to/isolate-work-with-workspaces.md)。
+**Workspaces** 创建各自拥有 `.planning/` 的独立 Fossil checkout（或克隆）——更重，用于特性分支或多仓库隔离。参见 [使用 Workspaces 隔离工作](how-to/isolate-work-with-workspaces.md)。
 
 | 命令                            | 用途                                              |
 | ---------------------------------- | ---------------------------------------------------- |
@@ -428,7 +428,7 @@ AI 编码工具会幻觉出包名。攻击者会在 npm、PyPI 和 crates.io 上
 ## 命令与配置参考
 
 - **命令参考：** 参见 [`docs/COMMANDS.md`](COMMANDS.md)，包含每个稳定命令的标志、子命令和示例。
-- **配置参考：** 参见 [`docs/CONFIGURATION.md`](CONFIGURATION.md)，包含完整的 `config.json` 模式、模型配置文件表、git 分支策略和安全设置。
+- **配置参考：** 参见 [`docs/CONFIGURATION.md`](CONFIGURATION.md)，包含完整的 `config.json` 模式、模型配置文件表、Fossil 分支策略（`vcs.*`）和安全设置。
 - **讨论模式：** 参见 [`docs/workflow-discuss-mode.md`](workflow-discuss-mode.md)，了解访谈模式与假设模式。
 
 ---
@@ -765,7 +765,7 @@ WINDSURF_CONFIG_DIR=~/.codeium/windsurf-next npx @opengsd/gsd-core@latest --wind
 
 ### 处理敏感/私有项目
 
-在 `/gsd-new-project` 期间或通过 `/gsd-settings` 设置 `commit_docs: false`。将 `.planning/` 添加到您的 `.gitignore`。
+在 `/gsd-new-project` 期间或通过 `/gsd-settings` 设置 `commit_docs: false`。用 `gsd-tools vcs ignore-local .planning` 把 `.planning/` 加入 Fossil `ignore-glob`（`.gitignore` 对 Fossil 无效）；已被管理的文件用 `fossil forget .planning` 后提交。更推荐使用 wiki 存储（`planning.store: "wiki"`）：规划文档存放在 Fossil wiki 中，根本不在 checkout 里。
 
 ### GSD 更新覆盖了我的本地更改
 
@@ -777,41 +777,37 @@ WINDSURF_CONFIG_DIR=~/.codeium/windsurf-next npx @opengsd/gsd-core@latest --wind
 
 ### 工作流诊断（`/gsd-forensics`）
 
-当工作流以不明显的方式失败时，运行 `/gsd-forensics` 生成涵盖 git 历史异常、产物完整性和状态不一致的诊断报告。输出写入 `.planning/forensics/`。
+当工作流以不明显的方式失败时，运行 `/gsd-forensics` 生成涵盖 Fossil 时间线异常、产物完整性和状态不一致的诊断报告。输出写入 `.planning/forensics/`。
 
 ### 执行器子 Agent 在 Bash 命令上遇到"Permission denied"
 
 将所需模式添加到 `~/.claude/settings.json`。所有技术栈所需的核心模式：
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git worktree:*)",
-"Bash(git rebase:*)",
-"Bash(git reset:*)",
-"Bash(git checkout:*)",
-"Bash(git switch:*)",
-"Bash(git restore:*)",
-"Bash(git stash:*)",
-"Bash(git rm:*)",
-"Bash(git mv:*)",
-"Bash(git fetch:*)",
-"Bash(git cherry-pick:*)",
-"Bash(git apply:*)",
-"Bash(gh:*)"
+"Bash(node:*)",
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil stash:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil rm:*)",
+"Bash(fossil mv:*)",
+"Bash(fossil info:*)",
+"Bash(fossil changes:*)",
+"Bash(fossil extras:*)",
+"Bash(fossil sync:*)"
 ```
 
 **项目级权限：** 将相同的 `permissions.allow` 块添加到项目根目录的 `.claude/settings.local.json`，而不是 `~/.claude/settings.json`。
 
 ### 并行执行导致构建锁定错误
 
-GSD 自 v1.26 起自动处理此问题。如果您使用的是旧版本，请在项目的 `CLAUDE.md` 中添加：
-
-```markdown
-## Git Commit Rules for Agents
-All subagent/executor commits MUST use `--no-verify`.
-```
+默认情况下 before-commit 钩子在每次提交上运行（#2924）。如果钩子无法在执行器 checkout 中并行运行，设置 `workflow.worktree_skip_hooks: true`：执行器以 `--no-verify` 提交，编排器在每个波次结束后在主 checkout 中统一验证一次钩子。
 
 完全禁用并行执行：`/gsd-settings` → 将 `parallelization.enabled` 设置为 `false`。
 
@@ -822,7 +818,7 @@ All subagent/executor commits MUST use `--no-verify`.
 | 问题                              | 解决方案                                                                 |
 | ------------------------------------ | ------------------------------------------------------------------------ |
 | 丢失上下文 / 新会话           | `/gsd-resume-work` 或 `/gsd-progress`                                    |
-| 阶段出错                     | `git revert` 阶段提交，然后重新计划                             |
+| 阶段出错                     | `/gsd-undo --phase NN`（`fossil merge --backout`）撤销阶段签入，然后重新计划                             |
 | 需要更改范围                 | `/gsd-phase`（默认）、`/gsd-phase --insert` 或 `/gsd-phase --remove`  |
 | 出现问题                      | `/gsd-debug "description"`（添加 `--diagnose` 进行分析而不修复） |
 | STATE.md 不同步                 | `state validate` 然后 `state sync`                                       |
@@ -874,7 +870,7 @@ All subagent/executor commits MUST use `--no-verify`.
       VERIFICATION.md     # Post-execution verification results
       XX-UI-SPEC.md       # UI design contract (from /gsd-ui-phase)
       XX-UI-REVIEW.md     # Visual audit scores (from /gsd-ui-review)
-  ui-reviews/             # Screenshots from /gsd-ui-review (gitignored)
+  ui-reviews/             # Screenshots from /gsd-ui-review (excluded via fossil ignore-glob)
 ```
 
 ---

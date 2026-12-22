@@ -5,8 +5,8 @@
  * GSD Tools Tests - Orphan/Stale Worktree Detection (W017)
  *
  * Tests for feat/worktree-health-w017-2167:
- *   - Worktree Safety Policy Module exports health inspection interface (structural)
- *   - No false positives on projects without linked worktrees
+ *   - Checkout safety module exports health inspection interface (structural)
+ *   - No false positives on projects without executor checkouts (Fossil project)
  *   - Adding the check does not regress baseline health status
  */
 
@@ -14,7 +14,11 @@ const { describe, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { runGsdTools, createTempGitProject, cleanup } = require('./helpers.cjs');
+const { runGsdTools } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+
+const FOSSIL_SKIP = skipUnless('fossil');
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -61,45 +65,47 @@ function setupHealthyProject(tmpDir) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1. Structural: Worktree Safety Policy Module exposes inspection interface
+// 1. Structural: checkout safety module exposes inspection interface
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('W017: structural presence', () => {
-  test('worktree-safety module exports inspectWorktreeHealth', () => {
-    const modulePath = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'worktree-safety.cjs');
+  test('checkout-safety module exports inspectCheckoutHealth', () => {
+    const modulePath = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'checkout-safety.cjs');
     const seam = require(modulePath);
-    assert.strictEqual(typeof seam.inspectWorktreeHealth, 'function');
+    assert.strictEqual(typeof seam.inspectCheckoutHealth, 'function');
   });
 
-  test('worktree-safety module exports linked worktree listing interface', () => {
-    const modulePath = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'worktree-safety.cjs');
+  test('checkout-safety module exports executor checkout listing interface', () => {
+    const modulePath = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'checkout-safety.cjs');
     const seam = require(modulePath);
-    assert.strictEqual(typeof seam.listLinkedWorktreePaths, 'function');
+    assert.strictEqual(typeof seam.listExecutorCheckouts, 'function');
   });
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 2. No worktrees = no W017
+// 2. No executor checkouts = no W017
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('W017: no false positives', () => {
+describe('W017: no false positives', { skip: FOSSIL_SKIP }, () => {
+  let fx;
   let tmpDir;
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    fx = createFossilProject();
+    tmpDir = fx.dir;
     setupHealthyProject(tmpDir);
   });
 
-  afterEach(() => cleanup(tmpDir));
+  afterEach(() => cleanupFossilProject(fx));
 
   test('no W017 when project has no linked worktrees', () => {
-    const result = runGsdTools('validate health --raw', tmpDir);
+    const result = runGsdTools('validate health --raw', tmpDir, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
     assert.ok(result.success, `validate health should succeed: ${result.error || ''}`);
     const parsed = JSON.parse(result.output);
 
     // Collect all warning codes
     const warningCodes = (parsed.warnings || []).map(w => w.code);
-    assert.ok(!warningCodes.includes('W017'), `W017 should not fire when no linked worktrees exist, got warnings: ${JSON.stringify(warningCodes)}`);
+    assert.ok(!warningCodes.includes('W017'), `W017 should not fire when no executor checkouts exist, got warnings: ${JSON.stringify(warningCodes)}`);
   });
 });
 
@@ -107,18 +113,20 @@ describe('W017: no false positives', () => {
 // 3. Clean project still reports healthy
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('W017: no regression on healthy projects', () => {
+describe('W017: no regression on healthy projects', { skip: FOSSIL_SKIP }, () => {
+  let fx;
   let tmpDir;
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    fx = createFossilProject();
+    tmpDir = fx.dir;
     setupHealthyProject(tmpDir);
   });
 
-  afterEach(() => cleanup(tmpDir));
+  afterEach(() => cleanupFossilProject(fx));
 
   test('validate health still reports healthy on a clean project', () => {
-    const result = runGsdTools('validate health --raw', tmpDir);
+    const result = runGsdTools('validate health --raw', tmpDir, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
     assert.ok(result.success, `validate health should succeed: ${result.error || ''}`);
     const parsed = JSON.parse(result.output);
     assert.equal(parsed.status, 'healthy', `Expected healthy status, got ${parsed.status}. Errors: ${JSON.stringify(parsed.errors)}. Warnings: ${JSON.stringify(parsed.warnings)}`);

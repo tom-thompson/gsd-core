@@ -32,7 +32,8 @@ const {
   createTempDir, createTempGitProject, cleanup, runGsdTools, homeSandboxEnv, readFileNormalized, toPosixPath,
 } = helpers;
 const { runHook: runHookSeam } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { QUICK_SPAWN_TIMEOUT_MS, GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
@@ -987,12 +988,12 @@ describe('guard <-> gsd-roadmapper binding (the /gsd:new-milestone collapse path
   // the named project's own directory since #5858.
   for (const agent of ['gsd-research-synthesizer.md', 'gsd-research-synthesizer.compact.md']) {
     test(`${agent} Step 7 under ${NAMED_PROJECT.label}: the research commit stages only the named project's research directory (#5859)`,
-      { skip: skipUnless('bash') }, () => {
-        const dir = scopedFixture();
+      { skip: skipUnless('bash', 'fossil') }, () => {
+        const fx = createFossilProject({ prefix: 'gsd-roadmapper-scope-' });
+        const dir = fs.realpathSync(fx.dir);
         try {
-          fs.writeFileSync(path.join(dir, '.planning', 'beta', 'PROJECT.md'), '# Beta\n');
-          gitOrThrow(['add', '-A'], { cwd: dir });
-          gitOrThrow(['commit', '-m', 'add the beta project'], { cwd: dir });
+          fs.mkdirSync(path.join(dir, '.planning', 'workstreams', 'alpha'), { recursive: true });
+          commitFiles(fx, 'add the beta project', { '.planning/beta/PROJECT.md': '# Beta\n' });
           const rootResearch = path.join(dir, '.planning', 'research');
           const scopedResearch = path.join(dir, '.planning', 'beta', 'research');
           for (const [researchDir, tag] of [[rootResearch, 'root'], [scopedResearch, 'beta']]) {
@@ -1010,24 +1011,27 @@ describe('guard <-> gsd-roadmapper binding (the /gsd:new-milestone collapse path
           const env = {
             ...process.env, ...helpers.TEST_ENV_BASE, ...homeSandboxEnv(dir), ...NAMED_PROJECT.env,
             RUNTIME_DIR: path.join(__dirname, '..'), CLAUDE_ENV_FILE: '',
+            FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user,
           };
           const run = runHookSeam('-c', [fence], { interpreter: 'bash', cwd: dir, env, timeoutMs: GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS });
           assert.equal(run.timedOut, false, `bash could not run ${agent}'s Step 7 fence: ${run.summary}`);
           assert.equal(run.exitCode, 0, `${agent}'s Step 7 commit fence failed: ${run.stderr}`);
           assert.equal(JSON.parse(run.stdout).committed, true, `query commit must commit the research: ${run.stdout}`);
 
-          const committed = gitOrThrow(['show', '--name-only', '--format=', 'HEAD'], { cwd: dir }).split('\n').filter(Boolean).sort();
+          // The files the newest check-in touched: `timeline -v` lists them as "   ADDED <path>" / "   EDITED <path>".
+          const committed = fossilOrThrow(fx, ['timeline', '-n', '1', '-t', 'ci', '-v', '-W', '0'])
+            .split('\n').map((l) => /^\s+(?:ADDED|EDITED|DELETED)\s+(.+)$/.exec(l)).filter(Boolean).map((m) => m[1]).sort();
           assert.deepEqual(committed, ['.planning/beta/research/STACK.md', '.planning/beta/research/SUMMARY.md'],
             `${agent}'s Step 7 must commit the named project's research directory and nothing else`);
-          const pending = gitOrThrow(['status', '--porcelain', '--untracked-files=all', '--', '.planning'], { cwd: dir })
-            .split('\n').filter(Boolean).sort();
-          assert.deepEqual(pending, ['?? .planning/research/STACK.md', '?? .planning/research/SUMMARY.md'],
-            "the root project's research must be neither staged nor committed");
+          assert.equal(fossilOrThrow(fx, ['changes']), '', "nothing may be left added but uncommitted");
+          const pending = fossilOrThrow(fx, ['extras', '--dotfiles', '.planning']).split('\n').map((l) => l.trim()).filter(Boolean).sort();
+          assert.deepEqual(pending, ['.planning/research/STACK.md', '.planning/research/SUMMARY.md'],
+            "the root project's research must be neither added nor committed");
           for (const file of ['STACK.md', 'SUMMARY.md']) {
             assert.equal(fs.readFileSync(path.join(rootResearch, file), 'utf8'), `root ${file}\n`, `the root ${file} must be untouched`);
           }
         } finally {
-          cleanup(dir);
+          cleanupFossilProject(fx);
         }
       });
   }

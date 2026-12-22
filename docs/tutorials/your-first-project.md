@@ -2,7 +2,7 @@
 
 # 🚀 Your first project
 
-**From an empty GitHub repository to a shipped pull request — in one guided loop.**
+**From an empty project directory to a phase shipped to trunk — in one guided loop.**
 
 ![level](https://img.shields.io/badge/level-beginner-3fb950?style=flat-square)
 ![time](https://img.shields.io/badge/time-30–45%20min-f0883e?style=flat-square)
@@ -64,7 +64,7 @@ flowchart LR
 | 📐 **Plan** | `/gsd-plan-phase` | GSD splits the work into small, checkable task plans. | 1–5 min |
 | ⚙️ **Execute** | `/gsd-execute-phase` | Fresh agents write the code and commit each task. | 2–6 min |
 | ✅ **Verify** | `/gsd-verify-work` | GSD walks you through "does it actually work?" | 1–3 min |
-| 🚀 **Ship** | `/gsd-ship` | A pull request is opened for you. | <1 min |
+| 🚀 **Ship** | `/gsd-ship` | The phase is committed, merged into trunk, and synced. | <1 min |
 
 > [!NOTE]
 > **Keep that table handy.** Whenever you feel lost, ask yourself one question:
@@ -132,18 +132,20 @@ loop, not a toolchain.
 | **Node.js 24+** | `node --version` | `v24.x.x` or higher |
 | **npm 10+** | `npm --version` | `10.x.x` or higher |
 | **Claude Code** | `claude --version` | installed and opens |
-| **Git** | `git --version` | installed |
-| **GitHub CLI** | `gh --version` and `gh auth status` | installed and authenticated |
-| **An empty GitHub repository cloned locally** | `git remote get-url origin` | your repository's GitHub URL |
-| **Internet** | — | available for installation and GitHub operations |
+| **Fossil 2.29+** | `fossil version` | `2.29` or higher, on `PATH` |
+| **An empty project directory** | `ls -A` | nothing listed |
+| **Internet** | — | available for installation |
 
-If you do not already have an empty repository, create and clone one now. If
-`gh auth status` says you are not logged in, run `gh auth login` first.
+GSD manages Fossil projects only. You do not need to create the repository
+yourself: `/gsd-new-project` runs `gsd-tools vcs init-project`, which runs
+`fossil init` and `fossil open` for a directory that is not yet a checkout and
+puts the repository file beside it, as `gsd-todo-tutorial.fossil` in the parent directory. If you
+already have a git repository, migrate it first; see
+[Migrate from git to Fossil](../migration/git-to-fossil.md).
 
 ```bash
-gh repo create gsd-todo-tutorial --private --clone
+mkdir gsd-todo-tutorial
 cd gsd-todo-tutorial
-git remote get-url origin
 ```
 
 ```mermaid
@@ -153,10 +155,10 @@ flowchart LR
     B -->|no| B1[Install/upgrade npm] --> B
     B -->|yes| C[Claude Code installed?]
     C -->|no| C1[Install Claude Code] --> C
-    C -->|yes| D[gh authenticated?]
-    D -->|no| D1[Run gh auth login] --> D
-    D -->|yes| E[origin points to GitHub?]
-    E -->|no| E1[Create or clone a repository] --> E
+    C -->|yes| D[fossil version ≥ 2.29?]
+    D -->|no| D1[Install/upgrade Fossil] --> D
+    D -->|yes| E[In an empty project directory?]
+    E -->|no| E1[Create one and cd into it] --> E
     E -->|yes| R([✅ Ready for Step 1])
     classDef ok fill:#132a1a,stroke:#3fb950,color:#e6edf3;
     class R ok;
@@ -461,7 +463,7 @@ If a check **fails**, GSD diagnoses the root cause and writes a fix plan → re-
 
 > [!NOTE]
 > **Why a separate verify step?** "The code was written" and "the code works" are
-> different claims. Verify proves the second one *before* you open a PR.
+> different claims. Verify proves the second one *before* you ship.
 
 <details>
 <summary>💡 <b>What just happened?</b></summary>
@@ -482,15 +484,19 @@ only starts after those checks match reality.
 /gsd-ship 1
 ```
 
-GSD creates a pull request with a generated body (Summary · Changes ·
-Requirements Addressed · Verification · Key Decisions):
+GSD commits any remaining files, merges the work branch into trunk with a
+generated ship note as the merge check-in's comment (Summary · Changes ·
+Requirements Addressed · Verification · Key Decisions), and runs `fossil sync`
+when the repository has a remote:
 
 ```text
-Pull request created: https://github.com/your-org/your-repo/pull/1
-Title: Phase 01: core-cli
+## ✓ Phase 01: core-cli — Shipped
+
+Merged: <work branch> → trunk as <check-in>   (or "committed on trunk" when you worked on trunk)
+Sync: local only — no remote
 ```
 
-That's the **full loop** — idea → opened PR — for one phase, start to finish. 🚀
+That's the **full loop** — idea → shipped to trunk — for one phase, start to finish. 🚀
 
 ```mermaid
 flowchart LR
@@ -499,7 +505,7 @@ flowchart LR
       direction LR
       d[Discuss]-->p[Plan]-->e[Execute]-->v[Verify]-->s[Ship]
     end
-    loop --> pr([✅ Pull request])
+    loop --> pr([✅ Shipped to trunk])
     classDef a fill:#1f2430,stroke:#f0883e,color:#e6edf3;
     classDef ok fill:#132a1a,stroke:#3fb950,color:#e6edf3;
     class d,p,e,v,s a; class pr,idea ok;
@@ -511,8 +517,9 @@ flowchart LR
 <br>
 
 `/gsd-ship 1` assembled the completed phase's requirements, decisions, and
-verification evidence into a pull request. The PR is open for review; nothing
-has been merged into the default branch yet.
+verification evidence into a ship note, merged the work into trunk (Fossil has
+no pull requests), and synced it when a remote is configured. If tickets are in
+use, it also recorded the ship on the phase ticket.
 
 </details>
 

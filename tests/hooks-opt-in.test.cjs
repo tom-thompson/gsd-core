@@ -211,7 +211,7 @@ describe('opt-in gating behavior', { skip: isWindows ? 'bash hooks require unix 
     writeConfigWithHooks(tmpDir, false);
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "WIP save"' }
+      tool_input: { command: 'fossil commit -m "WIP save"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -230,7 +230,7 @@ describe('opt-in gating behavior', { skip: isWindows ? 'bash hooks require unix 
     t.after(() => { cleanup(bareDir); });
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "WIP save"' }
+      tool_input: { command: 'fossil commit -m "WIP save"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -285,6 +285,12 @@ describe('opt-in gating behavior', { skip: isWindows ? 'bash hooks require unix 
 // 4. Hook execution when enabled
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Fossil port (ADR-XXXX): the validate-commit rows run `fossil commit`. The
+// hook's -m guards carried over unchanged from the git era, and so does the
+// rationale below: "git's real subject", --cleanup, --squash/--fixup and the
+// `git cat-file` measurements describe how each guard was derived. On a fossil
+// command line those git spellings are rejected by fossil itself, so a row
+// pinning a refusal still pins live hook behaviour (see the hook's header).
 describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require unix shell' : false }, () => {
   let tmpDir;
 
@@ -300,7 +306,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
   test('validate-commit allows valid conventional commit', () => {
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "fix(core): add locking mechanism"' }
+      tool_input: { command: 'fossil commit -m "fix(core): add locking mechanism"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -315,7 +321,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
   test('validate-commit blocks non-conventional commit', () => {
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "WIP save"' }
+      tool_input: { command: 'fossil commit -m "WIP save"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -341,7 +347,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
 
   // #3802 — the heredoc `-m` form. Claude Code's own documented commit idiom is
   //
-  //     git commit -m "$(cat <<'EOF'
+  //     fossil commit -m "$(cat <<'EOF'
   //     feat(auth): add login flow
   //     EOF
   //     )"
@@ -350,7 +356,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
   // so the first line was the literal `$(cat <<'EOF'` and EVERY heredoc-form
   // commit was blocked regardless of its message.
   const heredoc = (body, open = "<<'EOF'", close = 'EOF') =>
-    `git commit -m "$(cat ${open}\n${body}\n${close}\n)"`;
+    `fossil commit -m "$(cat ${open}\n${body}\n${close}\n)"`;
   const runHookCmd = (command) => spawnHook(path.join(HOOKS_DIR, 'gsd-validate-commit.sh'), {
     input: JSON.stringify({ tool_input: { command } }),
     encoding: 'utf-8',
@@ -378,27 +384,27 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
   describe('hooks.commit_types config surface (#3811)', () => {
     test('blocks a non-built-in type when commit_types is absent (default list unchanged)', () => {
       writeConfigWithHooks(tmpDir, true);
-      const result = runHookCmd('git commit -m "enhance(core): x"');
+      const result = runHookCmd('fossil commit -m "enhance(core): x"');
       assert.strictEqual(result.status, 2, `expected block, got ${result.status}`);
       assert.strictEqual(JSON.parse(result.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
     });
 
     test('treats an empty commit_types array as the default list', () => {
       writeConfigWithHooks(tmpDir, true, []);
-      const result = runHookCmd('git commit -m "enhance(core): x"');
+      const result = runHookCmd('fossil commit -m "enhance(core): x"');
       assert.strictEqual(result.status, 2, `expected block, got ${result.status}`);
       assert.strictEqual(JSON.parse(result.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
     });
 
     test('accepts a single configured type', () => {
       writeConfigWithHooks(tmpDir, true, ['enhance']);
-      const result = runHookCmd('git commit -m "enhance(core): x"');
+      const result = runHookCmd('fossil commit -m "enhance(core): x"');
       assert.strictEqual(result.status, 0, `expected pass, got ${result.status}. stderr: ${result.stderr}`);
     });
 
     test('still rejects an unconfigured type when only one type is configured', () => {
       writeConfigWithHooks(tmpDir, true, ['enhance']);
-      const result = runHookCmd('git commit -m "enh(core): x"');
+      const result = runHookCmd('fossil commit -m "enh(core): x"');
       assert.strictEqual(result.status, 2, `extension must not become a free-for-all, got ${result.status}`);
       assert.strictEqual(JSON.parse(result.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
     });
@@ -406,16 +412,16 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     test('accepts every type in a many-entry commit_types array', () => {
       writeConfigWithHooks(tmpDir, true, ['enhance', 'enh', 'revert']);
       for (const type of ['enhance', 'enh', 'revert']) {
-        const result = runHookCmd(`git commit -m "${type}(core): x"`);
+        const result = runHookCmd(`fossil commit -m "${type}(core): x"`);
         assert.strictEqual(result.status, 0, `expected pass for type "${type}", got ${result.status}. stderr: ${result.stderr}`);
       }
     });
 
     test('dedupes a configured type that duplicates a built-in', () => {
       writeConfigWithHooks(tmpDir, true, ['feat']);
-      const okResult = runHookCmd('git commit -m "feat(core): x"');
+      const okResult = runHookCmd('fossil commit -m "feat(core): x"');
       assert.strictEqual(okResult.status, 0, `expected pass, got ${okResult.status}`);
-      const blockResult = runHookCmd('git commit -m "WIP save"');
+      const blockResult = runHookCmd('fossil commit -m "WIP save"');
       assert.strictEqual(blockResult.status, 2);
       const { valid_types: validTypes } = JSON.parse(blockResult.stdout);
       assert.deepStrictEqual(
@@ -427,7 +433,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
 
     test('dedupes a configured type repeated in its own array', () => {
       writeConfigWithHooks(tmpDir, true, ['enhance', 'enhance']);
-      const blockResult = runHookCmd('git commit -m "WIP save"');
+      const blockResult = runHookCmd('fossil commit -m "WIP save"');
       assert.strictEqual(blockResult.status, 2);
       const { valid_types: validTypes } = JSON.parse(blockResult.stdout);
       assert.strictEqual(
@@ -440,29 +446,29 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
 
     test('drops non-string commit_types entries and keeps the valid ones', () => {
       writeConfigWithHooks(tmpDir, true, [123, null, 'enhance', {}]);
-      const result = runHookCmd('git commit -m "enhance(core): x"');
+      const result = runHookCmd('fossil commit -m "enhance(core): x"');
       assert.strictEqual(result.status, 0, `expected pass, got ${result.status}. stderr: ${result.stderr}`);
     });
 
     test('rejects unsafe commit_types entries without corrupting the built-in regex', () => {
       writeConfigWithHooks(tmpDir, true, ['feat|rm -rf /', 'a)(b', '.*', 'UPPER', '']);
       // Built-ins must still work — a bad entry must not corrupt the compiled regex.
-      const builtinResult = runHookCmd('git commit -m "feat(core): x"');
+      const builtinResult = runHookCmd('fossil commit -m "feat(core): x"');
       assert.strictEqual(builtinResult.status, 0, `built-in type must still pass, got ${builtinResult.status}. stderr: ${builtinResult.stderr}`);
       // None of the unsafe entries should have been accepted as a type.
-      const rejectedResult = runHookCmd('git commit -m "UPPER(core): x"');
+      const rejectedResult = runHookCmd('fossil commit -m "UPPER(core): x"');
       assert.strictEqual(rejectedResult.status, 2, `unsafe entry must not be accepted as a type, got ${rejectedResult.status}`);
     });
 
     test('ignores a non-array commit_types value', () => {
       writeConfigWithHooks(tmpDir, true, 'enhance');
-      const result = runHookCmd('git commit -m "enhance(core): x"');
+      const result = runHookCmd('fossil commit -m "enhance(core): x"');
       assert.strictEqual(result.status, 2, `non-array commit_types must be ignored (treated as absent), got ${result.status}`);
     });
 
     test('valid_types includes configured types alongside the built-ins', () => {
       writeConfigWithHooks(tmpDir, true, ['enhance']);
-      const result = runHookCmd('git commit -m "WIP save"');
+      const result = runHookCmd('fossil commit -m "WIP save"');
       assert.strictEqual(result.status, 2);
       const { valid_types: validTypes } = JSON.parse(result.stdout);
       assert.deepStrictEqual(
@@ -556,7 +562,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // newline is refused by the separator guard on every bash, which would make
     // this row pass for the wrong reason and prove nothing about the class.
     test(`a backslash before -m does not block a conforming commit (bash ${bash.version})`, () => {
-      const command = `git commit --allow-empty --author=a\\,b -m "$(cat <<'EOF'\n`
+      const command = `fossil commit --allow-empty --author=a\\,b -m "$(cat <<'EOF'\n`
         + `fix: a perfectly ordinary conforming subject\nEOF\n)"`;
       const result = underBash(bash.path, command);
       assert.strictEqual(result.exitCode, 0,
@@ -568,7 +574,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
       // Second non-vacuity control: proves this interpreter reaches the
       // validator rather than passing everything — the failure mode that makes
       // an allow-row look green for the wrong reason.
-      const result = underBash(bash.path, 'git commit -m "nope not conventional"');
+      const result = underBash(bash.path, 'fossil commit -m "nope not conventional"');
       assert.strictEqual(result.exitCode, 2,
         `bash ${bash.version}: the validator must still be reached and still refuse`);
     });
@@ -617,7 +623,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // resolver would otherwise measure a PREFIX of the real subject and let an
     // over-long message through — an enforcement hole that did not exist before
     // this fix. git's real subject here is 100+ chars; the captured prefix is 10.
-    const result = runHookCmd(`git commit -m "$(cat <<'EOF'\nfeat: aaaa" ${'z'.repeat(90)}\nEOF\n)"`);
+    const result = runHookCmd(`fossil commit -m "$(cat <<'EOF'\nfeat: aaaa" ${'z'.repeat(90)}\nEOF\n)"`);
     assert.strictEqual(result.status, 2,
       'a capture with no terminator cannot be measured, so it must fall back to the pre-fix '
       + 'behaviour (blocked) rather than resolving to a prefix that slips under the length gate');
@@ -687,13 +693,13 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // each literal body IS conforming and IS within 72 chars, so a resolver
     // that measured the literal returns exit 0 — which is what head did before
     // this fix (base=2 -> head=0, measured against the real hook).
-    const expanded = runHookCmd('git commit -m "$(cat <<EOF\nfeat: $UNSET_VAR\nEOF\n)"');
+    const expanded = runHookCmd('fossil commit -m "$(cat <<EOF\nfeat: $UNSET_VAR\nEOF\n)"');
     assert.strictEqual(expanded.status, 2,
       'git receives `feat: ` (subject `feat:`) once bash expands $UNSET_VAR — the format gate must '
       + 'not be judged against the unexpanded literal');
     assert.strictEqual(JSON.parse(expanded.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
 
-    const lengthDodge = runHookCmd('git commit -m "$(cat <<EOF\nfeat: ${LONG}\nEOF\n)"');
+    const lengthDodge = runHookCmd('fossil commit -m "$(cat <<EOF\nfeat: ${LONG}\nEOF\n)"');
     assert.strictEqual(lengthDodge.status, 2,
       '${LONG} expands to any length at all, so measuring the 12-char literal dodges '
       + 'COMMIT_SUBJECT_TOO_LONG — the same prefix-measurement class the truncation and '
@@ -720,7 +726,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
       ['bare <<EOF', '<<EOF'],
       ['<< EOF (spaced)', '<< EOF'],
     ]) {
-      const result = runHookCmd(`git commit -m '$(cat ${open}\nfeat(auth): looks conforming\nEOF\n)'`);
+      const result = runHookCmd(`fossil commit -m '$(cat ${open}\nfeat(auth): looks conforming\nEOF\n)'`);
       assert.strictEqual(result.status, 2,
         `sq arm, ${label}: must BLOCK — bash does not substitute inside single quotes, so git's `
         + "real subject is the literal opener line, not the body");
@@ -747,7 +753,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // bypass the base did not have. The post-terminator guard now falls back
     // to the opener line, so the form is blocked by the FORMAT gate, the
     // pre-fix behaviour for the whole form.
-    const result = runHookCmd(`git commit -m "$(cat <<'EOF'\nfeat: ok\nEOF\n) ${'a'.repeat(200)}"`);
+    const result = runHookCmd(`fossil commit -m "$(cat <<'EOF'\nfeat: ok\nEOF\n) ${'a'.repeat(200)}"`);
     assert.strictEqual(result.status, 2,
       'a heredoc substitution composed with trailing text is one long real subject — resolving '
       + 'the body alone dodges COMMIT_SUBJECT_TOO_LONG');
@@ -763,7 +769,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // blocked). Glued text after the closing quote now skips the resolver and
     // keeps the pre-fix first-line subject, which for the heredoc form is the
     // opener — blocked, base parity restored.
-    const result = runHookCmd(`git commit -m "$(cat <<'EOF'\nfeat: ok\nEOF\n)"${'a'.repeat(200)}`);
+    const result = runHookCmd(`fossil commit -m "$(cat <<'EOF'\nfeat: ok\nEOF\n)"${'a'.repeat(200)}`);
     assert.strictEqual(result.status, 2,
       'a quoted substitution with an adjacent unquoted suffix is one long real subject — the '
       + 'captured prefix must not be resolved and measured on its own');
@@ -777,7 +783,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // rows 16-20 of the round-3 review's table), and the adjacency guard
     // deliberately preserves it rather than widening scope: the guard's job is
     // to stop the RESOLVER from measuring a prefix, not to fix the capture.
-    const result = runHookCmd('git commit -m "feat: ok"zzz');
+    const result = runHookCmd('fossil commit -m "feat: ok"zzz');
     assert.strictEqual(result.status, 0,
       'base allowed this shape; the adjacency guard must not silently change plain-form behavior');
   });
@@ -788,7 +794,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // body and the conforming `fix: smuggled` sailed through: an enforcement
     // bypass end to end. Recognition now rejects a path prefix carrying shell
     // metacharacters and the whole form falls back to blocked.
-    const result = runHookCmd(`git commit -m "$(id;/bin/cat <<'EOF'\nfix: smuggled\nEOF\n)"`);
+    const result = runHookCmd(`fossil commit -m "$(id;/bin/cat <<'EOF'\nfix: smuggled\nEOF\n)"`);
     assert.strictEqual(result.status, 2,
       'a command substitution that runs anything besides cat cannot have its heredoc body '
       + 'trusted as the subject');
@@ -816,7 +822,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // Enforcement bypass found in review of #3802: an earlier revision recognised
     // the opener without anchoring it to a command substitution, so this resolved
     // to line 2 and ALLOWED a commit whose real subject is non-conforming.
-    const result = runHookCmd('git commit -m "WIP notes <<EOF\nfix: smuggled subject"');
+    const result = runHookCmd('fossil commit -m "WIP notes <<EOF\nfix: smuggled subject"');
     assert.strictEqual(result.status, 2,
       'the real subject is the non-conforming first line; resolving past it is an ALLOW that '
       + 'smuggles an unvalidated message through');
@@ -830,11 +836,11 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // `&&` starts a different command, and the shared scanner drops empty tokens
     // so a following flag can be mistaken for the message.
     for (const [label, cmd] of [
-      ['-- introduces pathspecs', 'git commit -- -m WIP'],
-      ['a later command\'s flag', 'git commit --amend && echo -m WIP'],
-      ['empty -m before a flag', 'git commit -m "" --allow-empty-message'],
-      ['empty -m before a real -m', 'git commit -m "" -m "fix: real subject"'],
-      ['unquoted -m argument', 'git commit -m WIP'],
+      ['-- introduces pathspecs', 'fossil commit -- -m WIP'],
+      ['a later command\'s flag', 'fossil commit --amend && echo -m WIP'],
+      ['empty -m before a flag', 'fossil commit -m "" --allow-empty-message'],
+      ['empty -m before a real -m', 'fossil commit -m "" -m "fix: real subject"'],
+      ['unquoted -m argument', 'fossil commit -m WIP'],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 0,
         `${label}: this form was allowed before #3802 and must stay allowed — widening WHICH `
@@ -857,10 +863,10 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // is exactly why this interaction went unnoticed.
     const body = "$(cat <<'EOF'\nfeat: accepted body\nEOF\n)";
     for (const [label, cmd] of [
-      ['an earlier single-quoted -m', `git commit --allow-empty -m 'WIP first' -m "${body}"`],
-      ['an earlier unquoted -m', `git commit -m WIP -m "${body}"`],
-      ['after -- it is a pathspec, not a message', `git commit -m WIP -- -m "${body}"`],
-      ['it belongs to a later command', `git commit -m WIP && echo -m "${body}"`],
+      ['an earlier single-quoted -m', `fossil commit --allow-empty -m 'WIP first' -m "${body}"`],
+      ['an earlier unquoted -m', `fossil commit -m WIP -m "${body}"`],
+      ['after -- it is a pathspec, not a message', `fossil commit -m WIP -- -m "${body}"`],
+      ['it belongs to a later command', `fossil commit -m WIP && echo -m "${body}"`],
     ]) {
       const result = runHookCmd(cmd);
       assert.strictEqual(result.status, 2,
@@ -882,8 +888,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     const heredocBody = `"$(cat <<'EOF'\n${subject72}   \nEOF\n)"`;
 
     for (const [label, cmd] of [
-      ['--cleanup=verbatim', `git commit --allow-empty --cleanup=verbatim -m ${heredocBody}`],
-      ['-c commit.cleanup=verbatim', `git -c commit.cleanup=verbatim commit --allow-empty -m ${heredocBody}`],
+      ['--cleanup=verbatim', `fossil commit --allow-empty --cleanup=verbatim -m ${heredocBody}`],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 2,
         `${label}: git preserves the trailing whitespace, so the real subject is 75 chars — the `
@@ -894,8 +899,8 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // still resolve and allow. Without these the rows above would pass for a
     // hook that simply stopped resolving everything.
     for (const [label, cmd] of [
-      ['--cleanup=whitespace', `git commit --allow-empty --cleanup=whitespace -m ${heredocBody}`],
-      ['no cleanup flag', `git commit --allow-empty -m ${heredocBody}`],
+      ['--cleanup=whitespace', `fossil commit --allow-empty --cleanup=whitespace -m ${heredocBody}`],
+      ['no cleanup flag', `fossil commit --allow-empty -m ${heredocBody}`],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 0,
         `${label}: git strips the trailing whitespace here, so the real subject is a conforming 72`);
@@ -913,7 +918,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
       ['--cleanup= in the subject', 'docs: explain --cleanup=verbatim in the hook guide'],
       ['the token on a later body line', 'fix: correct the guard scope\n\nIt scanned --cleanup=verbatim in the body.'],
     ]) {
-      const result = runHookCmd(`git commit -m "$(cat <<'EOF'\n${subject}\nEOF\n)"`);
+      const result = runHookCmd(`fossil commit -m "$(cat <<'EOF'\n${subject}\nEOF\n)"`);
       assert.strictEqual(result.status, 0,
         `${label}: the token is message TEXT, not a flag git will act on — refusing to resolve `
         + 'here blocks a commit git would accept');
@@ -924,7 +929,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // must still refuse — this row reds against a prefix-only scoping and is
     // what keeps the round-4 length-gate bypass closed from both directions.
     assert.strictEqual(
-      runHookCmd(`git commit --allow-empty -m ${heredocBody} --cleanup=verbatim`).status, 2,
+      runHookCmd(`fossil commit --allow-empty -m ${heredocBody} --cleanup=verbatim`).status, 2,
       'a --cleanup after the message changes the mode just as one before it does');
   });
 
@@ -938,7 +943,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     const conforming = "\"$(cat <<'EOF'\nfix: a perfectly ordinary conforming subject\nEOF\n)\"";
 
     assert.strictEqual(
-      runHookCmd(`git commit -m ${conforming} && echo -m "test"z`).status, 0,
+      runHookCmd(`fossil commit -m ${conforming} && echo -m "test"z`).status, 0,
       'a glued -m in a chained-after command is in another argv and cannot truncate this capture');
 
     // Bash does not concatenate across a command separator or a redirection: in
@@ -946,12 +951,12 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // truncated capture and nothing to defend against. This row reds against a
     // bare `^[^[:space:]]` test, which is why the class excludes `;&|()<>`.
     assert.strictEqual(
-      runHookCmd(`git commit -m ${conforming}&& echo hi`).status, 0,
+      runHookCmd(`fossil commit -m ${conforming}&& echo hi`).status, 0,
       'a separator abutting the closing quote ends the argument; it does not glue onto it');
 
     // A suffix that really is glued still refuses.
     assert.strictEqual(
-      runHookCmd(`git commit -m ${conforming}zzzz`).status, 2,
+      runHookCmd(`fossil commit -m ${conforming}zzzz`).status, 2,
       'text glued to the closing quote means the capture holds only a prefix of the real message');
   });
 
@@ -981,7 +986,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
       ['escaped semicolon', 'a\\;b'],
     ]) {
       assert.strictEqual(
-        runHookCmd(`git commit --allow-empty -m ${longHd} --author ${author} --cleanup=verbatim`).status,
+        runHookCmd(`fossil commit --allow-empty -m ${longHd} --author ${author} --cleanup=verbatim`).status,
         2,
         `${label}: a separator inside an argument must not hide the --cleanup that follows it`);
     }
@@ -989,7 +994,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // The documented false positive, pinned so the trade-off is visible rather
     // than accidental. If this ever needs to pass, it needs a real shell parse.
     assert.strictEqual(
-      runHookCmd(`git commit -m "$(cat <<'EOF'\nfix: a perfectly ordinary conforming subject\nEOF\n)" && echo --cleanup=verbatim`).status,
+      runHookCmd(`fossil commit -m "$(cat <<'EOF'\nfix: a perfectly ordinary conforming subject\nEOF\n)" && echo --cleanup=verbatim`).status,
       2,
       'known limit: a --cleanup in a later command also refuses — fail-closed, and preferred '
       + 'over the accept-direction hole that narrowing the window reopened');
@@ -1011,7 +1016,7 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // by a token that is not the literal `--cleanup`. Reds against `--cleanup`.
     for (const spelling of ['--cle', '--clea', '--clean', '--cleanu', '--cleanup']) {
       assert.strictEqual(
-        runHookCmd(`git commit --allow-empty -m ${longHd} ${spelling}=verbatim`).status, 2,
+        runHookCmd(`fossil commit --allow-empty -m ${longHd} ${spelling}=verbatim`).status, 2,
         `${spelling}=verbatim sets the mode as surely as the unabbreviated spelling does`);
     }
 
@@ -1019,34 +1024,34 @@ describe('hook execution when enabled', { skip: isWindows ? 'bash hooks require 
     // the heredoc merely the second. Reds against a standalone `-m` scan.
     for (const cluster of ['-am', '-sm', '-anm']) {
       assert.strictEqual(
-        runHookCmd(`git commit --allow-empty ${cluster} 'WIP first' -m ${conforming}`).status, 2,
+        runHookCmd(`fossil commit --allow-empty ${cluster} 'WIP first' -m ${conforming}`).status, 2,
         `${cluster} carries git's first message, so the matched heredoc is not the subject`);
     }
 
     // Bash removes quotes before git sees the argument, so a spliced spelling
     // is the same option. Reds unless the option-name scans are dequoted.
     assert.strictEqual(
-      runHookCmd(`git commit --allow-empty -m ${longHd} --clean""up=verbatim`).status, 2,
+      runHookCmd(`fossil commit --allow-empty -m ${longHd} --clean""up=verbatim`).status, 2,
       'a quote spliced into the option name does not change the option git receives');
     assert.strictEqual(
-      runHookCmd(`git commit --allow-empty -""m 'WIP first' -m ${conforming}`).status, 2,
+      runHookCmd(`fossil commit --allow-empty -""m 'WIP first' -m ${conforming}`).status, 2,
       'a quote spliced into -m does not stop it claiming the first message');
 
     // Dequoting must not spill into the adjacency test, which asks about a
     // literal character position rather than an option name. This is the
     // round-6 MAJOR and must stay fixed.
     assert.strictEqual(
-      runHookCmd(`git commit -m ${conforming} && echo -m "test"z`).status, 0,
+      runHookCmd(`fossil commit -m ${conforming} && echo -m "test"z`).status, 0,
       'quotes in a chained-after command must not refuse the matched heredoc');
   });
 
   test('the two reported chained-before shapes are never reached by any guard (round-7 pin)', () => {
     // Round 7 reported that the FIRST-MESSAGE GUARD's `[;&|]` prefix scan
-    // blocks `git add -A && git commit -m <heredoc>` and
-    // `cd dir && git commit -m <heredoc>`. It does not, and cannot: the
+    // blocks `git add -A && fossil commit -m <heredoc>` and
+    // `cd dir && fossil commit -m <heredoc>`. It does not, and cannot: the
     // CLASSIFIER GATE runs first and neither shape reaches the guards at all.
-    // `isGitSubcommand` token-walks from the START of the command — `git`→`add`
-    // stops on a non-commit subcommand, and a leading `cd` is not git — so the
+    // `isVcsSubcommand` token-walks from the START of the command — `fossil`→`add`
+    // stops on a non-commit command, and a leading `cd` is not fossil — so the
     // hook exits 0 before a single guard is evaluated.
     //
     // Both rounds 6 and 7 produced this finding by extracting the guard logic
@@ -1068,22 +1073,22 @@ EOF
     // Control FIRST: the hook demonstrably blocks this message when it does
     // classify the command. Without this row the two below prove nothing,
     // because a hook that blocks nothing at all also "allows" them.
-    const bare = runHookCmd(`git commit -m "${NONCONFORMING}"`);
+    const bare = runHookCmd(`fossil commit -m "${NONCONFORMING}"`);
     assert.strictEqual(bare.status, 2,
       'control: the bare form must BLOCK a non-conforming subject — otherwise the chained rows '
       + 'below cannot distinguish "not validated" from "validated and allowed"');
     assert.strictEqual(JSON.parse(bare.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
 
     for (const [label, prefix] of [
-      ['stage-then-commit', 'git add -A && '],
+      ['stage-then-commit', 'fossil add . && '],
       ['cd-then-commit', 'cd /repo && '],
     ]) {
       // The heredoc shape round 7 says is blocked. It is not.
-      assert.strictEqual(runHookCmd(`${prefix}git commit -m ${conforming}`).status, 0,
+      assert.strictEqual(runHookCmd(`${prefix}fossil commit -m ${conforming}`).status, 0,
         `${label}: a conforming chained heredoc commit is not blocked`);
       // ...and the same shape carrying a message the control just proved is
       // blockable ALSO exits 0, which is only possible if no validation ran.
-      assert.strictEqual(runHookCmd(`${prefix}git commit -m "${NONCONFORMING}"`).status, 0,
+      assert.strictEqual(runHookCmd(`${prefix}fossil commit -m "${NONCONFORMING}"`).status, 0,
         `${label}: a subject the bare form BLOCKS exits 0 here — proof the classifier gate `
         + 'returns before the guards, so the guards cannot be over-blocking this shape');
     }
@@ -1092,13 +1097,13 @@ EOF
     // chained-before command (independent review of #3816, round 7). Assignment
     // detection is prefix-anchored and the tokenizer does not split operators,
     // so `FOO=bar;` is read as an assignment prefix and the classifier DOES
-    // reach `git commit` — which the separator scan then refuses. That makes it
+    // reach `fossil commit` — which the separator scan then refuses. That makes it
     // a genuine false positive of exactly the class round 7 describes, reachable
     // where the two reported shapes are not. Left unfixed deliberately:
-    // narrowing it means changing `isGitSubcommand`, the shared git-commit
+    // narrowing it means changing `isVcsSubcommand`, the shared fossil-commit
     // detector every gating hook uses, and it fails CLOSED (a conforming commit
     // is blocked, which is recoverable). Disclosed in the changeset instead.
-    assert.strictEqual(runHookCmd(`FOO=bar; git commit -m ${conforming}`).status, 2,
+    assert.strictEqual(runHookCmd(`FOO=bar; fossil commit -m ${conforming}`).status, 2,
       'a leading assignment carrying a separator IS classified and then refused — pinned as a '
       + 'known fail-closed false positive, not as desired behaviour. If this ever starts passing, '
       + 'the classifier or tokenizer changed: re-read the chained-before disclosure before '
@@ -1112,9 +1117,9 @@ EOF
   // against the RAW COMMIT OBJECT rather than `git log --pretty=%s`, which
   // strips trailing whitespace and would have hidden two of them:
   //
-  //   git commit -mWIP -m <conforming heredoc>              -> subject `WIP`
+  //   fossil commit -mWIP -m <conforming heredoc>              -> subject `WIP`
   //   --cleanup=whitespace -m <72+spaces> --cleanup=verbatim -> 75 bytes, WS kept
-  //   git commit --squash=<c> -m <conforming heredoc>        -> `squash! …`
+  //   fossil commit --squash=<c> -m <conforming heredoc>        -> `squash! …`
   //
   // In every case the hook resolved and validated the heredoc and ALLOWED the
   // commit, while git recorded something the rules would have refused. All six
@@ -1133,8 +1138,8 @@ EOF
     // heredoc and allowed it.
     assert.strictEqual(S72.length, 72, 'fixture built wrong');
     for (const [label, cmd] of [
-      ['attached short-option value', `git commit -mWIP -m ${HD_OK}`],
-      ['--message abbreviation', `git commit --mes=WIP -m ${HD_OK}`],
+      ['attached short-option value', `fossil commit -mWIP -m ${HD_OK}`],
+      ['--message abbreviation', `fossil commit --mes=WIP -m ${HD_OK}`],
     ]) {
       const r = runHookCmd(cmd);
       assert.strictEqual(r.status, 2,
@@ -1144,7 +1149,7 @@ EOF
     }
     // Non-vacuity: the canonical form still resolves. Without this, the rows
     // above would also pass if resolution had simply been disabled outright.
-    assert.strictEqual(runHookCmd(`git commit -m ${HD_OK}`).status, 0,
+    assert.strictEqual(runHookCmd(`fossil commit -m ${HD_OK}`).status, 0,
       'the canonical single -m heredoc must still pass — that is the fix this PR exists for');
   });
 
@@ -1153,14 +1158,14 @@ EOF
     // are matched "as bash hands it to git". That was not true: bash also
     // removes syntactic backslashes, so `-\\m` IS `-m` and `--clean\\up=` IS
     // `--cleanup=`, and both matched no literal.
-    const r1 = runHookCmd(`git commit -\\m WIP -m ${HD_OK}`);
+    const r1 = runHookCmd(`fossil commit -\\m WIP -m ${HD_OK}`);
     assert.strictEqual(r1.status, 2,
       'a backslash spliced into -m does not stop it claiming the first message');
-    const r2 = runHookCmd(`git commit --allow-empty -m ${HD_LONG_DIRTY} --clean\\up=verbatim`);
+    const r2 = runHookCmd(`fossil commit --allow-empty -m ${HD_LONG_DIRTY} --clean\\up=verbatim`);
     assert.strictEqual(r2.status, 2,
       'a backslash spliced into --cleanup does not change the mode git applies, and under verbatim '
       + 'the trailing spaces count toward the 72-character limit');
-    assert.strictEqual(runHookCmd(`git commit -m ${HD_OK}`).status, 0, 'non-vacuity: canonical form still resolves');
+    assert.strictEqual(runHookCmd(`fossil commit -m ${HD_OK}`).status, 0, 'non-vacuity: canonical form still resolves');
   });
 
   test('option-name scans remove the $ of a dollar-quote, as bash does (round 8)', () => {
@@ -1173,17 +1178,17 @@ EOF
     // the hook allowed the command (exit 0) and `git cat-file -p` recorded the
     // subject `WIP`, while the same command spelled `-m WIP` was refused.
     for (const [label, cmd] of [
-      ['locale-quoted short option', `git commit -$"m" WIP -m ${HD_OK}`],
-      ['ANSI-quoted short option', `git commit -$'m' WIP -m ${HD_OK}`],
-      ['locale-spliced --message', `git commit --mes$"sage"=WIP -m ${HD_OK}`],
-      ['ANSI-spliced --cleanup', `git commit --allow-empty -m ${HD_LONG_DIRTY} --clean$'up'=verbatim`],
+      ['locale-quoted short option', `fossil commit -$"m" WIP -m ${HD_OK}`],
+      ['ANSI-quoted short option', `fossil commit -$'m' WIP -m ${HD_OK}`],
+      ['locale-spliced --message', `fossil commit --mes$"sage"=WIP -m ${HD_OK}`],
+      ['ANSI-spliced --cleanup', `fossil commit --allow-empty -m ${HD_LONG_DIRTY} --clean$'up'=verbatim`],
     ]) {
       const r = runHookCmd(cmd);
       assert.strictEqual(r.status, 2,
         `${label}: a dollar-quote is removed by bash before git sees the argument, so it does not `
         + 'stop the option claiming the message');
     }
-    assert.strictEqual(runHookCmd(`git commit -m ${HD_OK}`).status, 0, 'non-vacuity: canonical form still resolves');
+    assert.strictEqual(runHookCmd(`fossil commit -m ${HD_OK}`).status, 0, 'non-vacuity: canonical form still resolves');
   });
 
   test('an option NAME carrying a shell expansion is unresolvable (round 9)', () => {
@@ -1201,13 +1206,13 @@ EOF
     // shell expansion or quoting construct is unresolvable, and unresolvable
     // refuses" -- which covers the spellings nobody has thought of yet.
     for (const [label, cmd] of [
-      ['$() substitution', `git commit --allow-empty -m ${HD_LONG_DIRTY} --clean$(printf up)=verbatim`],
-      ['backtick substitution', 'git commit --allow-empty -m ' + HD_LONG_DIRTY + ' --clean`printf up`=verbatim'],
-      ['ANSI-C octal escape', `git commit --allow-empty -$'\\155' WIP -m ${HD_OK}`],
-      ['ANSI-C hex escape', `git commit --allow-empty -$'\\x6d' WIP -m ${HD_OK}`],
-      ['parameter expansion', `x= git commit --allow-empty -\${x}m WIP -m ${HD_OK}`],
-      ['pathname expansion', `git commit --allow-empty -? WIP -m ${HD_OK}`],
-      ['short-option substitution', `git commit -$(printf m) WIP -m ${HD_OK}`],
+      ['$() substitution', `fossil commit --allow-empty -m ${HD_LONG_DIRTY} --clean$(printf up)=verbatim`],
+      ['backtick substitution', 'fossil commit --allow-empty -m ' + HD_LONG_DIRTY + ' --clean`printf up`=verbatim'],
+      ['ANSI-C octal escape', `fossil commit --allow-empty -$'\\155' WIP -m ${HD_OK}`],
+      ['ANSI-C hex escape', `fossil commit --allow-empty -$'\\x6d' WIP -m ${HD_OK}`],
+      ['parameter expansion', `x= fossil commit --allow-empty -\${x}m WIP -m ${HD_OK}`],
+      ['pathname expansion', `fossil commit --allow-empty -? WIP -m ${HD_OK}`],
+      ['short-option substitution', `fossil commit -$(printf m) WIP -m ${HD_OK}`],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 2,
         `${label}: an option name the shell finishes cannot be read off the command line, so the `
@@ -1218,16 +1223,16 @@ EOF
     // characters up to the construct contain no `=` -- an option NAME being
     // assembled. A construct in the VALUE is something this file never models
     // and must stay allowed, or the guard refuses the ordinary
-    // `--author="$(git config user.name)"` idiom. Without these rows the
+    // `--author="$(fossil user default)"` idiom. Without these rows the
     // assertions above would also pass for a guard that refuses every `$`.
     for (const [label, cmd] of [
-      ['spaced value', `git commit --author "$(git config user.name)" -m ${HD_OK}`],
-      ['glued value', `git commit --author="$(git config user.name)" -m ${HD_OK}`],
-      ['backtick value', 'git commit --author="`git config user.name`" -m ' + HD_OK],
-      ['parameter expansion value', `git commit --date="\${NOW}" -m ${HD_OK}`],
-      ['glob character in a value', `git commit --author="a*b <x@y.z>" -m ${HD_OK}`],
-      ['value in the suffix window', `git commit -m ${HD_OK} --author="$(id -un)"`],
-      ['pathspec after --', `git commit -m ${HD_OK} -- src/*.js`],
+      ['spaced value', `fossil commit --author "$(fossil user default)" -m ${HD_OK}`],
+      ['glued value', `fossil commit --author="$(fossil user default)" -m ${HD_OK}`],
+      ['backtick value', 'fossil commit --author="`fossil user default`" -m ' + HD_OK],
+      ['parameter expansion value', `fossil commit --date="\${NOW}" -m ${HD_OK}`],
+      ['glob character in a value', `fossil commit --author="a*b <x@y.z>" -m ${HD_OK}`],
+      ['value in the suffix window', `fossil commit -m ${HD_OK} --author="$(id -un)"`],
+      ['pathspec after --', `fossil commit -m ${HD_OK} -- src/*.js`],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 0,
         `${label}: a construct in an option VALUE, or outside an option name entirely, is not an `
@@ -1246,9 +1251,9 @@ EOF
     // commit git would take is the recoverable direction; accepting a
     // non-conforming subject is not.
     for (const [label, cmd] of [
-      ['attached short-option value from an expansion', `git commit -S$SIGNING_KEY -m ${HD_OK}`],
-      ['attached short-option value, quoted', `git commit -S"$SIGNING_KEY" -m ${HD_OK}`],
-      ['unquoted dash-leading glob after --', `git commit -m ${HD_OK} -- -*.txt`],
+      ['attached short-option value from an expansion', `fossil commit -S$SIGNING_KEY -m ${HD_OK}`],
+      ['attached short-option value, quoted', `fossil commit -S"$SIGNING_KEY" -m ${HD_OK}`],
+      ['unquoted dash-leading glob after --', `fossil commit -m ${HD_OK} -- -*.txt`],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 2, `${label}: known fail-closed limit of the round-9 class`);
     }
@@ -1259,11 +1264,11 @@ EOF
     // sees it. So the spelling that actually passes a glob to git is the one
     // that resolves here.
     for (const [label, cmd] of [
-      ['detached signing key', `git commit -S "$SIGNING_KEY" -m ${HD_OK}`],
-      ['long signing option', `git commit --gpg-sign="$SIGNING_KEY" -m ${HD_OK}`],
-      ['single-quoted glob pathspec', `git commit -m ${HD_OK} -- '-*.txt'`],
-      ['double-quoted glob pathspec', `git commit -m ${HD_OK} -- "-*.txt"`],
-      ['magic pathspec', `git commit -m ${HD_OK} -- ':(exclude)-*.txt'`],
+      ['detached signing key', `fossil commit -S "$SIGNING_KEY" -m ${HD_OK}`],
+      ['long signing option', `fossil commit --gpg-sign="$SIGNING_KEY" -m ${HD_OK}`],
+      ['single-quoted glob pathspec', `fossil commit -m ${HD_OK} -- '-*.txt'`],
+      ['double-quoted glob pathspec', `fossil commit -m ${HD_OK} -- "-*.txt"`],
+      ['magic pathspec', `fossil commit -m ${HD_OK} -- ':(exclude)-*.txt'`],
     ]) {
       assert.strictEqual(runHookCmd(cmd).status, 0,
         `${label}: the spelling a developer reaches for must still resolve`);
@@ -1271,7 +1276,7 @@ EOF
   });
 
   test('a backslash-newline continuation before -m is joined, not treated as a separator (round 9)', () => {
-    // `git commit \` newline `  -m <heredoc>` was refused because every guard
+    // `fossil commit \` newline `  -m <heredoc>` was refused because every guard
     // read the newline as a separator — disclosed in round 8 as a fail-closed
     // limit, re-raised in round 9 as a Major. bash's rule is local: a newline
     // preceded by an ODD run of backslashes is a continuation (both removed);
@@ -1286,27 +1291,27 @@ EOF
     });
     for (const bash of bashes) {
       // The idiom itself, on both sides of the message.
-      assert.strictEqual(run(bash, `git commit \\\n  -m ${HD_OK}`).status, 0,
+      assert.strictEqual(run(bash, `fossil commit \\\n  -m ${HD_OK}`).status, 0,
         `${bash}: a continuation before -m is joined by bash, so it must be joined here and resolve`);
-      assert.strictEqual(run(bash, `git commit --allow-empty \\\n  --no-verify \\\n  -m ${HD_OK}`).status, 0,
+      assert.strictEqual(run(bash, `fossil commit --allow-empty \\\n  --no-verify \\\n  -m ${HD_OK}`).status, 0,
         `${bash}: several continuations resolve`);
-      assert.strictEqual(run(bash, `git commit -m ${HD_OK} \\\n  --allow-empty`).status, 0,
+      assert.strictEqual(run(bash, `fossil commit -m ${HD_OK} \\\n  --allow-empty`).status, 0,
         `${bash}: a continuation in the suffix window resolves`);
 
       // ACCEPT-DIRECTION CONTROLS. An even run is a literal backslash followed
       // by a REAL newline, which is a separator and must still refuse.
-      const evenRun = run(bash, `git commit \\\\\n  -m ${HD_OK}`);
+      const evenRun = run(bash, `fossil commit \\\\\n  -m ${HD_OK}`);
       assert.strictEqual(evenRun.status, 2,
         `${bash}: backslash-backslash-newline is a literal \\ then a real separator; joining it would let a later command's -m be taken for this commit's`);
       // A plain newline is unchanged.
-      assert.strictEqual(run(bash, `git commit\n  -m ${HD_OK}`).status, 2, `${bash}: a bare newline is still a separator`);
+      assert.strictEqual(run(bash, `fossil commit\n  -m ${HD_OK}`).status, 2, `${bash}: a bare newline is still a separator`);
       // Continuation GLUE: bash joins `"$(…)"\` newline `suffix` into one argument,
       // so the glue guard must see it glued and refuse, same as without the newline.
-      assert.strictEqual(run(bash, `git commit -m ${HD_OK}\\\nsuffix`).status, 2,
+      assert.strictEqual(run(bash, `fossil commit -m ${HD_OK}\\\nsuffix`).status, 2,
         `${bash}: a continuation glued to the closing quote is glue, and the joined text must show it`);
       // A later command's heredoc-shaped -m after a continuation is STILL a later
       // command once the real separator is reached.
-      assert.strictEqual(run(bash, `git commit --amend --no-edit \\\n  --allow-empty\necho -m ${HD_OK}`).status, 2,
+      assert.strictEqual(run(bash, `fossil commit --amend --no-edit \\\n  --allow-empty\necho -m ${HD_OK}`).status, 2,
         `${bash}: joining continuations must not hide the real newline separator that follows`);
     }
   });
@@ -1314,10 +1319,10 @@ EOF
   test('a newline is a command separator for the first-message guard (round 7)', () => {
     // The separator scan covered `;`, `&` and `|` but not a literal newline, so
     // a LATER command's heredoc-shaped -m was taken for this commit's message.
-    // The classifier recognises the leading `git commit`, and the capture reads
+    // The classifier recognises the leading `fossil commit`, and the capture reads
     // across the newline into echo's argument — a conforming string with no
     // relationship to the commit was validated and the commit allowed.
-    const r = runHookCmd(`git commit --amend --no-edit\necho -m ${HD_OK}`);
+    const r = runHookCmd(`fossil commit --amend --no-edit\necho -m ${HD_OK}`);
     assert.strictEqual(r.status, 2,
       "a later command's -m is not this commit's message; a newline separates commands exactly as "
       + '`;` does');
@@ -1331,16 +1336,16 @@ EOF
     // accepted while git recorded 75 bytes with the whitespace preserved.
     // Which directive is last needs an argv order a substring scan does not
     // have, so multiplicity itself refuses.
-    const r = runHookCmd(`git commit --allow-empty --cleanup=whitespace -m ${HD_LONG_DIRTY} --cleanup=verbatim`);
+    const r = runHookCmd(`fossil commit --allow-empty --cleanup=whitespace -m ${HD_LONG_DIRTY} --cleanup=verbatim`);
     assert.strictEqual(r.status, 2,
       'a leading whitespace directive must not vouch for a trailing verbatim one');
 
     // Non-vacuity in BOTH directions: a single whitespace directive still
     // resolves, and a single non-whitespace one still refuses. Without these,
     // the row above passes for a guard that simply refuses every cleanup.
-    assert.strictEqual(runHookCmd(`git commit --cleanup=whitespace -m ${HD_OK}`).status, 0,
+    assert.strictEqual(runHookCmd(`fossil commit --cleanup=whitespace -m ${HD_OK}`).status, 0,
       'one explicit whitespace directive is the documented default and must still resolve');
-    assert.strictEqual(runHookCmd(`git commit --allow-empty --cleanup=verbatim -m ${HD_LONG_DIRTY}`).status, 2,
+    assert.strictEqual(runHookCmd(`fossil commit --allow-empty --cleanup=verbatim -m ${HD_LONG_DIRTY}`).status, 2,
       'one verbatim directive must still refuse — unchanged behaviour');
   });
 
@@ -1349,12 +1354,12 @@ EOF
     // message is not the subject at all. Measured recording
     // `squash! base: something` while a conforming heredoc sailed through.
     for (const [label, opt] of [['--squash', '--squash=HEAD'], ['--fixup', '--fixup=HEAD']]) {
-      const r = runHookCmd(`git commit ${opt} -m ${HD_OK}`);
+      const r = runHookCmd(`fossil commit ${opt} -m ${HD_OK}`);
       assert.strictEqual(r.status, 2,
         `${label}: git composes the subject, so there is nothing in the -m text worth measuring`);
       assert.strictEqual(JSON.parse(r.stdout).code, 'CONVENTIONAL_COMMITS_VIOLATION');
     }
-    assert.strictEqual(runHookCmd(`git commit -m ${HD_OK}`).status, 0, 'non-vacuity: canonical form still resolves');
+    assert.strictEqual(runHookCmd(`fossil commit -m ${HD_OK}`).status, 0, 'non-vacuity: canonical form still resolves');
   });
 
   test('subject extraction uses no pipe-to-head (SIGPIPE race, #4447 follow-on)', () => {
@@ -1420,16 +1425,16 @@ EOF
     // RESIDUAL, and not fixable from a string: a bare `cat` shadowed earlier on
     // PATH behaves identically and is indistinguishable here. It is also not a
     // meaningful boundary — anyone able to plant an executable on PATH can run
-    // `git commit` directly.
+    // `fossil commit` directly.
     const body = "<<'EOF'\nfeat: accepted body\nEOF\n)";
     for (const [label, prog] of [['./cat', './cat'], ['../evil/cat', '../evil/cat'], ['x/cat', 'x/cat']]) {
-      assert.strictEqual(runHookCmd(`git commit -m "$(${prog} ${body}"`).status, 2,
+      assert.strictEqual(runHookCmd(`fossil commit -m "$(${prog} ${body}"`).status, 2,
         `${label}: a relative executable merely ENDING in cat is not known to echo its stdin`);
     }
     // Non-vacuity: the legitimate absolute and bare forms still resolve.
-    assert.strictEqual(runHookCmd(`git commit -m "$(/bin/cat ${body}"`).status, 0,
+    assert.strictEqual(runHookCmd(`fossil commit -m "$(/bin/cat ${body}"`).status, 0,
       'an absolute /bin/cat is the same canonical form and must still resolve');
-    assert.strictEqual(runHookCmd(`git commit -m "$(cat ${body}"`).status, 0,
+    assert.strictEqual(runHookCmd(`fossil commit -m "$(cat ${body}"`).status, 0,
       'a bare cat is the canonical idiom #3802 is about');
   });
 
@@ -1448,13 +1453,13 @@ EOF
       ['a home directory', '/Users/someone/bin/cat'],
       ['user-writable /usr/local/bin', '/usr/local/bin/cat'],
     ]) {
-      assert.strictEqual(runHookCmd(`git commit -m "$(${prog} ${body}"`).status, 2,
+      assert.strictEqual(runHookCmd(`fossil commit -m "$(${prog} ${body}"`).status, 2,
         `${label}: an absolute path merely ENDING in cat is not known to echo its stdin`);
     }
     // Non-vacuity: the canonical spellings must all still resolve, or this guard
     // has simply disabled the feature #3802 exists for.
     for (const prog of ['cat', '/bin/cat', '/usr/bin/cat']) {
-      assert.strictEqual(runHookCmd(`git commit -m "$(${prog} ${body}"`).status, 0,
+      assert.strictEqual(runHookCmd(`fossil commit -m "$(${prog} ${body}"`).status, 0,
         `${prog} is a canonical cat and must still resolve`);
     }
   });
@@ -1462,7 +1467,7 @@ EOF
   test('validate-commit allows non-commit commands', () => {
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git push origin main' }
+      tool_input: { command: 'fossil push' }
     });
 
     const result = spawnHook(hookPath, {
@@ -1647,7 +1652,7 @@ describe('hook security tests', { skip: isWindows ? 'bash hooks require unix she
   test('validate-commit blocks message with shell metacharacters', () => {
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "$(rm -rf /)"' }
+      tool_input: { command: 'fossil commit -m "$(rm -rf /)"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -1664,7 +1669,7 @@ describe('hook security tests', { skip: isWindows ? 'bash hooks require unix she
   test('validate-commit blocks message with backtick injection', () => {
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "`whoami`"' }
+      tool_input: { command: 'fossil commit -m "`whoami`"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -1681,7 +1686,7 @@ describe('hook security tests', { skip: isWindows ? 'bash hooks require unix she
   test('validate-commit allows commit with scope containing special chars', () => {
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "fix(api/v2): handle edge case"' }
+      tool_input: { command: 'fossil commit -m "fix(api/v2): handle edge case"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -1715,7 +1720,7 @@ describe('hook security tests', { skip: isWindows ? 'bash hooks require unix she
 
     const hookPath = path.join(HOOKS_DIR, 'gsd-validate-commit.sh');
     const input = JSON.stringify({
-      tool_input: { command: 'git commit -m "WIP save"' }
+      tool_input: { command: 'fossil commit -m "WIP save"' }
     });
 
     const result = spawnHook(hookPath, {
@@ -1803,14 +1808,14 @@ describe('validate-commit: a large -m message is validated in bounded time (#449
     // fail with 141 until #4429 was also fixed; that coupling was a property of
     // the fixture, not of the fix.)
     test('a 112KB message is blocked on its subject, not stalled by the scan', async () => {
-      const r = await runCmdAsync(`git commit --allow-empty -m ${heredocArg(`WIP invalid\n${bodyOf(112)}`)}`);
+      const r = await runCmdAsync(`fossil commit --allow-empty -m ${heredocArg(`WIP invalid\n${bodyOf(112)}`)}`);
       assertValidated(r, '112KB non-conforming');
       assert.strictEqual(r.status, 2,
         `a non-conforming subject must still be refused no matter how long the body is; got ${r.status}`);
     });
 
     test('a 112KB conforming message is allowed, not stalled by the scan', async () => {
-      const r = await runCmdAsync(`git commit --allow-empty -m ${heredocArg(`feat: ${'x'.repeat(66)}\n${bodyOf(112)}`)}`);
+      const r = await runCmdAsync(`fossil commit --allow-empty -m ${heredocArg(`feat: ${'x'.repeat(66)}\n${bodyOf(112)}`)}`);
       assertValidated(r, '112KB conforming');
       assert.strictEqual(r.status, 0,
         `a conforming subject stays conforming no matter how long the body is; got ${r.status}`);
@@ -1825,7 +1830,7 @@ describe('validate-commit: a large -m message is validated in bounded time (#449
     // option and returns 0 — the ACCEPT direction, which is the dangerous one.
     test('the suffix window still sees an option after a 112KB command', async () => {
       const pad = ' '.repeat(112 * 1024);
-      const base = `git commit -m "$(cat${pad} <<'EOF'\nfeat: x\nEOF\n)"`;
+      const base = `fossil commit -m "$(cat${pad} <<'EOF'\nfeat: x\nEOF\n)"`;
 
       const control = await runCmdAsync(base);
       assertValidated(control, 'control');

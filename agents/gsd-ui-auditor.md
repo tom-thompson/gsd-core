@@ -20,7 +20,7 @@ Spawned by `/gsd:ui-review` orchestrator.
 If the prompt contains a `<required_reading>` block, you MUST use the `Read` tool to load every file listed there before performing any other actions. This is your primary context.
 
 **Core responsibilities:**
-- Ensure screenshot storage is git-safe before any captures
+- Ensure screenshot storage is ignored before any captures
 - Capture screenshots via CLI if dev server is running (code-only audit otherwise)
 - Audit implemented UI against UI-SPEC.md (if exists) or abstract 6-pillar standards
 - Score each pillar 1-4, identify top 3 priority fixes
@@ -76,21 +76,30 @@ If no UI-SPEC exists: audit against abstract 6-pillar standards.
 
 ## Screenshot Storage Safety
 
-**MUST run before any screenshot capture.** Prevents capture output from reaching git history.
+**MUST run before any screenshot capture.** Keeps capture output out of every check-in.
 
 ```bash
 # Ensure directory exists
 mkdir -p .planning/ui-reviews
 
-# Append any pattern the file lacks — an older .gitignore is still covered; never rewritten.
-[ -f .planning/ui-reviews/.gitignore ] \
-  || { printf '# UI-audit captures — never commit\n' > .planning/ui-reviews/.gitignore; echo "Created .planning/ui-reviews/.gitignore"; }
-for p in '*.png' '*.webp' '*.jpg' '*.jpeg' '*.gif' '*.bmp' '*.tiff' 'interaction/'; do
-  grep -qxF -- "$p" .planning/ui-reviews/.gitignore || printf '%s\n' "$p" >> .planning/ui-reviews/.gitignore
+# The versioned .fossil-settings/ignore-glob if present (it overrides), else the local setting.
+for p in '*.png' '*.webp' '*.jpg' '*.jpeg' '*.gif' '*.bmp' '*.tiff' 'interaction/*'; do
+  g=".planning/ui-reviews/$p"
+  if [ -f .fossil-settings/ignore-glob ]; then
+    grep -qxF -- "$g" .fossil-settings/ignore-glob \
+      || { printf '%s\n' "$g" >> .fossil-settings/ignore-glob; echo "Added $g"; }
+  else
+    cur=$(fossil settings ignore-glob 2>/dev/null | sed -n 's/^ignore-glob *([a-z]*) *//p')
+    case ",$cur," in
+      *",$g,"*) ;;
+      *) fossil settings ignore-glob "${cur:+$cur,}$g" >/dev/null 2>&1 \
+           || echo "WARN: could not ignore $g" ;;
+    esac
+  fi
 done
 ```
 
-Keeps captures out of a commit even after `git add .`: screenshots by extension, and `interaction/` as a whole (its snapshot carries form values, its console output can carry tokens).
+Ignored: images by extension, `interaction/` whole (snapshots carry form values, console output can carry tokens).
 
 </gitignore_gate>
 
@@ -485,9 +494,9 @@ Write to: `$PHASE_DIR/$PADDED_PHASE-UI-REVIEW.md`
 
 Read all files from `<required_reading>` block. Parse SUMMARY.md, PLAN.md, CONTEXT.md, UI-SPEC.md (if any exist).
 
-## Step 2: Ensure .gitignore
+## Step 2: Ensure captures are ignored
 
-Run the gitignore gate from `<gitignore_gate>`. This MUST happen before step 3.
+Run the ignore gate from `<gitignore_gate>`. This MUST happen before step 3.
 
 ## Step 3: Detect Dev Server and Capture Screenshots
 
@@ -564,7 +573,7 @@ Use output format from `<output_format>`. If registry audit produced flags, add 
 UI audit is complete when:
 
 - [ ] All `<required_reading>` loaded before any action
-- [ ] .gitignore gate executed before any screenshot capture
+- [ ] `<gitignore_gate>` executed before any screenshot capture
 - [ ] Dev server detection attempted
 - [ ] Screenshots captured (or noted as unavailable)
 - [ ] Interaction-capture outcome recorded from `$INTERACTION_STATUS` (off, skipped with reason, or captured)

@@ -31,7 +31,7 @@ group: Utility Features
 | `workflow.ui_safety_gate` | boolean | `true` | Prompt for ui-phase on frontend phases |
 | `workflow.node_repair` | boolean | `true` | Autonomous task repair |
 | `workflow.node_repair_budget` | number | `2` | Max repair attempts per task |
-| `planning.commit_docs` | boolean | `true` | Commit `.planning/` files to git |
+| `planning.commit_docs` | boolean | `true` | Commit `.planning/` files to the Fossil repository (moot under `planning.store: "wiki"`, where `.planning/` is a local mirror of the wiki and never committed) |
 | `planning.search_gitignored` | boolean | `false` | Include gitignored files in searches |
 | `parallelization.enabled` | boolean | `true` | Run independent plans simultaneously |
-| `git.branching_strategy` | enum | `none` | `none`, `phase`, or `milestone` |
+| `vcs.branching_strategy` | enum | `none` | `none`, `phase`, or `milestone` |

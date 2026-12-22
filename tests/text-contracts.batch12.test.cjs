@@ -254,12 +254,12 @@ describe('the batch 12 contracts hold on the real files, and fail when a contrac
     ['commit and finding apart', 'gsd-core/workflows/audit-fix.md', (text) => text.split('commits atomically with finding IDs for traceability.').join('commits atomically with IDs.').split('The commit message **must** include the finding ID (e.g., F-01) for traceability.').join('The commit message **must** include the ID (e.g., F-01).').split('Every commit message contains the finding ID').join('Every commit message contains the ID'), 'audit-fix-command', /the workflow must commit atomically per finding/],
     ['the finding ID traceability gone', 'gsd-core/workflows/audit-fix.md', (text) => text.split('traceability').join('').split('finding ID').join('ID'), 'audit-fix-command', /the workflow must mention the finding ID for traceability/],
     ['npm test gone', 'gsd-core/workflows/audit-fix.md', eraseAll('npm test'), 'audit-fix-command', /the workflow must run npm test as part of the fix loop/],
-    ['git commit before npm test in the fix loop', 'gsd-core/workflows/audit-fix.md', swap('<step name="fix-loop">', '<step name="fix-loop">\ngit commit\n'), 'audit-fix-command', /npm test must appear before the commit in the fix loop \(test-then-commit\)/],
+    ['vcs commit before npm test in the fix loop', 'gsd-core/workflows/audit-fix.md', swap('<step name="fix-loop">', '<step name="fix-loop">\nvcs commit\n'), 'audit-fix-command', /npm test must appear before the commit in the fix loop \(test-then-commit\)/],
     ['tests pass gone', 'gsd-core/workflows/audit-fix.md', eraseAll('tests pass'), 'audit-fix-command', /the commit must be conditional on the tests passing/],
-    ['revert gone', 'gsd-core/workflows/audit-fix.md', (text) => text.split('git checkout').join('').split('revert').join(''), 'audit-fix-command', /the workflow must revert the changes on a test failure/],
+    ['revert gone', 'gsd-core/workflows/audit-fix.md', (text) => text.split('vcs revert').join('').split('revert').join(''), 'audit-fix-command', /the workflow must revert the changes on a test failure/],
     ['fix-failed gone', 'gsd-core/workflows/audit-fix.md', eraseAll('fix-failed'), 'audit-fix-command', /the workflow must mark failed fixes as fix-failed/],
     ['stop gone from the fix-failed line', 'gsd-core/workflows/audit-fix.md', swap('**stop the pipeline**', '**halt the pipeline**'), 'audit-fix-command', /the workflow must stop the pipeline after the first test failure, on the line that marks fix-failed/],
-    ['the checkout of the changed files gone', 'gsd-core/workflows/audit-fix.md', eraseAll('git checkout -- {changed_files}'), 'audit-fix-command', /the workflow must use git checkout -- \{changed_files\} to clean partial changes on failure/],
+    ['the checkout of the changed files gone', 'gsd-core/workflows/audit-fix.md', eraseAll('gsd_run vcs revert --files {changed_files}'), 'audit-fix-command', /the workflow must use gsd_run vcs revert --files \{changed_files\} to clean partial changes on failure/],
     // progress-forensic
     ['the --forensic flag gone from the command', 'commands/gsd/progress.md', eraseAll('--forensic'), 'progress-forensic', /the progress command argument-hint must include --forensic/],
     ['the arguments line decorated', 'commands/gsd/progress.md', swap('<arguments>$ARGUMENTS</arguments>', '<arguments>$ARGUMENTS</arguments> '), 'progress-forensic', /the raw arguments must sit on a line of their own before the routing parse/],
@@ -875,7 +875,7 @@ describe('the batch 12 contracts hold on the real files, and fail when a contrac
     exactly1('dry-run gone and fix-loop renamed are two findings, one per cause', [['gsd-core/workflows/audit-fix.md', compose1(eraseAll('dry-run'), swap('fix-loop', 'fixloop'))]], 'audit-fix-command', 2, /the workflow must (document the --dry-run flag|have a fix-loop step)/);
     exactly1('the workflow reference gone is one finding', [['commands/gsd/audit-fix.md', eraseAll('audit-fix.md')]], 'audit-fix-command', 1, /the command must reference the audit-fix\.md workflow/);
     exactly1('npm test gone is one finding', [['gsd-core/workflows/audit-fix.md', eraseAll('npm test')]], 'audit-fix-command', 1, /the workflow must run npm test as part of the fix loop/);
-    exactly1('git commit before npm test is one finding', [['gsd-core/workflows/audit-fix.md', swap('<step name="fix-loop">', '<step name="fix-loop">\ngit commit\n')]], 'audit-fix-command', 1, /npm test must appear before the commit/);
+    exactly1('vcs commit before npm test is one finding', [['gsd-core/workflows/audit-fix.md', swap('<step name="fix-loop">', '<step name="fix-loop">\nvcs commit\n')]], 'audit-fix-command', 1, /npm test must appear before the commit/);
     editFiles1('frontmatter: an Agent entry in the body is not an allowed tool', [['commands/gsd/audit-fix.md', compose1(swap('  - Agent\n', ''), append('- Agent'))]], 'audit-fix-command', /allowed-tools must include Agent/);
     editFiles1('frontmatter: the audit-uat hint in the body is not the argument-hint', [['commands/gsd/audit-fix.md', compose1(swap('--source <audit-uat>', '--source <x>'), append('--source <audit-uat>'))]], 'audit-fix-command', /the argument-hint must show --source <audit-uat>/);
     quiet1('frontmatter: the verify source in the body is not the argument-hint', [['commands/gsd/audit-fix.md', append('--source <audit|verify>')]], 'audit-fix-command', /the argument-hint must not advertise the unsupported verify source/);
@@ -886,7 +886,7 @@ describe('the batch 12 contracts hold on the real files, and fail when a contrac
     editFiles1('the dry-run stop on the next line is a finding', [['gsd-core/workflows/audit-fix.md', swap('If `--dry-run` was specified, **stop here and exit**.', 'If `--dry-run` was specified,\n**stop here and exit**.')]], 'audit-fix-command', /the workflow must indicate on one line that --dry-run stops after classification/);
     quiet1('the dry-run stop: stop alone is enough', [['gsd-core/workflows/audit-fix.md', swap('**stop here and exit**', '**stop here**')]], 'audit-fix-command', /the workflow must indicate on one line that --dry-run stops/);
     quiet1('the dry-run stop: exit alone is enough', [['gsd-core/workflows/audit-fix.md', swap('**stop here and exit**', '**exit**')]], 'audit-fix-command', /the workflow must indicate on one line that --dry-run stops/);
-    editFiles1('{ID} and commit on separate lines is a finding', [['gsd-core/workflows/audit-fix.md', swap('git commit -m "fix({scope}): resolve {ID} — {description}"', 'git commit -m "fix({scope}): resolve\n{ID} — {description}"')]], 'audit-fix-command', /the commit message template must include the \{ID\} placeholder/);
+    editFiles1('{ID} and commit on separate lines is a finding', [['gsd-core/workflows/audit-fix.md', swap('--message "fix({scope}): resolve {ID} — {description}"', '--message "fix({scope}): resolve\n{ID} — {description}"')]], 'audit-fix-command', /the commit message template must include the \{ID\} placeholder/);
     editFiles1('stop and fix-failed on separate lines is a finding', [['gsd-core/workflows/audit-fix.md', swap('mark finding as `fix-failed`, and **stop the pipeline**:', 'mark finding as `fix-failed`,\nand **stop the pipeline**:')]], 'audit-fix-command', /the workflow must stop the pipeline after the first test failure/);
     editFiles1('a stop elsewhere does not stand in for the fix-failed line', [['gsd-core/workflows/audit-fix.md', swap('**stop the pipeline**', '**halt the pipeline**')]], 'audit-fix-command', /the workflow must stop the pipeline after the first test failure/);
     quiet1('missing test: missing test alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('missing test').join('').split('Missing test').join(''), append('missing test'))]], 'audit-fix-command', /the workflow must list a missing test as an auto-fixable signal/);
@@ -895,11 +895,11 @@ describe('the batch 12 contracts hold on the real files, and fail when a contrac
     quiet1('architecture: architectural alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('architecture').join('').split('architectural').join(''), append('architectural'))]], 'audit-fix-command', /the workflow must list architecture changes as a manual-only signal/);
     quiet1('traceability: traceability alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('traceability').join('').split('finding ID').join('ID'), append('traceability'))]], 'audit-fix-command', /the workflow must mention the finding ID for traceability/);
     quiet1('traceability: finding ID alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('traceability').join('').split('finding ID').join('ID'), append('finding ID'))]], 'audit-fix-command', /the workflow must mention the finding ID for traceability/);
-    quiet1('revert: git checkout alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('git checkout').join('').split('revert').join(''), append('git checkout'))]], 'audit-fix-command', /the workflow must revert the changes on a test failure/);
-    quiet1('revert: revert alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('git checkout').join('').split('revert').join(''), append('revert'))]], 'audit-fix-command', /the workflow must revert the changes on a test failure/);
+    quiet1('revert: vcs revert alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('vcs revert').join('').split('revert').join(''), append('vcs revert'))]], 'audit-fix-command', /the workflow must revert the changes on a test failure/);
+    quiet1('revert: revert alone is enough', [['gsd-core/workflows/audit-fix.md', compose1((text) => text.split('vcs revert').join('').split('revert').join(''), append('revert'))]], 'audit-fix-command', /the workflow must revert the changes on a test failure/);
     quiet1('uncertain: the upper-case spelling is enough (ASCII lower-casing)', [['gsd-core/workflows/audit-fix.md', compose1(eraseAll('uncertain'), append('UNCERTAIN'))]], 'audit-fix-command', /the workflow must say to err on manual-only when uncertain/);
     quiet1('test-then-commit: with no fix-loop marker the order is read from the start of the file', [['gsd-core/workflows/audit-fix.md', swap('fix-loop', 'fixloop')]], 'audit-fix-command', /npm test must appear before the commit in the fix loop/);
-    editFiles1('test-then-commit: no git commit in the fix loop is a finding', [['gsd-core/workflows/audit-fix.md', compose1(eraseAll('git commit'), append('no commit here'))]], 'audit-fix-command', /npm test must appear before the commit in the fix loop/);
+    editFiles1('test-then-commit: no vcs commit in the fix loop is a finding', [['gsd-core/workflows/audit-fix.md', compose1(eraseAll('vcs commit'), append('no commit here'))]], 'audit-fix-command', /npm test must appear before the commit in the fix loop/);
     exactly1('test-then-commit: npm test only before the fix loop is one finding', [['gsd-core/workflows/audit-fix.md', (text) => 'npm test\n' + text.split('npm test').join('')]], 'audit-fix-command', 1, /npm test must appear before the commit in the fix loop/);
     {
       const fc = require('./helpers/fast-check-setup.cjs');
@@ -944,13 +944,13 @@ describe('the batch 12 contracts hold on the real files, and fail when a contrac
         const oracle = (text) => {
           const start = text.indexOf('fix-loop');
           const testAt = text.indexOf('npm test', start);
-          const commitAt = text.indexOf('git commit', start);
+          const commitAt = text.indexOf('vcs commit', start);
           // No npm test at all is the finding of the assertion that asks for it, not of the order check.
           if (!text.includes('npm test')) return true;
           return testAt > -1 && commitAt > -1 && testAt < commitAt;
         };
-        const parts = ['fix-loop', 'npm test', 'git commit'];
-        const orders = [parts, ['npm test', 'fix-loop', 'git commit'], ['git commit', 'fix-loop', 'npm test'], ['fix-loop', 'git commit', 'npm test'], ['git commit', 'npm test', 'fix-loop'], ['npm test', 'git commit', 'fix-loop']];
+        const parts = ['fix-loop', 'npm test', 'vcs commit'];
+        const orders = [parts, ['npm test', 'fix-loop', 'vcs commit'], ['vcs commit', 'fix-loop', 'npm test'], ['fix-loop', 'vcs commit', 'npm test'], ['vcs commit', 'npm test', 'fix-loop'], ['npm test', 'vcs commit', 'fix-loop']];
         const inputs = fc.oneof(strings([...parts, 'x', '\n', ' '], 8), fc.oneof(...orders.map((order) => chainOf(order, ['x', '\n']))));
         agrees('test then commit', inputs, (s) => [audit.testBeforeCommit(s) === true, oracle(s)]);
       });

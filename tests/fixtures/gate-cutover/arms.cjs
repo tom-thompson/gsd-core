@@ -17,8 +17,8 @@
  * 8bbdded7efd00fa7beffc10d6e39550c165875d6 (the build BEFORE the four verbs moved into gate
  * modules). To re-verify: check that commit out detached, `npm run build:lib`, copy this file and
  * fail-read-preload.cjs into its tests/fixtures/gate-cutover/, run each E12–E15 arm and diff stdout,
- * stderr and exit code against the checked-in goldens. Review-round arms whose behaviour was
- * DELIBERATELY changed by the move are marked in the golden catalogue test (E13 stamp validation).
+ * stderr and exit code against the checked-in goldens. Exception: the E13 goldens were re-recorded
+ * from the Fossil build when the fixtures moved from git to Fossil (see FOSSIL_AUX below).
  */
 
 const fs = require('node:fs');
@@ -27,7 +27,7 @@ const path = require('node:path');
 
 const { isolatedEnv } = require('../../helpers/isolated-env.cjs');
 const { runNode } = require('../../helpers/process-seam.cjs');
-const { gitOrThrow } = require('../../helpers/git-fixture.cjs');
+const { fossilOrThrow, FIXTURE_USER } = require('../../helpers/fossil-repo.cjs');
 const { LOOP_HOOK_POINT_CLI_TIMEOUT_MS } = require('../../helpers/timeouts.cjs');
 const { tempRootAliases, canonicalizeTempText } = require('../../helpers/path-compare.cjs');
 
@@ -42,28 +42,46 @@ function write(root, rel, content) {
   fs.writeFileSync(file, content, 'utf8');
 }
 
-function makeGit(root) {
-  const env = {
-    ...process.env,
-    GIT_AUTHOR_NAME: 'Test',
-    GIT_AUTHOR_EMAIL: 'test@test.com',
-    GIT_COMMITTER_NAME: 'Test',
-    GIT_COMMITTER_EMAIL: 'test@test.com',
-  };
-  const git = (...args) => gitOrThrow(args, { cwd: root, env }).trim();
-  git('init', '--initial-branch=main');
-  git('config', 'user.email', 'test@test.com');
-  git('config', 'user.name', 'Test');
-  git('config', 'commit.gpgsign', 'false');
-  return git;
+/**
+ * A scenario's Fossil repository and FOSSIL_HOME live in `<root>/.fixture-fossil/` (ignored by the
+ * repository, never committed), so the test's one cleanup of the root removes them too. Every spawn,
+ * the gate CLI's included (runArm), gets that FOSSIL_HOME and the fixture user. Of the goldens over
+ * these fixtures only E13's changed in the port (check-in hashes in `last_mapped_commit`; re-recorded).
+ */
+const FOSSIL_AUX = '.fixture-fossil';
+
+function fossilFixture(root) {
+  const aux = path.join(root, FOSSIL_AUX);
+  return { root: aux, home: path.join(aux, 'home'), repository: path.join(aux, 'repo.fossil'), main: root, user: FIXTURE_USER };
 }
 
-function commit(git, root, message) {
+/** Check-in dates are pinned (UTC) so check-in hashes, and stamps derived from them, are stable. */
+const FIXED_DATE = '2026-01-01T00:00:00';
+const LATER_DATE = '2026-03-01T00:00:00';
+const dateAfter = (base, seconds) => new Date(Date.parse(`${base}Z`) + seconds * 1000).toISOString().slice(0, 19);
+
+/** Make `root` a checkout of a fresh repository; returns `commitAt(date, message)` -> check-in hash. */
+function makeFossil(root) {
+  const fixture = fossilFixture(root);
+  fs.mkdirSync(fixture.home, { recursive: true });
+  fossilOrThrow(fixture, ['init', '--admin-user', FIXTURE_USER, '--date-override', FIXED_DATE, fixture.repository], fixture.root);
+  fossilOrThrow(fixture, ['open', fixture.repository, '--nosync', '--force'], root);
+  fossilOrThrow(fixture, ['settings', 'ignore-glob', `${FOSSIL_AUX},${FOSSIL_AUX}/*`], root);
+  return (date, message) => {
+    fossilOrThrow(fixture, ['addremove', '--dotfiles'], root);
+    const out = fossilOrThrow(fixture, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash', '--allow-empty', '--date-override', date], root);
+    const m = /New_Version:\s*([0-9a-f]+)/i.exec(out);
+    if (!m) throw new Error(`fossil commit printed no New_Version:\n${out}`);
+    return m[1];
+  };
+}
+
+/** One check-in carrying a fresh `.commits/NNNN.txt`, dated one minute after the previous one. */
+function commit(commitAt, root, message) {
   const dir = path.join(root, '.commits');
   const seq = fs.existsSync(dir) ? fs.readdirSync(dir).length + 1 : 1;
   write(root, `.commits/${String(seq).padStart(4, '0')}.txt`, `${message}\n`);
-  git('add', '.');
-  git('commit', '-m', message);
+  return commitAt(dateAfter(FIXED_DATE, seq * 60), message);
 }
 
 // ─── fixture content ──────────────────────────────────────────────────────────
@@ -121,9 +139,9 @@ function buildDecisionCoverage(root) {
     '',
   ].join('\n'));
   write(root, 'src/impl.txt', 'implements D-03 exactly\n');
-  const git = makeGit(root);
-  commit(git, root, 'feat: init scaffold');
-  commit(git, root, 'feat: implement D-04 retries');
+  const commitAt = makeFossil(root);
+  commit(commitAt, root, 'feat: init scaffold');
+  commit(commitAt, root, 'feat: implement D-04 retries');
 }
 
 function buildDecisionCoverageDisabled(root) {
@@ -147,7 +165,7 @@ function buildCapFiles(root) {
     write(root, rel, `filler ${i}${marker}\n`);
   }
   write(root, `${phase}/01-01-SUMMARY.md`, `---\nphase: 01\nfiles_modified:\n${files.map((f) => `  - ${f}`).join('\n')}\n---\n\nNo decision ids here.\n`);
-  commit(makeGit(root), root, 'feat: init scaffold');
+  commit(makeFossil(root), root, 'feat: init scaffold');
 }
 
 const CAP_BYTES = 256 * 1024;
@@ -168,7 +186,7 @@ function buildCapBytes(root) {
     return rel;
   });
   write(root, `${phase}/01-01-SUMMARY.md`, `---\nphase: 01\nfiles_modified:\n${files.map((f) => `  - ${f}`).join('\n')}\n---\n\nNo decision ids here.\n`);
-  commit(makeGit(root), root, 'feat: init scaffold');
+  commit(makeFossil(root), root, 'feat: init scaffold');
 }
 
 const ROADMAP = [
@@ -199,14 +217,14 @@ function buildUi({ withEvidence, uiFileInLastCommit }) {
     if (withEvidence) {
       write(root, 'package.json', `${JSON.stringify({ name: 'demo', dependencies: { react: '18.0.0' } }, null, 2)}\n`);
     }
-    const git = makeGit(root);
-    commit(git, root, 'chore: scaffold');
+    const commitAt = makeFossil(root);
+    commit(commitAt, root, 'chore: scaffold');
     if (uiFileInLastCommit) {
       write(root, 'src/components/App.tsx', 'export const App = () => null;\n');
     } else {
       write(root, 'README.md', '# readme\n');
     }
-    commit(git, root, 'feat: last commit');
+    commit(commitAt, root, 'feat: last commit');
   };
 }
 
@@ -221,14 +239,14 @@ function buildTdd(root) {
   write(root, '.planning/phases/02-tdd-mixed/02-02-PLAN.md', tddPlan('02-02', 'tdd'));
   write(root, '.planning/phases/03-execute-only/03-01-PLAN.md', tddPlan('03-01', 'execute'));
   write(root, '.planning/phases/04-red-only/04-01-PLAN.md', tddPlan('04-01', 'tdd'));
-  const git = makeGit(root);
-  commit(git, root, 'init: project scaffold');
-  commit(git, root, 'test(01-01): red');
-  commit(git, root, 'feat(01-01): green');
-  commit(git, root, 'refactor(01-01): tidy');
-  commit(git, root, 'test(02-01): red');
-  commit(git, root, 'feat(02-01): green');
-  commit(git, root, 'test(04-01): red');
+  const commitAt = makeFossil(root);
+  commit(commitAt, root, 'init: project scaffold');
+  commit(commitAt, root, 'test(01-01): red');
+  commit(commitAt, root, 'feat(01-01): green');
+  commit(commitAt, root, 'refactor(01-01): tidy');
+  commit(commitAt, root, 'test(02-01): red');
+  commit(commitAt, root, 'feat(02-01): green');
+  commit(commitAt, root, 'test(04-01): red');
 }
 
 const RED_OK = {
@@ -364,32 +382,8 @@ function buildBare(root) {
 
 // ─── #5219 (ADR-5057 §4 arm C): the four drift / prohibition `check` gates ───────────────────────
 //
-// Commit dates are pinned so a fixture's commit shas, and the `last_mapped_commit` stamps derived from
-// them, are identical on every machine: the goldens carry them.
-
-const FIXED_DATE = '2026-01-01T00:00:00+00:00';
-const LATER_DATE = '2026-03-01T00:00:00+00:00';
-
-/** A git repository whose commits are dated `date` (pin both author and committer). */
-function makeDatedGit(root) {
-  const base = {
-    ...process.env,
-    GIT_AUTHOR_NAME: 'Test',
-    GIT_AUTHOR_EMAIL: 'test@test.com',
-    GIT_COMMITTER_NAME: 'Test',
-    GIT_COMMITTER_EMAIL: 'test@test.com',
-  };
-  const run = (date, ...args) => gitOrThrow(args, { cwd: root, env: { ...base, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }).trim();
-  run(FIXED_DATE, 'init', '--initial-branch=main');
-  run(FIXED_DATE, 'config', 'user.email', 'test@test.com');
-  run(FIXED_DATE, 'config', 'user.name', 'Test');
-  run(FIXED_DATE, 'config', 'commit.gpgsign', 'false');
-  return (date, message) => {
-    run(date, 'add', '-A');
-    run(date, 'commit', '--allow-empty', '-m', message);
-    return run(date, 'rev-parse', 'HEAD');
-  };
-}
+// Check-in dates are pinned (FIXED_DATE / LATER_DATE above) so a fixture's check-in hashes, and the
+// `last_mapped_commit` stamps derived from them, are identical on every machine: the goldens carry them.
 
 const PLAN_FILES = (files) => `---\nphase: 01\nfiles_modified:\n${files.map((f) => `  - ${f}`).join('\n')}\n---\n\n# Plan\n`;
 
@@ -400,7 +394,7 @@ function buildSchemaDrift(root) {
   write(root, '.planning/phases/02-clean/02-01-PLAN.md', PLAN_FILES(['src/a.js']));
   write(root, '.planning/phases/03-pushed/03-01-PLAN.md', PLAN_FILES(['prisma/schema.prisma']));
   write(root, '.planning/phases/03-pushed/03-01-SUMMARY.md', '---\nphase: 03\n---\n\nRan `npx prisma db push` against the dev database.\n');
-  makeDatedGit(root)(FIXED_DATE, 'chore: scaffold');
+  makeFossil(root)(dateAfter(FIXED_DATE, 60), 'chore: scaffold');
 }
 
 function buildContextDrift(action) {
@@ -411,8 +405,8 @@ function buildContextDrift(action) {
     write(root, '.planning/phases/02-sync/02-RESEARCH.md', '# research\n');
     write(root, '.planning/phases/03-nocontext/03-RESEARCH.md', '# research\n');
     write(root, '.planning/phases/04-noupstream/04-CONTEXT.md', '# context\n');
-    const commitAt = makeDatedGit(root);
-    commitAt(FIXED_DATE, 'chore: research and baseline context');
+    const commitAt = makeFossil(root);
+    commitAt(dateAfter(FIXED_DATE, 60), 'chore: research and baseline context');
     write(root, '.planning/phases/01-stale/01-CONTEXT.md', '# context decided later\n');
     commitAt(LATER_DATE, 'docs: decide context after research');
   };
@@ -421,24 +415,30 @@ function buildContextDrift(action) {
 const UNRESOLVABLE_SHA = '0123456789abcdef0123456789abcdef01234567';
 const STRUCTURE_BODY = '# Structure\n\n- `src/` application sources\n';
 
-/** `stamp`: how STRUCTURE.md names its baseline; `extraDirs`: new top-level dirs added after it. */
-function buildCodebaseDrift({ git = true, stamp = 'none', extraDirs = [], dirDocument = false }) {
+/**
+ * `stamp`: how STRUCTURE.md names its baseline; `extraDirs`: new top-level dirs added after it.
+ * `checkout: false` leaves the project outside any Fossil checkout. The `file` stamp is a real
+ * artifact of the repository that is not a check-in (the baseline's src/main.js blob).
+ */
+function buildCodebaseDrift({ checkout = true, stamp = 'none', extraDirs = [], dirDocument = false }) {
   return (root) => {
     write(root, '.planning/config.json', '{}\n');
     if (stamp === 'absent-file') return;
     write(root, '.planning/codebase/STRUCTURE.md', STRUCTURE_BODY);
     write(root, 'src/main.js', 'main\n');
-    if (!git) return;
-    const commitAt = makeDatedGit(root);
-    const baseline = commitAt(FIXED_DATE, 'feat: baseline');
-    const tree = gitOrThrow(['rev-parse', `${baseline}^{tree}`], { cwd: root }).trim();
+    if (!checkout) return;
+    const commitAt = makeFossil(root);
+    const baseline = commitAt(dateAfter(FIXED_DATE, 60), 'feat: baseline');
+    const manifest = fossilOrThrow(fossilFixture(root), ['artifact', baseline], root);
+    const fileCard = /^F src\/main\.js ([0-9a-f]+)/m.exec(manifest);
+    if (!fileCard) throw new Error(`baseline manifest names no src/main.js:\n${manifest}`);
     const stampValue = {
       none: null,
       fake: UNRESOLVABLE_SHA,
-      tree,
+      file: fileCard[1],
       head: baseline,
-      // #5219 (f): stamps that are not an object id spelled in full, or are not a hex id at all.
-      ref: 'HEAD',
+      // #5219 (f): stamps that are not an artifact id spelled in full, or are not a hex id at all.
+      ref: 'current',
       option: '--batch',
       upper: baseline.toUpperCase(),
       short7: baseline.slice(0, 7),
@@ -449,9 +449,9 @@ function buildCodebaseDrift({ git = true, stamp = 'none', extraDirs = [], dirDoc
       write(root, '.planning/codebase/STRUCTURE.md', `---\nlast_mapped_commit: ${stampValue}\n---\n${STRUCTURE_BODY}`);
     }
     if (dirDocument) write(root, '.planning/codebase/ARCHITECTURE.md/keep.txt', 'a directory where a document is expected\n');
-    commitAt(FIXED_DATE, 'docs: stamp the map');
+    commitAt(dateAfter(FIXED_DATE, 120), 'docs: stamp the map');
     for (const dir of extraDirs) write(root, `${dir}/index.js`, `${dir}\n`);
-    if (extraDirs.length > 0) commitAt(FIXED_DATE, 'feat: add directories');
+    if (extraDirs.length > 0) commitAt(dateAfter(FIXED_DATE, 180), 'feat: add directories');
   };
 }
 
@@ -469,10 +469,10 @@ const FIXTURES = {
   'ctx-drift': buildContextDrift(undefined),
   'ctx-drift-block': buildContextDrift('block'),
   'cb-no-map': buildCodebaseDrift({ stamp: 'absent-file' }),
-  'cb-no-git': buildCodebaseDrift({ git: false }),
+  'cb-no-checkout': buildCodebaseDrift({ checkout: false }),
   'cb-no-stamp': buildCodebaseDrift({ stamp: 'none' }),
   'cb-fake-stamp': buildCodebaseDrift({ stamp: 'fake' }),
-  'cb-tree-stamp': buildCodebaseDrift({ stamp: 'tree' }),
+  'cb-file-stamp': buildCodebaseDrift({ stamp: 'file' }),
   'cb-clean': buildCodebaseDrift({ stamp: 'head' }),
   'cb-below': buildCodebaseDrift({ stamp: 'head', extraDirs: ['alpha'] }),
   'cb-block': buildCodebaseDrift({ stamp: 'head', extraDirs: ['alpha', 'beta', 'gamma'] }),
@@ -692,26 +692,24 @@ armArgv('E12', 'verify-surface-schema-drift-no-arg-contract-v2', 'schema-drift',
 
 // E13 verify-codebase-drift (#5219)
 arm('E13', 'verify-codebase-drift-no-structure-md', 'cb-no-map', 'verify-codebase-drift', []);
-arm('E13', 'verify-codebase-drift-not-a-git-repo', 'cb-no-git', 'verify-codebase-drift', []);
+arm('E13', 'verify-codebase-drift-not-a-checkout', 'cb-no-checkout', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-no-mapped-commit', 'cb-no-stamp', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-unresolvable-mapped-commit', 'cb-fake-stamp', 'verify-codebase-drift', []);
-arm('E13', 'verify-codebase-drift-non-commit-baseline', 'cb-tree-stamp', 'verify-codebase-drift', []);
+arm('E13', 'verify-codebase-drift-non-commit-baseline', 'cb-file-stamp', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-clean', 'cb-clean', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-below-threshold', 'cb-below', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-blocks', 'cb-block', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-document-unreadable', 'cb-doc-unreadable', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-dotted-verb', 'cb-block', 'verify.codebase-drift', []);
 armArgv('E13', 'verify-surface-codebase-drift-blocks', 'cb-block', ['verify', 'codebase-drift']);
-// The stamp is validated as a hex object id before git sees it (#5219 review round): arms captured from
-// origin/next, where a ref name or an abbreviation shorter than 7 was handed to `git cat-file`.
-// `changed`: the golden is the origin/next behaviour; the move DELIBERATELY changes it (the stamp is no
-// longer a hex object id), and the cutover test pins both the old golden and the new answer.
-const STAMP_NOT_A_HEX_ID = { changed: { reason: 'unresolvable-mapped-commit', exitCode: 69 } };
-arm('E13', 'verify-codebase-drift-stamp-ref-name', 'cb-ref-stamp', 'verify-codebase-drift', [], STAMP_NOT_A_HEX_ID);
+// The stamp is validated as a hex artifact id before fossil sees it (#5219 review round). On the git
+// build a ref name and a 6-hex abbreviation were handed to `git cat-file` (those goldens carried a
+// `changed` pre-move record); the Fossil goldens record the current answer: unresolvable, exit 69.
+arm('E13', 'verify-codebase-drift-stamp-ref-name', 'cb-ref-stamp', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-stamp-option-shaped', 'cb-option-stamp', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-stamp-uppercase-hex', 'cb-upper-stamp', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-stamp-7-hex-abbreviation', 'cb-short7-stamp', 'verify-codebase-drift', []);
-arm('E13', 'verify-codebase-drift-stamp-6-hex-abbreviation', 'cb-short6-stamp', 'verify-codebase-drift', [], STAMP_NOT_A_HEX_ID);
+arm('E13', 'verify-codebase-drift-stamp-6-hex-abbreviation', 'cb-short6-stamp', 'verify-codebase-drift', []);
 arm('E13', 'verify-codebase-drift-stamp-64-hex-unresolvable', 'cb-fake64-stamp', 'verify-codebase-drift', []);
 
 // E14 verify-context-drift (#5219)
@@ -773,7 +771,12 @@ function normalize(text, root) {
 function runArm(spec, root) {
   const env = isolatedEnv({
     home: root,
-    override: { GSD_CUTOVER_FAIL_READ_SUFFIX: spec.failRead || '', ...(spec.env || {}) },
+    override: {
+      GSD_CUTOVER_FAIL_READ_SUFFIX: spec.failRead || '',
+      FOSSIL_HOME: fossilFixture(root).home,
+      FOSSIL_USER: FIXTURE_USER,
+      ...(spec.env || {}),
+    },
   });
   const nodeArgs = spec.failRead ? ['--require', PRELOAD_PATH] : [];
   const r = runNode([...nodeArgs, TOOLS_PATH, ...spec.argv], {

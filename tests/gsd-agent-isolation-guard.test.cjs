@@ -48,13 +48,17 @@ const { describe, test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
 const fc = require('./helpers/fast-check-setup.cjs');
-const { runHook: runHookSeam, runGit } = require('./helpers/process-seam.cjs');
-const { toLegacyResult, gitOrThrow } = require('./helpers/git-fixture.cjs');
-const { GIT_FIXTURE_TIMEOUT_MS, HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempDir, createTempProject, createTempGitProject, runGsdTools, cleanup } = require('./helpers.cjs');
-const { createFixture } = require('./fixtures/index.cjs');
+const { runHook: runHookSeam } = require('./helpers/process-seam.cjs');
+const { toLegacyResult } = require('./helpers/git-fixture.cjs');
+const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { createTempDir, createTempProject, runGsdTools, cleanup: cleanupDir } = require('./helpers.cjs');
+const {
+  createFossilRepo, openCheckout, writeFile, commitAll, fossilOrThrow, cleanupFossilRepo,
+} = require('./helpers/fossil-repo.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+
+const FOSSIL_SKIP = skipUnless('fossil');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 const { SENTINEL_RELATIVE_PATH, SENTINEL_STALE_MS, readSentinel } = require('../hooks/lib/isolation-sentinel.js');
 const {
@@ -88,6 +92,9 @@ function writeSentinel(dir, { isolation, harnessFlag = null, phase = null, plan 
 function runHook(payload, cwd, extraEnv = {}) {
   const env = { ...process.env };
   delete env.GSD_RUNTIME;
+  // A Fossil project's hook run spawns fossil (the fallback's checkout probe): give it the fixture's home.
+  const fx = FIXTURES.get(cwd);
+  if (fx) Object.assign(env, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
   Object.assign(env, extraEnv);
   // extraEnv comes from isolatedEnv(): HOME and USERPROFILE are redirected together (os.homedir() on Windows), and a test names GSD_HOME itself (#5017).
   // The wrapper starts from process.env, so ambient GSD_* still reaches the hook: isolatedEnv's stripping does not apply here.
@@ -122,21 +129,92 @@ function agentPayload(overrides = {}) {
   };
 }
 
+/** Fossil fixtures keyed by the checkout path the tests use, so cleanup(dir) removes the whole fixture root. */
+const FIXTURES = new Map();
+
+function cleanup(dir) {
+  const fx = FIXTURES.get(dir);
+  if (fx) {
+    FIXTURES.delete(dir);
+    cleanupFossilRepo(fx);
+  } else {
+    cleanupDir(dir);
+  }
+}
+
+/**
+ * A Fossil repository whose main checkout (the returned path) holds .planning/phases/
+ * and, with projectDoc, a committed .planning/PROJECT.md. The check-in is the trunk tip.
+ */
+function createTempFossilProject(prefix, { projectDoc = true } = {}) {
+  const fx = createFossilRepo({ prefix });
+  fs.mkdirSync(path.join(fx.main, '.planning', 'phases'), { recursive: true });
+  if (projectDoc) {
+    writeFile(fx, '.planning/PROJECT.md', '# Project\n\nTest project.\n');
+    commitAll(fx, 'project doc', ['.planning/PROJECT.md']);
+  }
+  FIXTURES.set(fx.main, fx);
+  return fx.main;
+}
+
 function mkProject(prefix) {
-  // #4734: git-inited with a real HEAD. Production GSD project roots are git
-  // repositories, and the guard's fallback now degrades to 'none' when the
-  // root has NO repository — a non-git fixture here would exercise that
-  // degrade instead of the fallback enforcement these suites pin. The
-  // dedicated non-git world lives in the #4734 describe below.
-  return createFixture({ prefix, planning: true, git: true, projectDoc: false });
+  // #4734: a real Fossil checkout. Production GSD project roots are checkouts,
+  // and the guard's fallback degrades to 'none' when the root is in NO
+  // checkout — a plain-directory fixture here would exercise that degrade
+  // instead of the fallback enforcement these suites pin. The dedicated
+  // non-checkout world lives in the #4734 describe below.
+  return createTempFossilProject(prefix, { projectDoc: false });
 }
 
 function writeConfig(dir, content) {
   fs.writeFileSync(path.join(dir, '.planning', 'config.json'), content);
 }
 
-describe('gsd-agent-isolation-guard.js: applicability matrix (#3045)', () => {
+/**
+ * A second checkout of the project's repository (`<fixture root>/<name>`) holding the
+ * `.gsd-checkout.json` marker `gsd_run checkout create` writes. `main` is the marker's main
+ * checkout: the project's own by default, another path for a foreign marker, null for no marker.
+ */
+function mkExecutorCheckout(projectDir, name = 'executor', { main = projectDir } = {}) {
+  const fx = FIXTURES.get(projectDir);
+  assert.ok(fx, `no Fossil fixture for ${projectDir}`);
+  const dir = openCheckout(fx, name);
+  if (main !== null) {
+    fs.writeFileSync(path.join(dir, '.gsd-checkout.json'), JSON.stringify({ main, branch: 'gsd/x', plan: '01-01' }));
+  }
+  return dir;
+}
+
+/** The `<checkout>` block execute-phase.md step 3 puts in an executor's dispatch prompt. */
+function pinBlock(dir) {
+  return `<checkout path="${dir}" branch="gsd/x">`;
+}
+
+/** An executor dispatch pinned to `checkoutDir` (prompt text after the block is optional). */
+function pinnedPayload(checkoutDir, { toolName = 'Agent', prompt = 'Execute the plan.', ...input } = {}) {
+  return agentPayload({
+    tool_name: toolName,
+    tool_input: { subagent_type: 'gsd-executor', ...input, prompt: `${pinBlock(checkoutDir)}\n${prompt}` },
+  });
+}
+
+/** FOSSIL_HOME/FOSSIL_USER for a subprocess run in a Fossil fixture's checkout (none for a plain directory). */
+function fossilVars(dir) {
+  const fx = FIXTURES.get(dir);
+  return fx ? { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } : {};
+}
+
+/** Parse a hook run that must have blocked; returns its stdout JSON. */
+function blockedOut(r) {
+  assert.equal(r.status, 2, `expected a block; stdout: ${r.stdout} stderr: ${r.stderr}`);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.decision, 'block');
+  return out;
+}
+
+describe('gsd-agent-isolation-guard.js: applicability matrix (#3045)', { skip: FOSSIL_SKIP }, () => {
   let harnessProject; // GSD project resolving to harness-worktree (claude)
+  let harnessCheckout; // an executor checkout of harnessProject (marker names its main checkout)
   let orchestratorProject; // resolves to orchestrator-worktree (codex)
   let noneProject; // resolves to none (windsurf)
   let noGsdProject; // not a GSD project at all
@@ -146,6 +224,7 @@ describe('gsd-agent-isolation-guard.js: applicability matrix (#3045)', () => {
   before(() => {
     harnessProject = mkProject('gsd-aig-harness-');
     writeConfig(harnessProject, JSON.stringify({ runtime: 'claude' }));
+    harnessCheckout = mkExecutorCheckout(harnessProject);
 
     orchestratorProject = mkProject('gsd-aig-orch-');
     writeConfig(orchestratorProject, JSON.stringify({}));
@@ -177,32 +256,88 @@ describe('gsd-agent-isolation-guard.js: applicability matrix (#3045)', () => {
     cleanup(corruptConfigProject);
   });
 
-  test('row 1: absent isolation param, harness-worktree, GSD project -> DENY', () => {
+  test('row 1: no checkout pin, harness-worktree, GSD project -> DENY', () => {
     const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
-    assert.match(out.reason, /harness-worktree/);
-    assert.match(out.reason, /isolation="worktree"/);
+    const out = blockedOut(r);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
     assert.equal(r.stderr, out.reason, 'stderr must carry the same reason (Kimi reads stderr on exit 2)');
   });
 
-  test('row 2: isolation="worktree" present -> allow', () => {
-    const r = runHook(agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: 'worktree' } }), harnessProject);
-    assert.equal(r.status, 0, `stdout: ${r.stdout}`);
+  test('row 2: pinned to an executor checkout of this project -> allow', () => {
+    const r = runHook(pinnedPayload(harnessCheckout), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     assert.equal(r.stdout, '');
   });
 
-  test('row 3: isolation="" (empty) -> DENY', () => {
-    const r = runHook(agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: '' } }), harnessProject);
-    assert.equal(r.status, 2);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+  test('row 2b: a subdirectory of the executor checkout is the same pin -> allow', () => {
+    const sub = path.join(harnessCheckout, 'nested', 'dir');
+    fs.mkdirSync(sub, { recursive: true });
+    const r = runHook(pinnedPayload(sub), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 
-  test('row 4: isolation="none" -> DENY', () => {
-    const r = runHook(agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: 'none' } }), harnessProject);
-    assert.equal(r.status, 2);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+  test('row 2c: tool_input.cwd alone pins the dispatch -> allow', () => {
+    const r = runHook(agentPayload({ tool_input: { subagent_type: 'gsd-executor', cwd: harnessCheckout, prompt: 'Execute the plan.' } }), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+  });
+
+  test('row 3: isolation="worktree" with no pin -> DENY (a harness parameter cannot isolate a Fossil project)', () => {
+    const out = blockedOut(runHook(agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: 'worktree' } }), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+  });
+
+  test('row 4: pinned to the project\'s MAIN checkout -> DENY', () => {
+    const out = blockedOut(runHook(pinnedPayload(harnessProject), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.PINNED_MAIN_CHECKOUT);
+    assert.equal(out.remedy, null, 'only an absent pin carries a remedy code');
+  });
+
+  test('row 4b: pinned to a subdirectory of the main checkout -> DENY', () => {
+    const out = blockedOut(runHook(pinnedPayload(path.join(harnessProject, '.planning')), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.PINNED_MAIN_CHECKOUT);
+  });
+
+  test('row 4c: an unsubstituted placeholder path -> DENY as not a checkout', () => {
+    const out = blockedOut(runHook(pinnedPayload('$CHECKOUT_PATH'), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.PINNED_NOT_CHECKOUT);
+  });
+
+  test('row 4d: a pinned directory that does not exist -> DENY as not a checkout', () => {
+    const out = blockedOut(runHook(pinnedPayload(path.join(harnessCheckout, '..', 'no-such-checkout')), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.PINNED_NOT_CHECKOUT);
+  });
+
+  test('row 4e: a pinned directory in no Fossil checkout -> DENY as not a checkout', () => {
+    const out = blockedOut(runHook(pinnedPayload(noGsdProject), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.PINNED_NOT_CHECKOUT);
+  });
+
+  test('row 4f: two distinct pins (prompt block and tool_input.cwd) -> DENY as ambiguous', () => {
+    const out = blockedOut(runHook(pinnedPayload(harnessCheckout, { cwd: harnessProject }), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_PIN_AMBIGUOUS);
+  });
+
+  test('row 4g: a checkout of the repository with no .gsd-checkout.json marker -> DENY', () => {
+    const bare = mkExecutorCheckout(harnessProject, 'no-marker', { main: null });
+    const out = blockedOut(runHook(pinnedPayload(bare), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_MARKER_MISSING);
+  });
+
+  test('row 4h: an invalid marker (main not absolute) reads as missing -> DENY', () => {
+    const bad = mkExecutorCheckout(harnessProject, 'bad-marker', { main: 'relative/main' });
+    const out = blockedOut(runHook(pinnedPayload(bad), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_MARKER_MISSING);
+  });
+
+  test('row 4i: a marker naming another main checkout -> DENY as foreign', () => {
+    const foreign = mkExecutorCheckout(harnessProject, 'foreign-marker', { main: path.join(path.dirname(harnessProject), 'other-main') });
+    const out = blockedOut(runHook(pinnedPayload(foreign), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_MARKER_FOREIGN);
+  });
+
+  test('row 4j: one directory spelled twice (prompt block and tool_input.cwd) is one pin -> allow', () => {
+    const r = runHook(pinnedPayload(harnessCheckout, { cwd: harnessCheckout + path.sep }), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 
   test('row 5: subagent_type=gsd-code-reviewer (not an executor) -> allow', () => {
@@ -224,12 +359,8 @@ describe('gsd-agent-isolation-guard.js: applicability matrix (#3045)', () => {
   });
 
   test('row 8: config unreadable (EISDIR) + GSD project present -> DENY, distinct reason', () => {
-    const r = runHook(agentPayload(), unreadableConfigProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
-    assert.match(out.reason, /could not read or resolve/i);
-    assert.match(out.reason, /#3050/);
+    const out = blockedOut(runHook(agentPayload(), unreadableConfigProject));
+    assert.equal(out.reason_code, REASON_CODE.CONFIG_UNREADABLE);
   });
 
   test('row 9: no GSD project (.planning/config.json absent) -> allow, inert', () => {
@@ -272,56 +403,54 @@ describe('gsd-agent-isolation-guard.js: applicability matrix (#3045)', () => {
   });
 
   test('row 12: config read fails via corrupt JSON (stands in for "times out" — see file header) -> DENY', () => {
-    const r = runHook(agentPayload(), corruptConfigProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
-    assert.match(out.reason, /could not read or resolve/i);
+    const out = blockedOut(runHook(agentPayload(), corruptConfigProject));
+    assert.equal(out.reason_code, REASON_CODE.CONFIG_UNREADABLE);
   });
 
-  test('reason names the exact parameter to add (self-correction requirement)', () => {
-    const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2);
-    const out = JSON.parse(r.stdout);
-    assert.match(out.reason, /Add isolation="worktree" to the Agent\(\) call/);
+  test('an unpinned deny names its remedy: pin the dispatch to a checkout (self-correction requirement)', () => {
+    const out = blockedOut(runHook(agentPayload(), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.equal(out.remedy, REMEDY.PIN_CHECKOUT);
   });
 });
 
-describe('gsd-agent-isolation-guard.js: property — deny iff isolation param != "worktree" (harness-worktree project)', () => {
+describe('gsd-agent-isolation-guard.js: property — the pin decides, the isolation param never does (harness-worktree project)', { skip: FOSSIL_SKIP }, () => {
   let harnessProject;
+  let harnessCheckout;
 
   before(() => {
     harnessProject = mkProject('gsd-aig-prop-');
     writeConfig(harnessProject, JSON.stringify({ runtime: 'claude' }));
+    harnessCheckout = mkExecutorCheckout(harnessProject);
   });
 
   after(() => {
     cleanup(harnessProject);
   });
 
-  test('for any string value, dispatch is blocked unless the value is exactly "worktree"', () => {
+  test('for any isolation value, a pinned dispatch is allowed and an unpinned one blocked', () => {
     fc.assert(
       fc.property(
-        fc.string(),
-        (isolationValue) => {
-          const r = runHook(
-            agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: isolationValue } }),
-            harnessProject
-          );
-          const expectBlocked = isolationValue !== 'worktree';
-          const actualBlocked = r.status === 2;
+        fc.oneof(fc.constant('worktree'), fc.string()),
+        fc.boolean(),
+        (isolationValue, pinned) => {
+          const payload = pinned
+            ? pinnedPayload(harnessCheckout, { isolation: isolationValue })
+            : agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: isolationValue } });
+          const r = runHook(payload, harnessProject);
           assert.equal(
-            actualBlocked, expectBlocked,
-            `isolation=${JSON.stringify(isolationValue)} expected ${expectBlocked ? 'blocked' : 'allowed'}, got status ${r.status}, stdout: ${r.stdout}`
+            r.status, pinned ? 0 : 2,
+            `isolation=${JSON.stringify(isolationValue)} pinned=${pinned}: got status ${r.status}, stdout: ${r.stdout}`
           );
+          if (!pinned) assert.equal(JSON.parse(r.stdout).reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
         }
       ),
-      { numRuns: 30 } // each sample spawns the hook process — bound the cost
+      { numRuns: 20 } // each sample spawns the hook process — bound the cost
     );
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is authoritative over registry capability', () => {
+describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is authoritative over registry capability', { skip: FOSSIL_SKIP }, () => {
   // These rows pin the exact defect the isolated code review flagged as a
   // BLOCKER: the guard used to key enforcement on the REGISTRY's
   // dispatch.isolation (a host CAPABILITY — "this host CAN isolate"), not
@@ -332,11 +461,13 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is
   // here proves the sentinel is actually consulted, not merely coincidental
   // with what the registry alone would already allow.
   let harnessProject;
+  let harnessCheckout;
   let useWorktreesFalseProject;
 
   before(() => {
     harnessProject = mkProject('gsd-aig-sentinel-');
     writeConfig(harnessProject, JSON.stringify({ runtime: 'claude' }));
+    harnessCheckout = mkExecutorCheckout(harnessProject);
 
     useWorktreesFalseProject = mkProject('gsd-aig-uwf-');
     writeConfig(useWorktreesFalseProject, JSON.stringify({ runtime: 'claude', workflow: { use_worktrees: false } }));
@@ -363,21 +494,25 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is
     assert.equal(r.stdout, '');
   });
 
-  test('sentinel says isolation=harness-worktree + dispatch missing the flag -> DENY', (t) => {
+  test('sentinel says isolation=harness-worktree + dispatch names no checkout -> DENY', (t) => {
     writeSentinel(harnessProject, { isolation: 'harness-worktree', harnessFlag: 'isolation="worktree"' });
     t.after(() => cleanup(path.join(harnessProject, '.gsd')));
-    const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    const out = blockedOut(runHook(agentPayload(), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
-  test('sentinel says isolation=harness-worktree + dispatch carries the flag -> ALLOW', (t) => {
+  test('sentinel says isolation=harness-worktree + dispatch pinned to an executor checkout -> ALLOW', (t) => {
     writeSentinel(harnessProject, { isolation: 'harness-worktree', harnessFlag: 'isolation="worktree"' });
     t.after(() => cleanup(path.join(harnessProject, '.gsd')));
-    const r = runHook(
-      agentPayload({ tool_input: { subagent_type: 'gsd-executor', isolation: 'worktree' } }),
-      harnessProject
-    );
+    const r = runHook(pinnedPayload(harnessCheckout), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
+  });
+
+  test('a recorded harness-worktree with NO harness_flag still enforces the pin, both ways', (t) => {
+    writeSentinel(harnessProject, { isolation: 'harness-worktree', harnessFlag: null });
+    t.after(() => cleanup(path.join(harnessProject, '.gsd')));
+    assert.equal(blockedOut(runHook(agentPayload(), harnessProject)).reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+    const r = runHook(pinnedPayload(harnessCheckout), harnessProject);
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 
@@ -386,9 +521,8 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is
     // from the registry instead of trusting it is exactly the point.
     writeSentinel(harnessProject, { isolation: 'none', writtenAt: Date.now() - (SENTINEL_STALE_MS + 60000) });
     t.after(() => cleanup(path.join(harnessProject, '.gsd')));
-    const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    const out = blockedOut(runHook(agentPayload(), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
   test('MALFORMED sentinel (invalid JSON) is treated as stale, never fatal -> falls back to registry (DENY)', (t) => {
@@ -397,9 +531,9 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is
     fs.writeFileSync(sentinelPath, '{ this is not valid json');
     t.after(() => cleanup(path.join(harnessProject, '.gsd')));
     const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
-    assert.equal(r.stderr.length > 0, true, 'must not crash — a clean block reason, not a stack trace');
+    const out = blockedOut(r);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.equal(r.stderr, out.reason, 'must not crash — a clean block reason, not a stack trace');
   });
 
   test('no sentinel + workflow.use_worktrees=false -> ALLOW (project-level opt-out, case (a) from the BLOCKER)', () => {
@@ -409,30 +543,30 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER regression — sentinel is
   });
 
   test('no sentinel + workflow.use_worktrees absent + registry harness-worktree -> DENY (conservative fallback still enforces)', () => {
-    const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    const out = blockedOut(runHook(agentPayload(), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
+  });
+
+  test('no sentinel + registry harness-worktree + pinned dispatch -> ALLOW (the fallback enforces the same pin)', () => {
+    const r = runHook(pinnedPayload(harnessCheckout), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 
   test('tool_name="Task" behaves identically to "Agent" (#3045 MAJOR 1)', () => {
-    const r = runHook(
+    const out = blockedOut(runHook(
       { hook_event_name: 'PreToolUse', tool_name: 'Task', tool_input: { subagent_type: 'gsd-executor' } },
       harnessProject
-    );
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    ));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
-  test('tool_name="Task" with isolation="worktree" present -> allow, same as "Agent"', () => {
-    const r = runHook(
-      { hook_event_name: 'PreToolUse', tool_name: 'Task', tool_input: { subagent_type: 'gsd-executor', isolation: 'worktree' } },
-      harnessProject
-    );
-    assert.equal(r.status, 0, `stdout: ${r.stdout}`);
+  test('tool_name="Task" pinned to an executor checkout -> allow, same as "Agent"', () => {
+    const r = runHook(pinnedPayload(harnessCheckout, { toolName: 'Task' }), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #3045 MAJOR 2 — undeterminable runtime does not demand the Claude kwarg', () => {
+describe('gsd-agent-isolation-guard.js: #3045 MAJOR 2 — undeterminable runtime does not demand the Claude kwarg', { skip: FOSSIL_SKIP }, () => {
   let unconfiguredProject;
 
   before(() => {
@@ -461,7 +595,7 @@ describe('gsd-agent-isolation-guard.js: #3045 MAJOR 2 — undeterminable runtime
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail-open (isolated two-review finding)', () => {
+describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail-open (isolated two-review finding)', { skip: FOSSIL_SKIP }, () => {
   let harnessProject; // registry resolves harness-worktree (claude), no defaults.json runtime
   let unconfiguredHarnessProject; // same, but with NO explicit runtime signal at all
 
@@ -484,14 +618,13 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail
     // through to the "not confident -> none" degrade and ALLOWED the
     // dispatch to run unisolated, on the DEFAULT-INSTALL path (no `runtime`
     // key in config.json — gsd-core/templates/config.json's shipped shape —
-    // and no ~/.gsd/defaults.json runtime either).
+    // and no ~/.gsd/defaults.json runtime either). The record alone decides:
+    // the unpinned dispatch is refused like any harness-worktree one.
     writeSentinel(unconfiguredHarnessProject, { isolation: 'harness-worktree', harnessFlag: null });
     t.after(() => cleanup(path.join(unconfiguredHarnessProject, '.gsd')));
     const r = runHook(agentPayload(), unconfiguredHarnessProject, isolatedEnv({ home: unconfiguredHarnessProject, override: { GSD_HOME: unconfiguredHarnessProject } }));
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr} — must DENY, not silently allow`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
-    assert.match(out.reason, /cannot verify|harness_flag/i);
+    const out = blockedOut(r);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED, 'must DENY, not silently allow');
   });
 
   test('part B: ~/.gsd/defaults.json runtime (installer-persisted, #2395) is now a confident signal — makes the default install enforce', (t) => {
@@ -502,7 +635,7 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail
     // ~/.gsd/defaults.json (which bin/install.js's writeNonClaudeDefaults
     // already writes for every non-Claude install) is read as confidently as
     // GSD_RUNTIME or config.json's own key.
-    const home = mkProject('gsd-aig-b2-home-');
+    const home = createTempDir('gsd-aig-b2-home-');
     t.after(() => cleanup(home));
     fs.mkdirSync(path.join(home, '.gsd'), { recursive: true });
     fs.writeFileSync(path.join(home, '.gsd', 'defaults.json'), JSON.stringify({ runtime: 'claude' }));
@@ -513,8 +646,8 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail
   });
 
   test('#5017: the defaults.json runtime fallback reads $GSD_HOME/.gsd/defaults.json when GSD_HOME is set', (t) => {
-    const home = mkProject('gsd-aig-5017-home-');
-    const gsdHome = mkProject('gsd-aig-5017-gsdhome-');
+    const home = createTempDir('gsd-aig-5017-home-');
+    const gsdHome = createTempDir('gsd-aig-5017-gsdhome-');
     t.after(() => { cleanup(home); cleanup(gsdHome); });
     fs.mkdirSync(path.join(gsdHome, '.gsd'), { recursive: true });
     fs.writeFileSync(path.join(gsdHome, '.gsd', 'defaults.json'), JSON.stringify({ runtime: 'claude' }));
@@ -528,7 +661,7 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail
   });
 
   test('part B (negative control): a project WITH its own config.json runtime key still wins over defaults.json', (t) => {
-    const home = mkProject('gsd-aig-b2-home2-');
+    const home = createTempDir('gsd-aig-b2-home2-');
     t.after(() => cleanup(home));
     fs.mkdirSync(path.join(home, '.gsd'), { recursive: true });
     // defaults.json says a runtime with NO harness-worktree capability;
@@ -541,7 +674,7 @@ describe('gsd-agent-isolation-guard.js: #3045 BLOCKER 2 — default-install fail
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #3045 SECURITY F2 — sentinel bound to phase/plan, mismatch is "no applicable sentinel"', () => {
+describe('gsd-agent-isolation-guard.js: #3045 SECURITY F2 — sentinel bound to phase/plan, mismatch is "no applicable sentinel"', { skip: FOSSIL_SKIP }, () => {
   let harnessProject;
 
   before(() => {
@@ -564,7 +697,7 @@ describe('gsd-agent-isolation-guard.js: #3045 SECURITY F2 — sentinel bound to 
       harnessProject,
     );
     assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr} — mismatched sentinel must not silently allow`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    assert.equal(JSON.parse(r.stdout).reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
   test('a fresh sentinel for the SAME phase/plan as this dispatch is applied normally (positive control)', (t) => {
@@ -588,7 +721,7 @@ describe('gsd-agent-isolation-guard.js: #3045 SECURITY F2 — sentinel bound to 
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #4594 rows 15/28-32 — prompt-first extraction + sentinel-discard reporting', () => {
+describe('gsd-agent-isolation-guard.js: #4594 rows 15/28-32 — prompt-first extraction + sentinel-discard reporting', { skip: FOSSIL_SKIP }, () => {
   let harnessProject;
 
   before(() => {
@@ -651,10 +784,8 @@ describe('gsd-agent-isolation-guard.js: #4594 rows 15/28-32 — prompt-first ext
       }),
       harnessProject,
     );
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
-    assert.match(out.reason, /sentinel/i);
+    const out = blockedOut(r);
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
     // #4594 F4: the reason PROSE is not the contract (CONTRIBUTING.md
     // "Prohibited: Raw Text Matching on Test Outputs") — assert the
     // STRUCTURED `sentinel_discarded` field instead.
@@ -662,22 +793,27 @@ describe('gsd-agent-isolation-guard.js: #4594 rows 15/28-32 — prompt-first ext
       sentinel: { phase: '03', plan: '03-02-hardening', isolation: 'harness-worktree' },
       dispatch: { phase: '03', plan: '07-01-x' },
     });
-    // #6028: a recorded harness-worktree that named another plan is not a degrade, so the flag is still addable.
-    assert.equal(out.remedy, REMEDY.ADD_FLAG);
+    // #6028: a recorded harness-worktree that named another plan is not a degrade, so pinning is still the fix.
+    assert.equal(out.remedy, REMEDY.PIN_CHECKOUT);
   });
 
   test('row 32: no sentinel at all -> unchanged conservative fallback (DENY, registry resolves harness-worktree)', () => {
-    const r = runHook(agentPayload(), harnessProject);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    const out = JSON.parse(r.stdout);
-    assert.equal(out.decision, 'block');
+    const out = blockedOut(runHook(agentPayload(), harnessProject));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
     // No sentinel existed, so there is nothing to discard/report.
-    assert.doesNotMatch(out.reason, /was not consulted/);
     assert.equal(out.sentinel_discarded, null);
+  });
+
+  test('a pin in the prompt does not disturb the plan/phase match: matching sentinel + pinned dispatch -> ALLOW', (t) => {
+    const checkout = mkExecutorCheckout(harnessProject);
+    writeSentinel(harnessProject, { isolation: 'harness-worktree', harnessFlag: null, phase: '03', plan: '03-02-hardening' });
+    t.after(() => cleanup(path.join(harnessProject, '.gsd')));
+    const r = runHook(pinnedPayload(checkout, { prompt: '[gsd:dispatch phase="03" plan="03-02-hardening"] Execute the plan.' }), harnessProject);
+    assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #3045 MAJOR — clock seam boundary coverage (in-process, no subprocess wall-clock race)', () => {
+describe('gsd-agent-isolation-guard.js: #3045 MAJOR — clock seam boundary coverage (in-process, no subprocess wall-clock race)', { skip: FOSSIL_SKIP }, () => {
   const guardModule = require('../hooks/gsd-agent-isolation-guard.js');
 
   let harnessProject;
@@ -732,7 +868,7 @@ describe('gsd-agent-isolation-guard.js: #3045 MAJOR — clock seam boundary cove
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #3566 — per-install .gsd-runtime marker rung (in-process)', () => {
+describe('gsd-agent-isolation-guard.js: #3566 — per-install .gsd-runtime marker rung (in-process)', { skip: FOSSIL_SKIP }, () => {
   // Precedence under the fix: GSD_RUNTIME > config.json `runtime` > the per-install
   // marker at <install>/gsd-core/.gsd-runtime > ~/.gsd/defaults.json `runtime`.
   //
@@ -761,7 +897,7 @@ describe('gsd-agent-isolation-guard.js: #3566 — per-install .gsd-runtime marke
   // Windows, exactly as runHook documents above — pins it hermetically.
   function setWorld(t, { marker = null, defaultsRuntime = null, envRuntime = undefined }) {
     guardModule._setInstallRuntimeMarkerForTests(marker);
-    const home = mkProject('gsd-aig-3566-home-');
+    const home = createTempDir('gsd-aig-3566-home-');
     if (defaultsRuntime !== null) {
       fs.mkdirSync(path.join(home, '.gsd'), { recursive: true });
       fs.writeFileSync(path.join(home, '.gsd', 'defaults.json'), JSON.stringify({ runtime: defaultsRuntime }));
@@ -810,15 +946,13 @@ describe('gsd-agent-isolation-guard.js: #3566 — per-install .gsd-runtime marke
     // The exact issue scenario: a Codex install ran last (defaults.json says codex),
     // the Claude install's own marker says claude, the project scaffolded without a
     // runtime key, GSD_RUNTIME unset. Pre-fix the guard resolved codex confidently
-    // and silently went inert; post-fix it resolves claude and DEMANDS the flag.
+    // and silently went inert; post-fix it resolves claude and DEMANDS the checkout pin.
     setWorld(t, { marker: 'claude', defaultsRuntime: 'codex' });
     const decision = guardModule.evaluateDispatch(
       { tool_name: 'Agent', tool_input: { subagent_type: 'gsd-executor' }, cwd: markerProject },
     );
-    assert.equal(decision.action, 'block', 'must resolve claude → harness-worktree and demand the isolation param');
-    // (The block REASON's "names the exact parameter to add" property is already
-    // pinned by the pre-existing #3045 row 'reason names the exact parameter to
-    // add' — no new raw-text matching here, per CONTRIBUTING's test-output rule.)
+    assert.equal(decision.action, 'block', 'must resolve claude → harness-worktree and demand the checkout pin');
+    assert.equal(decision.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
   test('#3566: marker rung returns confident claude above codex defaults (identity contract)', (t) => {
@@ -893,7 +1027,7 @@ describe('gsd-agent-isolation-guard.js: #3566 — per-install .gsd-runtime marke
 
   test('#3566 property: precedence chain is a total order over arbitrary signal subsets', (t) => {
     const proj = mkProject('gsd-aig-3566-prop-');
-    const home = mkProject('gsd-aig-3566-prophome-');
+    const home = createTempDir('gsd-aig-3566-prophome-');
     fs.mkdirSync(path.join(home, '.gsd'), { recursive: true });
     const defaultsPath = path.join(home, '.gsd', 'defaults.json');
     const configPath = path.join(proj, '.planning', 'config.json');
@@ -948,20 +1082,21 @@ describe('gsd-agent-isolation-guard.js: #3566 — per-install .gsd-runtime marke
 // it actually wrote, parsed as JSON.
 describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional side effect', () => {
   test('a plain --raw query with no explicit isolation-record verb still writes the sentinel', (t) => {
+    // codex (orchestrator-worktree): a capability with no harness flag, recorded as resolved.
     const dir = createTempProject('gsd-3045-resolver-');
     t.after(() => cleanup(dir));
     assert.equal(fs.existsSync(sentinelFile(dir)), false, 'precondition: no sentinel yet');
     const result = runGsdTools(
       ['query', 'dispatch-isolation', '--raw', '--phase', '7'],
       dir,
-      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } }),
+      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex' } }),
     );
     assert.equal(result.success, true, result.error);
-    assert.equal(result.output.trim(), 'harness-worktree');
+    assert.equal(result.output.trim(), 'orchestrator-worktree');
 
     const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'harness-worktree');
-    assert.equal(sentinel.harness_flag, 'isolation="worktree"');
+    assert.equal(sentinel.isolation, 'orchestrator-worktree');
+    assert.equal(sentinel.harness_flag, null);
     assert.equal(sentinel.phase, '7');
     assert.equal(sentinel.plan, null);
     assert.equal(typeof sentinel.written_at, 'number');
@@ -1007,11 +1142,11 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
     const result = runGsdTools(
       ['query', 'dispatch-isolation', '--raw', '--force-isolation', 'bogus-mode'],
       dir,
-      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } }),
+      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex' } }),
     );
     assert.equal(result.success, true, result.error);
-    assert.equal(result.output.trim(), 'harness-worktree');
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+    assert.equal(result.output.trim(), 'orchestrator-worktree');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
   });
 
   test('#3045 BLOCKER 1 — a later, plan-scoped call overwrites an earlier phase-only sentinel atomically', (t) => {
@@ -1053,74 +1188,61 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
     assert.equal(read.plan, 'p1');
   });
 
-  test('dispatch sentinel stays ignored in a project without a root ignore rule (#5086)', (t) => {
-    const dir = createFixture({ prefix: 'gsd-5086-ignore-', git: true, planning: true, projectDoc: true });
+  test('dispatch sentinel stays out of the checkout status in a project without an ignore rule (#5086)', { skip: FOSSIL_SKIP }, (t) => {
+    const dir = createTempFossilProject('gsd-5086-ignore-');
     t.after(() => cleanup(dir));
-    // Give the project a fork base at HEAD. Without one the resolver re-derives
-    // the #683 base-check degrade (`fork-ref-unknown`, #4222) and records `none`;
-    // this test is about the ignore rule, so keep it on the natural capability.
-    const forkBase = runGit(['update-ref', 'refs/remotes/origin/HEAD', 'HEAD'], {
-      cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS,
-    });
-    assert.equal(forkBase.exitCode, 0, forkBase.stderr);
+    // codex: the main checkout is at the trunk tip, so the base check keeps the natural capability.
     const result = runGsdTools(
       ['query', 'dispatch-isolation', '--raw'], dir,
-      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } }),
+      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex' } }),
     );
     assert.equal(result.success, true, result.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
 
-    const status = runGit(['status', '--short', '--', '.gsd'], {
-      cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS,
-    });
-    assert.equal(status.exitCode, 0, status.stderr);
-    assert.equal(status.stdout.trim(), '', 'the sentinel must not appear in git status');
+    // `fossil changes --differ` is GSD's status read (ADR-XXXX): it lists EXTRA files too.
+    const status = fossilOrThrow(FIXTURES.get(dir), ['changes', '--differ'], dir);
+    assert.doesNotMatch(status, /\.gsd\//, 'the sentinel must not appear in the checkout status');
   });
 
-  test('a second dispatch leaves the new local ignore file unchanged (#5086)', (t) => {
-    const dir = createTempProject('gsd-5086-idempotent-');
+  test('a second dispatch does not add the .gsd/* ignore glob twice (#5086)', { skip: FOSSIL_SKIP }, (t) => {
+    const dir = createTempFossilProject('gsd-5086-idempotent-');
+    const fx = FIXTURES.get(dir);
     t.after(() => cleanup(dir));
-    const env = isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } });
-    const ignorePath = path.join(dir, '.gsd', '.gitignore');
+    const env = isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex', FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } });
 
     for (let i = 0; i < 2; i++) {
       const result = runGsdTools(['query', 'dispatch-isolation', '--raw'], dir, env);
       assert.equal(result.success, true, result.error);
-      assert.equal(fs.readFileSync(ignorePath, 'utf8'), '*\n');
-      assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+      assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
     }
+    const setting = fossilOrThrow(fx, ['settings', 'ignore-glob'], dir);
+    assert.equal(setting.match(/\.gsd\/\*/g)?.length, 1, setting);
+    assert.equal(fs.existsSync(path.join(dir, '.gsd', '.gitignore')), false, 'Fossil never reads a .gitignore, so none is written');
   });
 
-  test('dispatch sentinel preserves an existing local ignore file (#5086)', (t) => {
-    const dir = createFixture({ prefix: 'gsd-5086-existing-', git: true, planning: true, projectDoc: true });
+  test('dispatch sentinel keeps an existing local ignore-glob and the project\'s own .gsd files (#5086)', { skip: FOSSIL_SKIP }, (t) => {
+    const dir = createTempFossilProject('gsd-5086-existing-');
+    const fx = FIXTURES.get(dir);
     t.after(() => cleanup(dir));
+    fossilOrThrow(fx, ['settings', 'ignore-glob', 'build/*,'], dir);
     const gsdDir = path.join(dir, '.gsd');
     fs.mkdirSync(gsdDir);
-    const ignorePath = path.join(gsdDir, '.gitignore');
-    fs.writeFileSync(ignorePath, '!keep.txt\n');
     fs.writeFileSync(path.join(gsdDir, 'keep.txt'), 'keep\n');
 
-    const env = isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } });
+    const env = isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user } });
     for (let i = 0; i < 2; i++) {
       const result = runGsdTools(['query', 'dispatch-isolation', '--raw'], dir, env);
       assert.equal(result.success, true, result.error);
     }
-    const ignoreText = fs.readFileSync(ignorePath, 'utf8');
-    assert.ok(ignoreText.startsWith('!keep.txt\n'));
-    assert.equal(ignoreText.match(/# gsd-core dispatch sentinel/g)?.length, 1);
-
-    const status = runGit(['status', '--short', '--untracked-files=all', '--', '.gsd'], {
-      cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS,
-    });
-    assert.equal(status.exitCode, 0, status.stderr);
-    assert.equal(status.stdout.trim(), '?? .gsd/keep.txt');
+    const setting = fossilOrThrow(fx, ['settings', 'ignore-glob'], dir);
+    assert.match(setting, /build\/\*/);
+    assert.match(setting, /\.gsd\/\*/);
+    assert.equal(fs.readFileSync(path.join(gsdDir, 'keep.txt'), 'utf8'), 'keep\n', 'the project\'s own file is left alone');
   });
 
-  test('an unusable local ignore file does not prevent recording isolation (#5086)', (t) => {
+  test('outside a checkout the ignore glob cannot be seeded, and isolation is still recorded (#5086)', (t) => {
     const dir = createTempProject('gsd-5086-ignore-error-');
     t.after(() => cleanup(dir));
-    const ignorePath = path.join(dir, '.gsd', '.gitignore');
-    fs.mkdirSync(ignorePath, { recursive: true });
 
     const result = runGsdTools(
       ['query', 'record-dispatch-isolation', '--isolation', 'none', '--json'], dir,
@@ -1129,6 +1251,7 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
     assert.equal(result.success, true, result.error);
     assert.equal(JSON.parse(result.output).recorded, true);
     assert.equal(readSentinelRaw(dir).isolation, 'none');
+    assert.equal(fs.existsSync(path.join(dir, '.gsd', '.ignore-seeded')), false, 'no stamp, so a later writer retries');
   });
 
   test('a symlinked .gsd directory cannot redirect sentinel writes (#5086)', (t) => {
@@ -1151,33 +1274,6 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
     assert.equal(recorded.recorded, false);
     assert.match(recorded.error, /sentinel directory is a symlink/);
     assert.equal(fs.readdirSync(outside).length, 0);
-  });
-
-  test('a symlinked local ignore file cannot redirect writes (#5086)', (t) => {
-    const dir = createTempProject('gsd-5086-linked-ignore-');
-    const outside = createTempDir('gsd-5086-ignore-target-');
-    t.after(() => { cleanup(dir); cleanup(outside); });
-    const ignoreDir = path.join(dir, '.gsd');
-    fs.mkdirSync(ignoreDir);
-    const target = path.join(outside, 'target.txt');
-    fs.writeFileSync(target, 'unchanged\n');
-    try {
-      fs.symlinkSync(target, path.join(ignoreDir, '.gitignore'), 'file');
-    } catch (err) {
-      if (['EPERM', 'EACCES', 'ENOTSUP'].includes(err.code)) return t.skip(`symlink unavailable: ${err.code}`);
-      throw err;
-    }
-
-    const result = runGsdTools(
-      ['query', 'record-dispatch-isolation', '--isolation', 'none', '--json'], dir,
-      isolatedEnv({ home: dir }),
-    );
-    assert.equal(result.success, true, result.error);
-    const recorded = JSON.parse(result.output);
-    assert.equal(recorded.recorded, false);
-    assert.match(recorded.error, /sentinel ignore file is a symlink/);
-    assert.equal(fs.readFileSync(target, 'utf8'), 'unchanged\n');
-    assert.equal(fs.existsSync(sentinelFile(dir)), false);
   });
 
   // #3737 — the project-level opt-out (workflow.use_worktrees === false) is
@@ -1239,19 +1335,20 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
     assert.equal(sentinel.harness_flag, null);
   });
 
-  test('#3737: use_worktrees=true keeps the natural harness-worktree record', (t) => {
+  test('#3737: use_worktrees=true keeps the natural capability record', (t) => {
     const dir = createTempProject('gsd-3737-optout-');
     t.after(() => cleanup(dir));
     writeUseWorktrees(dir, true);
 
+    // codex: orchestrator-worktree, the natural capability this row expects recorded.
     const result = runGsdTools(
       ['query', 'dispatch-isolation', '--raw'],
       dir,
-      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } }),
+      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex' } }),
     );
     assert.equal(result.success, true, result.error);
-    assert.equal(result.output.trim(), 'harness-worktree');
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+    assert.equal(result.output.trim(), 'orchestrator-worktree');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
   });
 
   test('#3737: a non-boolean "false" string is not an opt-out (strict === false)', (t) => {
@@ -1262,11 +1359,11 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
     const result = runGsdTools(
       ['query', 'dispatch-isolation', '--raw'],
       dir,
-      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } }),
+      isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex' } }),
     );
     assert.equal(result.success, true, result.error);
-    assert.equal(result.output.trim(), 'harness-worktree', 'a string "false" must degrade to the default (worktrees on), never coerce');
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+    assert.equal(result.output.trim(), 'orchestrator-worktree', 'a string "false" must degrade to the default (worktrees on), never coerce');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
   });
 
   // #3963 — the opt-out read must see the value config-get sees. Under
@@ -1411,24 +1508,17 @@ describe('#3045 CORE REDESIGN — dispatch-isolation records as an unconditional
   });
 });
 
-describe('#4222 — the #683 base-check degrade is re-derived by the resolver, so a plain re-query cannot clobber it', () => {
-  // #4222 — the #683 worktree base-check auto-degrade (HEAD diverged from the
-  // fork base the harness forks worktrees from, origin/HEAD) was decided ONLY
-  // in workflow shell, after the resolve, and recorded via
-  // `--force-isolation none`. Unlike the #3737 opt-out, the resolver did not
-  // re-derive it, so any plain re-query — the orchestrator's own `--json`
-  // harnessFlag read, a subagent's gsd_run traffic — re-persisted
-  // `harness-worktree` over the record and the guard then denied the
-  // sequential dispatch the degrade had mandated.
+describe('#4222 — the #683 base-check degrade is re-derived by the resolver, so a plain re-query cannot clobber it', { skip: FOSSIL_SKIP }, () => {
+  // #4222 — the #683 base-check auto-degrade was decided ONLY in workflow
+  // shell, after the resolve, and recorded via `--force-isolation none`. The
+  // resolver did not re-derive it, so any plain re-query re-persisted the host
+  // capability over the record and the guard then denied the sequential
+  // dispatch the degrade had mandated.
   //
-  // Real git, real `origin`: a bare repo stands in for the remote so
-  // origin/HEAD resolves the same way the harness's fork base does. No
-  // network, no mocked execGit — the resolver must reach the same evaluation
-  // the `worktree base-check` subcommand runs.
-  function git(args, cwd) {
-    return gitOrThrow(args, { cwd });
-  }
-
+  // Fossil (ADR-XXXX §2): executor checkouts fork from the main checkout's
+  // current check-in, so the base check degrades when that check-in is not
+  // the trunk tip. A second checkout moves trunk on. GSD creates the executor
+  // checkouts itself, so harness-worktree is base-checked like orchestrator-worktree.
   function writeClaudeConfig(dir) {
     fs.writeFileSync(
       path.join(dir, '.planning', 'config.json'),
@@ -1436,52 +1526,63 @@ describe('#4222 — the #683 base-check degrade is re-derived by the resolver, s
     );
   }
 
-  /** A git project whose HEAD is pushed to a local bare `origin`, with origin/HEAD set. */
-  function projectWithOrigin(t, prefix) {
-    const dir = createTempGitProject(prefix);
-    const bare = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}origin-`));
-    t.after(() => {
-      cleanup(dir);
-      cleanup(bare);
-    });
-    git(['init', '--bare'], bare);
-    git(['remote', 'add', 'origin', bare], dir);
-    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], dir).trim();
-    git(['push', '-u', 'origin', branch], dir);
-    git(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${branch}`], dir);
+  /** A Fossil project whose main checkout is at the trunk tip. */
+  function projectAtTrunk(t, prefix) {
+    const dir = createTempFossilProject(prefix);
+    t.after(() => cleanup(dir));
     writeClaudeConfig(dir);
-    return { dir, branch };
+    return dir;
   }
 
-  /** Advance local HEAD one commit past origin/HEAD — the #683 divergence. */
-  function diverge(dir) {
-    fs.appendFileSync(path.join(dir, 'README.md'), 'local divergence\n');
-    git(['add', '-A'], dir);
-    git(['commit', '-m', 'local commit not on origin'], dir);
-    assert.notEqual(
-      git(['rev-parse', 'HEAD'], dir).trim(),
-      git(['rev-parse', 'origin/HEAD'], dir).trim(),
-      'precondition: HEAD must differ from origin/HEAD',
-    );
+  let moverCount = 0;
+  /** Commit to trunk from a second checkout, leaving the main checkout one check-in behind — the #683 drift. */
+  function drift(dir) {
+    const fx = FIXTURES.get(dir);
+    const mover = openCheckout(fx, `trunk-mover-${++moverCount}`);
+    writeFile(fx, 'README.md', `# fixture\nmoved on trunk ${moverCount}\n`, mover);
+    commitAll(fx, 'trunk moves on', ['README.md'], { checkout: mover });
+    const reason = runGsdTools(['checkout', 'base-check', '--mode', 'orchestrator-worktree', '--pick', 'reason'], dir, env(dir));
+    assert.equal(reason.output.trim(), 'head-behind-trunk', `precondition: the main checkout must be behind trunk: ${reason.error}`);
   }
 
-  const env = (dir) => isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_RUNTIME: 'claude' } });
+  /** Bring the main checkout back to the trunk tip. */
+  function catchUp(dir) {
+    fossilOrThrow(FIXTURES.get(dir), ['update', 'trunk'], dir);
+  }
 
-  test('#4222: HEAD == origin/HEAD — a fresh run records the natural harness-worktree capability (nothing is sticky)', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-basecheck-');
+  const env = (dir, runtime = 'codex') => isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_RUNTIME: runtime, ...fossilVars(dir) } });
+  const hookEnv = (dir) => isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_HOME: dir } });
+
+  test('#4222: main checkout at the trunk tip — a fresh run records the natural orchestrator-worktree capability (nothing is sticky)', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-basecheck-');
 
     const result = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
     assert.equal(result.success, true, result.error);
-    assert.equal(result.output.trim(), 'harness-worktree');
+    assert.equal(result.output.trim(), 'orchestrator-worktree');
     const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'harness-worktree', 'a non-diverged repo must keep the natural capability');
-    assert.equal(sentinel.harness_flag, 'isolation="worktree"');
+    assert.equal(sentinel.isolation, 'orchestrator-worktree', 'a checkout at the trunk tip must keep the natural capability');
+    assert.equal(sentinel.harness_flag, null);
     assert.equal(sentinel.phase, '1');
   });
 
-  test('#4222: HEAD diverged — a plain re-query records none and does not clobber the forced record', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-basecheck-');
-    diverge(dir);
+  test('#4222: harness-worktree — at the trunk tip a phase-level query keeps the capability (GSD creates the checkouts)', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-harness-');
+
+    const cli = runGsdTools(['checkout', 'base-check', '--mode', 'harness-worktree', '--pick', 'reason'], dir, env(dir));
+    assert.equal(cli.success, true, cli.error);
+    assert.equal(cli.output.trim(), 'head-matches-trunk');
+
+    const result = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir, 'claude'));
+    assert.equal(result.success, true, result.error);
+    assert.equal(result.output.trim(), 'harness-worktree');
+    const sentinel = readSentinelRaw(dir);
+    assert.equal(sentinel.isolation, 'harness-worktree', 'the resolver must reach the same verdict the CLI base-check emits');
+    assert.equal(sentinel.phase, '1');
+  });
+
+  test('#4222: trunk moved on — a plain re-query records none and does not clobber the forced record', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-basecheck-');
+    drift(dir);
 
     // The workflow's own re-record step after its shell base-check.
     const forced = runGsdTools(
@@ -1493,8 +1594,7 @@ describe('#4222 — the #683 base-check degrade is re-derived by the resolver, s
     assert.equal(forced.output.trim(), 'none');
     assert.equal(readSentinelRaw(dir).isolation, 'none');
 
-    // The plain re-query that pre-fix flipped the sentinel back to
-    // harness-worktree (#4222 reproduction — the `--json` harnessFlag read).
+    // The plain re-query that pre-fix flipped the sentinel back to the capability.
     const requery = runGsdTools(['query', 'dispatch-isolation', '--json', '--phase', '1'], dir, env(dir));
     assert.equal(requery.success, true, requery.error);
     const sentinel = readSentinelRaw(dir);
@@ -1503,24 +1603,21 @@ describe('#4222 — the #683 base-check degrade is re-derived by the resolver, s
     assert.equal(sentinel.phase, '1');
   });
 
-  test('#4222: HEAD diverged — stdout still reports the host capability (the shell fail-closed guard depends on it)', (t) => {
+  test('#4222: trunk moved on — stdout still reports the host capability (the shell fail-closed guard depends on it)', (t) => {
     // The degrade is applied to the RECORDED decision only. Every dispatch
     // site treats an unguarded `none` on stdout as "this runtime declares no
     // executor-isolation primitive" and exits 1, so the resolver's stdout
-    // contract must not change — the shell still runs its own base-check
-    // and prints the divergence message from it.
-    const { dir } = projectWithOrigin(t, 'gsd-4222-basecheck-');
-    diverge(dir);
+    // contract must not change.
+    const dir = projectAtTrunk(t, 'gsd-4222-basecheck-');
+    drift(dir);
 
     const raw = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
     assert.equal(raw.success, true, raw.error);
-    assert.equal(raw.output.trim(), 'harness-worktree', 'stdout is the capability, not the recorded decision');
+    assert.equal(raw.output.trim(), 'orchestrator-worktree', 'stdout is the capability, not the recorded decision');
 
     const json = runGsdTools(['query', 'dispatch-isolation', '--json', '--phase', '1'], dir, env(dir));
     assert.equal(json.success, true, json.error);
-    const parsed = JSON.parse(json.output);
-    assert.equal(parsed.isolation, 'harness-worktree');
-    assert.equal(parsed.harnessFlag, 'isolation="worktree"');
+    assert.equal(JSON.parse(json.output).isolation, 'orchestrator-worktree');
 
     // ...while the sentinel — the guard's input — carries the degrade from
     // the very first plain query, with no prior `--force-isolation` record.
@@ -1529,145 +1626,69 @@ describe('#4222 — the #683 base-check degrade is re-derived by the resolver, s
     assert.equal(sentinel.harness_flag, null);
   });
 
-  test('#4222: HEAD diverged — the degrade wins over --force-isolation harness-worktree (mirrors #3737)', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-basecheck-');
-    diverge(dir);
+  test('#4222: trunk moved on — the degrade wins over --force-isolation orchestrator-worktree (mirrors #3737)', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-basecheck-');
+    drift(dir);
 
     const forced = runGsdTools(
-      ['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'harness-worktree'],
+      ['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'orchestrator-worktree'],
       dir,
       env(dir),
     );
     assert.equal(forced.success, true, forced.error);
-    assert.equal(forced.output.trim(), 'harness-worktree', 'stdout honours the force');
-    assert.equal(readSentinelRaw(dir).isolation, 'none', 'the harness would still fork from the diverged base — the record must say none');
+    assert.equal(forced.output.trim(), 'orchestrator-worktree', 'stdout honours the force');
+    assert.equal(readSentinelRaw(dir).isolation, 'none', 'executor checkouts would still fork from the stale base — the record must say none');
   });
 
-  test('#4222: not sticky — once origin/HEAD catches up to HEAD, a plain re-query records harness-worktree again', (t) => {
-    const { dir, branch } = projectWithOrigin(t, 'gsd-4222-basecheck-');
-    diverge(dir);
+  test('#4222: not sticky — once the main checkout is back at the trunk tip, a plain re-query records the capability again', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-basecheck-');
+    drift(dir);
 
     const first = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
     assert.equal(first.success, true, first.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'none', 'precondition: the diverged run recorded none');
+    assert.equal(readSentinelRaw(dir).isolation, 'none', 'precondition: the drifted run recorded none');
 
-    // Push local HEAD to origin so origin/HEAD == HEAD again.
-    git(['push', 'origin', branch], dir);
-    assert.equal(git(['rev-parse', 'HEAD'], dir).trim(), git(['rev-parse', 'origin/HEAD'], dir).trim());
-
+    catchUp(dir);
     const second = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
     assert.equal(second.success, true, second.error);
-    const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'harness-worktree', 'the evaluation reads live git state — a prior none must not persist');
-    assert.equal(sentinel.harness_flag, 'isolation="worktree"');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree', 'the evaluation reads live checkout state — a prior none must not persist');
   });
 
-  test('#4222: the resolved mode is threaded into the evaluation — orchestrator-worktree honours worktree.baseRef:"head" (#3659)', (t) => {
-    // In orchestrator-worktree mode GSD itself creates the worktree from the
-    // orchestrator HEAD, so baseRef "head" legitimately suppresses the
-    // divergence check; in harness-worktree mode it never did (#48). The
-    // resolver must pass the mode it resolved, not default to harness.
-    const { dir } = projectWithOrigin(t, 'gsd-4222-basecheck-');
-    diverge(dir);
-    fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, '.claude', 'settings.local.json'),
-      JSON.stringify({ worktree: { baseRef: 'head' } }),
-    );
+  test('#4222: end-to-end — after a plain re-query on a drifted checkout the guard ALLOWS the sequential dispatch', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-basecheck-');
+    drift(dir);
 
-    const codex = runGsdTools(
-      ['query', 'dispatch-isolation', '--raw', '--phase', '1'],
-      dir,
-      { ...env(dir), GSD_RUNTIME: 'codex' },
-    );
-    assert.equal(codex.success, true, codex.error);
-    assert.equal(codex.output.trim(), 'orchestrator-worktree', 'precondition: codex resolves to orchestrator-worktree');
-    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree', 'baseRef "head" suppresses the check where GSD creates the worktree');
-
-    // Since #4588 the Claude Code harness is measured to honour baseRef "head"
-    // too, so with no WorktreeCreate hook the same repo keeps the capability
-    // under harness-worktree (the #48 "harness ignores it" premise is retired).
-    const claude = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
-    assert.equal(claude.success, true, claude.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree', 'the harness honours baseRef "head" where no WorktreeCreate hook replaces it (#4588)');
-  });
-
-  test('#4630: a WorktreeCreate hook host re-derives the #4881 interlock — the resolver records none and the CLI base-check agrees', (t) => {
-    // #4881: a WorktreeCreate hook replaces the harness's worktree creation, so
-    // baseRef "head" says nothing about the fork base there and the base-check
-    // compares against origin/HEAD. That interlock is derived from settings the
-    // resolver reads on every call, so it belongs to the shared derivation
-    // (evaluateWorktreeBaseDegradeForCwd), not the CLI wrapper: had it stayed in
-    // cmdWorktreeBaseCheck, this repo would degrade on the CLI and record
-    // harness-worktree from the resolver — the disagreement #4222's extraction
-    // exists to rule out.
-    const { dir } = projectWithOrigin(t, 'gsd-4630-hookhost-');
-    diverge(dir);
-    fs.mkdirSync(path.join(dir, '.claude'), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, '.claude', 'settings.local.json'),
-      JSON.stringify({
-        worktree: { baseRef: 'head' },
-        hooks: { WorktreeCreate: [{ hooks: [{ type: 'command', command: 'true' }] }] },
-      }),
-    );
-
-    const cli = runGsdTools(['query', 'worktree.base-check', '--mode', 'harness-worktree', '--pick', 'reason'], dir, env(dir));
-    assert.equal(cli.success, true, cli.error);
-    assert.equal(cli.output.trim(), 'baseref-head-bypassed-by-hook', 'precondition: the CLI base-check degrades on the hook host');
-
-    const resolved = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
-    assert.equal(resolved.success, true, resolved.error);
-    const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'none', 'the resolver must reach the same verdict the CLI base-check emits');
-    assert.equal(sentinel.decided_by, 'resolver', 'a settings-derived degrade is re-derivable, so a later plain query re-evaluates it');
-  });
-
-  test('#4222: end-to-end — after a plain re-query on a diverged repo the guard ALLOWS the sequential dispatch', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-basecheck-');
-    diverge(dir);
-
-    // The workflow's resolve → shell base-check → `--force-isolation none`
-    // re-record, then the plain `--json` read that clobbered the record
-    // pre-fix (the originating session's first denial).
     const forced = runGsdTools(
       ['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'none'],
       dir,
-      env(dir),
+      env(dir, 'claude'),
     );
     assert.equal(forced.success, true, forced.error);
-    const requery = runGsdTools(['query', 'dispatch-isolation', '--json', '--phase', '1'], dir, env(dir));
+    const requery = runGsdTools(['query', 'dispatch-isolation', '--json', '--phase', '1'], dir, env(dir, 'claude'));
     assert.equal(requery.success, true, requery.error);
 
     // The guard fires on the sequential inline Agent() dispatch (no
     // isolation kwarg) and must NOT deny it (#4222's user-visible symptom).
-    const r = runHook(agentPayload(), dir, isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_HOME: dir } }));
-    assert.equal(r.status, 0, `guard denied a sequential dispatch after a plain re-query on a diverged repo: stdout=${r.stdout} stderr=${r.stderr}`);
+    const r = runHook(agentPayload(), dir, hookEnv(dir));
+    assert.equal(r.status, 0, `guard denied a sequential dispatch after a plain re-query on a drifted checkout: stdout=${r.stdout} stderr=${r.stderr}`);
   });
 
-  test('#4222: a PLAN-SCOPED plain re-record does not re-derive the base check — HEAD moving mid-run keeps the plan on harness-worktree', (t) => {
+  test('#4222: a PLAN-SCOPED plain re-record does not re-derive the base check — the plan keeps harness-worktree', (t) => {
     // The run's base check is taken at the phase-level resolve (and between
-    // waves, #1369). HEAD can still move after a plan was decided `true`: in a
-    // mixed wave a sequential plan commits on the main tree first. A plain query
-    // scoped to the plan, which is what the per-plan gate runs when it cannot read
-    // the capability, must still record it, or the guard allows that plan's
-    // flag-less spawn.
-    const { dir } = projectWithOrigin(t, 'gsd-4222-planscope-');
-    const hookEnv = isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_HOME: dir } });
+    // waves, #1369). A plain query scoped to the plan, which is what the
+    // per-plan gate runs when it cannot read the capability, must still record
+    // it, or the guard allows that plan's unpinned spawn.
+    const dir = projectAtTrunk(t, 'gsd-4222-planscope-');
     const dispatch = (plan) => agentPayload({
       tool_input: { subagent_type: 'gsd-executor', prompt: `[gsd:dispatch phase="1" plan="${plan}"] Execute the plan.` },
     });
 
-    const phase = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
+    drift(dir);
+    const phase = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir, 'claude'));
     assert.equal(phase.success, true, phase.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree', 'precondition: the phase-level resolve did not degrade');
+    assert.equal(readSentinelRaw(dir).isolation, 'none', 'control: a query naming no plan re-derives the degrade');
 
-    diverge(dir);
-    const phaseAgain = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
-    assert.equal(phaseAgain.success, true, phaseAgain.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'none', 'control: a query naming no plan still re-derives the degrade on the moved HEAD');
-
-    const plan = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan', '01-02'], dir, env(dir));
+    const plan = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan', '01-02'], dir, env(dir, 'claude'));
     assert.equal(plan.success, true, plan.error);
     assert.equal(plan.output.trim(), 'harness-worktree');
     const sentinel = readSentinelRaw(dir);
@@ -1676,55 +1697,57 @@ describe('#4222 — the #683 base-check degrade is re-derived by the resolver, s
     assert.equal(sentinel.plan, '01-02');
     assert.equal(sentinel.decided_by, 'resolver');
 
-    const flagless = runHook(dispatch('01-02'), dir, hookEnv);
-    assert.equal(flagless.status, 2, `the guard must refuse the flag-less spawn of a plan decided harness-worktree: stdout=${flagless.stdout} stderr=${flagless.stderr}`);
-    assert.equal(JSON.parse(flagless.stdout).decision, 'block');
+    const unpinned = blockedOut(runHook(dispatch('01-02'), dir, hookEnv(dir)));
+    assert.equal(unpinned.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED, 'the guard must refuse the unpinned spawn of a plan decided harness-worktree');
+    const checkout = mkExecutorCheckout(dir);
+    const pinned = runHook(pinnedPayload(checkout, { prompt: '[gsd:dispatch phase="1" plan="01-02"] Execute the plan.' }), dir, hookEnv(dir));
+    assert.equal(pinned.status, 0, `the same spawn pinned to its checkout is allowed: stdout=${pinned.stdout} stderr=${pinned.stderr}`);
   });
 
-  test('#4222: a FORCED plan-scoped record does not re-derive the base check either — the per-plan gate\'s `true` branch on a moved HEAD', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-planscope-');
-    diverge(dir);
+  test('#4222: a FORCED plan-scoped record does not re-derive the base check either — the per-plan gate\'s `true` branch', (t) => {
+    const dir = projectAtTrunk(t, 'gsd-4222-planscope-');
+    drift(dir);
 
-    const unscoped = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'harness-worktree'], dir, env(dir));
+    const unscoped = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'harness-worktree'], dir, env(dir, 'claude'));
     assert.equal(unscoped.success, true, unscoped.error);
     assert.equal(readSentinelRaw(dir).isolation, 'none', 'control: with no --plan the degrade wins over a force');
 
-    const forced = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan', '01-02', '--force-isolation', 'harness-worktree'], dir, env(dir));
+    const forced = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan', '01-02', '--force-isolation', 'harness-worktree'], dir, env(dir, 'claude'));
     assert.equal(forced.success, true, forced.error);
     const sentinel = readSentinelRaw(dir);
     assert.equal(sentinel.isolation, 'harness-worktree', 'the plan keeps the capability its gate forced');
     assert.equal(sentinel.harness_flag, 'isolation="worktree"');
     assert.equal(sentinel.plan, '01-02');
 
-    const flagless = runHook(agentPayload({
+    const unpinned = blockedOut(runHook(agentPayload({
       tool_input: { subagent_type: 'gsd-executor', prompt: '[gsd:dispatch phase="1" plan="01-02"] Execute the plan.' },
-    }), dir, isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_HOME: dir } }));
-    assert.equal(flagless.status, 2, `the guard must refuse the flag-less spawn of a plan decided harness-worktree: stdout=${flagless.stdout} stderr=${flagless.stderr}`);
+    }), dir, hookEnv(dir)));
+    assert.equal(unpinned.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED, 'the guard must refuse the unpinned spawn of a plan decided harness-worktree');
   });
 
   test('#4222: an EMPTY --plan value (the per-plan gate\'s `"$plan_id"` after a lost shell) is still a plan-scoped write — no `none` for the whole phase', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-planscope-');
-    diverge(dir);
+    const dir = projectAtTrunk(t, 'gsd-4222-planscope-');
+    drift(dir);
 
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan', ''], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan', ''], dir, env(dir, 'claude'));
     assert.equal(r.success, true, r.error);
     const sentinel = readSentinelRaw(dir);
     assert.equal(sentinel.isolation, 'harness-worktree', 'the flag, not its value, makes the write plan-scoped');
     assert.equal(sentinel.plan, null, 'the empty value still names no plan in the record');
 
-    const flagless = runHook(agentPayload({
+    const unpinned = blockedOut(runHook(agentPayload({
       tool_input: { subagent_type: 'gsd-executor', prompt: '[gsd:dispatch phase="1" plan="01-03"] Execute the plan.' },
-    }), dir, isolatedEnv({ home: dir, claudeConfigDir: path.join(dir, '.claude'), override: { GSD_HOME: dir } }));
-    assert.equal(flagless.status, 2, `a phase-scoped none would let every plan of the phase spawn flag-less: stdout=${flagless.stdout} stderr=${flagless.stderr}`);
+    }), dir, hookEnv(dir)));
+    assert.equal(unpinned.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED, 'a phase-scoped none would let every plan of the phase spawn unpinned');
   });
 
   // The flag-declaration seam reads a bare value flag as absent unless the verb's spec lists it in
   // bareEmptyFlags, so this row pins that `plan` stays a presence test for the base check.
   test('#4222: a BARE trailing --plan (no value token at all) is still a plan-scoped write', (t) => {
-    const { dir } = projectWithOrigin(t, 'gsd-4222-planbare-');
-    diverge(dir);
+    const dir = projectAtTrunk(t, 'gsd-4222-planbare-');
+    drift(dir);
 
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1', '--plan'], dir, env(dir, 'claude'));
     assert.equal(r.success, true, r.error);
     const sentinel = readSentinelRaw(dir);
     assert.equal(sentinel.isolation, 'harness-worktree', 'a bare --plan is present, so the base check is not re-derived');
@@ -1815,67 +1838,42 @@ describe('#3045 MAJOR — --harness-flag can now accept a bare CLI-flag value (C
   });
 });
 
-describe('#3045 MINOR — writer/reader sentinel path derivation now agrees for a linked worktree without its own .planning/', () => {
-  function git(args, cwd) {
-    gitOrThrow(args, { cwd });
-  }
-
-  test('a sentinel written from a linked worktree (via --cwd) is found by readSentinel() called with that SAME worktree path', (t) => {
-    const mainRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3045-minor-main-'));
-    const wtParent = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-3045-minor-wtparent-'));
-    t.after(() => {
-      cleanup(mainRepo);
-      cleanup(wtParent);
-    });
-    git(['init'], mainRepo);
-    git(['config', 'user.email', 'test@test.com'], mainRepo);
-    git(['config', 'user.name', 'Test'], mainRepo);
-    git(['config', 'commit.gpgsign', 'false'], mainRepo);
-    fs.writeFileSync(path.join(mainRepo, 'README.md'), 'placeholder\n');
-    git(['add', '-A'], mainRepo);
-    git(['commit', '-m', 'initial commit'], mainRepo);
-    // #4222: the resolver now re-derives the #683 base-check for the decision
-    // it records, and a repo with no fork base at all (`fork-ref-unknown`)
-    // legitimately degrades to `none` — the verdict the workflow shell already
-    // reached on this shape. This test is about path derivation, not the
-    // degrade, so give the fixture an origin whose HEAD matches its own and
-    // the natural capability is what gets recorded.
-    git(['remote', 'add', 'origin', mainRepo], mainRepo);
-    git(['fetch', '--quiet', 'origin'], mainRepo);
-    const mainBranch = gitOrThrow(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: mainRepo }).trim();
-    git(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${mainBranch}`], mainRepo);
-
-    // .planning/ is created AFTER the commit — uncommitted/untracked, the
-    // documented shape where a linked worktree does NOT get its own copy
-    // (git worktree only checks out tracked files).
+describe('#3045 MINOR — writer/reader sentinel path derivation now agrees for an executor checkout without its own .planning/', { skip: FOSSIL_SKIP }, () => {
+  test('a sentinel written from an executor checkout (via --cwd) is found by readSentinel() called with that SAME checkout path', (t) => {
+    const fx = createFossilRepo({ prefix: 'gsd-3045-minor-' });
+    t.after(() => cleanupFossilRepo(fx));
+    const mainRepo = fx.main;
+    // .planning/ is never committed — the shape where a second checkout does
+    // NOT get its own copy (`fossil open` only checks out versioned files).
     fs.mkdirSync(path.join(mainRepo, '.planning'));
     fs.writeFileSync(path.join(mainRepo, '.planning', 'config.json'), JSON.stringify({}));
 
-    const linked = path.join(wtParent, 'linked');
-    git(['worktree', 'add', linked, '-b', 'gsd-3045-minor-branch'], mainRepo);
-    assert.equal(fs.existsSync(path.join(linked, '.planning')), false, 'precondition: linked worktree has no own .planning/');
+    // A GSD executor checkout: a second `fossil open` plus the marker naming the main checkout.
+    const linked = openCheckout(fx, 'linked');
+    fs.writeFileSync(path.join(linked, '.gsd-checkout.json'), JSON.stringify({ main: mainRepo, branch: 'gsd/3045-minor', plan: null }));
+    assert.equal(fs.existsSync(path.join(linked, '.planning')), false, 'precondition: the executor checkout has no own .planning/');
 
-    // Write FROM the linked worktree path — mirrors an orchestrator
-    // running in a linked worktree calling `dispatch-isolation`.
+    // Write FROM the executor checkout path — mirrors an orchestrator running
+    // there calling `dispatch-isolation`. codex: the main checkout is at the
+    // trunk tip, so the natural capability is what gets recorded.
     const result = runGsdTools(
       ['query', 'dispatch-isolation', '--raw', '--cwd', linked, '--phase', '1'],
       mainRepo,
-      isolatedEnv({ home: mainRepo, override: { GSD_RUNTIME: 'claude' } }),
+      isolatedEnv({ home: mainRepo, override: { GSD_RUNTIME: 'codex' } }),
     );
     assert.equal(result.success, true, result.error);
 
-    // The writer resolved up to the MAIN worktree (findProjectRoot(resolveMainWorktreeCwd(...))) —
-    // the sentinel must NOT exist at the linked worktree's own (nonexistent) .gsd/.
-    assert.equal(fs.existsSync(sentinelFile(linked)), false, 'writer must not have written under the linked worktree itself');
-    assert.equal(fs.existsSync(sentinelFile(mainRepo)), true, 'writer must have resolved up to the main worktree');
+    // The writer resolved up to the MAIN checkout — the sentinel must NOT exist at the executor checkout's own .gsd/.
+    assert.equal(fs.existsSync(sentinelFile(linked)), false, 'writer must not have written under the executor checkout itself');
+    assert.equal(fs.existsSync(sentinelFile(mainRepo)), true, 'writer must have resolved up to the main checkout');
 
-    // The READER, given the raw linked-worktree cwd (exactly what a guard
+    // The READER, given the raw executor-checkout cwd (exactly what a guard
     // hook receives as data.cwd / workspace_roots[i]), must derive the SAME
     // root the writer did and find the sentinel — this is the MINOR fix.
     const read = readSentinel(linked);
-    assert.equal(read.present, true, 'reader must resolve the linked worktree up to the main worktree, same as the writer');
+    assert.equal(read.present, true, 'reader must resolve the executor checkout up to the main checkout, same as the writer');
     assert.equal(read.stale, false);
-    assert.equal(read.isolation, 'harness-worktree');
+    assert.equal(read.isolation, 'orchestrator-worktree');
   });
 });
 
@@ -2092,7 +2090,7 @@ describe('#2486 regression: inspect-dispatch-isolation is the sentinel-free read
 // tree that copies hooks/ + the seam module but never gsd-core/bin/lib/ or
 // tsconfig.build.json (tests/helpers/cold-runtime-lib-fixture.cjs) — the
 // REAL gsd-core/bin/lib/ is never touched.
-describe('gsd-agent-isolation-guard.js: #3582 cold tree — RuntimeBuildError surfaces distinctly', () => {
+describe('gsd-agent-isolation-guard.js: #3582 cold tree — RuntimeBuildError surfaces distinctly', { skip: FOSSIL_SKIP }, () => {
   const { buildColdInstallTree } = require('./helpers/cold-runtime-lib-fixture.cjs');
 
   test('missing compiled runtime library -> DENY (fail-closed) with the seam\'s own actionable message, not the generic config-unreadable text', (t) => {
@@ -2131,20 +2129,15 @@ describe('gsd-agent-isolation-guard.js: #3582 cold tree — RuntimeBuildError su
 // checkout) the fallback denied the sequential dispatch the config
 // explicitly allowed. The ladder now lives in planning-workspace and both
 // the resolver and the guard consume it.
-describe('guard fallback — worktreesOptedOut ladder (#3972)', () => {
+describe('guard fallback — worktreesOptedOut ladder (#3972)', { skip: FOSSIL_SKIP }, () => {
   function wsFixture(rootCfg, wsCfg) {
-    const dir = createTempDir('gsd-3972-guard-');
+    // #4734: a real Fossil checkout. Production GSD workspaces are checkouts;
+    // without one the fallback's definitive not-a-checkout degrade — not the
+    // ladder — would answer the "no opt-out" pin below.
+    const dir = createTempFossilProject('gsd-3972-guard-', { projectDoc: false });
     fs.mkdirSync(path.join(dir, '.planning', 'workstreams', 'alpha'), { recursive: true });
     fs.writeFileSync(path.join(dir, '.planning', 'config.json'), JSON.stringify(rootCfg));
     fs.writeFileSync(path.join(dir, '.planning', 'workstreams', 'alpha', 'config.json'), JSON.stringify(wsCfg));
-    // #4734: a real repository HEAD. Production GSD workspaces are git repos;
-    // without this the fallback's new definitive-no-repository degrade — not
-    // the ladder — would answer the "no opt-out" pin below.
-    const gitOpts = { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS };
-    gitOrThrow(['init'], gitOpts);
-    gitOrThrow(['config', 'user.email', 'test@test.com'], gitOpts);
-    gitOrThrow(['config', 'user.name', 'Test'], gitOpts);
-    gitOrThrow(['commit', '--allow-empty', '-m', 'initial commit'], gitOpts);
     return dir;
   }
 
@@ -2167,8 +2160,8 @@ describe('guard fallback — worktreesOptedOut ladder (#3972)', () => {
   test('#3972: no opt-out anywhere still denies (unchanged)', (t) => {
     const dir = wsFixture({ runtime: 'claude' }, { runtime: 'claude' });
     t.after(() => cleanup(dir));
-    const r = runHook(agentPayload(), dir, { GSD_WORKSTREAM: 'alpha' });
-    assert.equal(r.status, 2, 'the guard must keep demanding the harness flag when nothing opted out');
+    const out = blockedOut(runHook(agentPayload(), dir, { GSD_WORKSTREAM: 'alpha' }));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED, 'the guard must keep demanding the checkout pin when nothing opted out');
   });
 });
 
@@ -2259,67 +2252,76 @@ describe('hooks/lib/isolation-deny-reason.js — sanitizeForReason (#4594 F2/F5/
   });
 });
 
-// ─── #4734: a project root that is not a git repository ──────────────────────
+// ─── #4734: a project root that is not inside a Fossil checkout ──────────────
 
-describe('gsd-agent-isolation-guard.js: #4734 — a non-git project root is never demanded worktree isolation', () => {
-  // The bug's world: `.planning/` at the root of a directory that is NOT a
-  // git repository (a multi-repo workspace). `git rev-parse HEAD` exits 128 —
-  // git's definitive answer that no repository exists here — so a harness
-  // worktree can never be created and the fallback must degrade to 'none'
-  // instead of demanding the flag and blocking every dispatch.
-  function mkNonGitProject(prefix) {
+describe('gsd-agent-isolation-guard.js: #4734 — a non-checkout project root is never demanded worktree isolation', { skip: FOSSIL_SKIP }, () => {
+  // The bug's world: `.planning/` at the root of a directory that is NOT
+  // inside a Fossil checkout (a multi-repo workspace). Fossil's definitive
+  // "not within an open check-out" answer means no isolated checkout can be
+  // created and the fallback must degrade to 'none' instead of demanding the
+  // flag and blocking every dispatch.
+  function mkNonCheckoutProject(prefix) {
     const dir = createTempDir(prefix);
     fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
     writeConfig(dir, JSON.stringify({ runtime: 'claude' }));
     return dir;
   }
 
-  function mkGitProject(prefix) {
-    // Mirror of mkNonGitProject with a real repository HEAD — the positive
-    // control proving the git check, not something else, drives the degrade.
-    const dir = createFixture({ prefix, planning: true, git: true, projectDoc: false });
+  function mkCheckoutProject(prefix) {
+    // Mirror of mkNonCheckoutProject inside a real Fossil checkout — the positive
+    // control proving the checkout check, not something else, drives the degrade.
+    const dir = createTempFossilProject(prefix, { projectDoc: false });
     writeConfig(dir, JSON.stringify({ runtime: 'claude' }));
     return dir;
   }
 
-  test('no sentinel (fallback path) + registry harness-worktree + non-git root → ALLOW a flag-less dispatch', (t) => {
-    const project = mkNonGitProject('gsd-aig-4734-nogit-');
+  test('no sentinel (fallback path) + registry harness-worktree + non-checkout root → ALLOW an unpinned dispatch', (t) => {
+    const project = mkNonCheckoutProject('gsd-aig-4734-nogit-');
     t.after(() => cleanup(project));
     const r = runHook(agentPayload(), project);
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
     assert.equal(r.stdout, '', 'an allowed dispatch must not write a block decision');
   });
 
-  test('stale sentinel lying "none" + non-git root → the fallback re-derives and still allows', (t) => {
-    const project = mkNonGitProject('gsd-aig-4734-nogit-stale-');
+  test('stale sentinel lying "none" + non-checkout root → the fallback re-derives and still allows', (t) => {
+    const project = mkNonCheckoutProject('gsd-aig-4734-nogit-stale-');
     t.after(() => cleanup(project));
     writeSentinel(project, { isolation: 'none', writtenAt: Date.now() - (SENTINEL_STALE_MS + 60000) });
     const r = runHook(agentPayload(), project);
     assert.equal(r.status, 0, `stdout: ${r.stdout} stderr: ${r.stderr}`);
   });
 
-  test('positive control: the same shape in a git-inited root still DENIES (the repository is the differentiator)', (t) => {
-    const project = mkGitProject('gsd-aig-4734-git-');
+  test('positive control: the same shape in a Fossil checkout still DENIES (the checkout is the differentiator)', (t) => {
+    const project = mkCheckoutProject('gsd-aig-4734-checkout-');
     t.after(() => cleanup(project));
-    const r = runHook(agentPayload(), project);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    const out = blockedOut(runHook(agentPayload(), project));
+    assert.equal(out.reason_code, REASON_CODE.CHECKOUT_NOT_PINNED);
   });
 
-  test('#4734 scope: a FRESH sentinel still governs a non-git root — the fix is fallback-only', (t) => {
+  test('#4734 scope: a FRESH sentinel still governs a non-checkout root — the fix is fallback-only', (t) => {
     // The sentinel-fresh path carries the workflow's own confirmed decision;
-    // with the base-check degrade (#4734a) that decision is made where git is
+    // with the base-check degrade (#4734a) that decision is made where fossil is
     // actually consulted. The guard does not second-guess it here.
-    const project = mkNonGitProject('gsd-aig-4734-nogit-fresh-');
+    const project = mkNonCheckoutProject('gsd-aig-4734-nogit-fresh-');
     t.after(() => cleanup(project));
     writeSentinel(project, { isolation: 'harness-worktree', harnessFlag: 'isolation="worktree"' });
-    const r = runHook(agentPayload(), project);
-    assert.equal(r.status, 2, `stdout: ${r.stdout} stderr: ${r.stderr}`);
-    assert.equal(JSON.parse(r.stdout).decision, 'block');
+    const out = blockedOut(runHook(agentPayload(), project));
+    assert.equal(out.reason_code, REASON_CODE.PROJECT_NOT_CHECKOUT, 'no executor checkout can belong to a project in no checkout');
+  });
+
+  test('#4734 scope: a fresh harness-worktree record on a non-checkout root refuses even a pinned dispatch', (t) => {
+    const project = mkNonCheckoutProject('gsd-aig-4734-nogit-pinned-');
+    t.after(() => cleanup(project));
+    const elsewhere = createTempFossilProject('gsd-aig-4734-elsewhere-', { projectDoc: false });
+    t.after(() => cleanup(elsewhere));
+    const checkout = mkExecutorCheckout(elsewhere);
+    writeSentinel(project, { isolation: 'harness-worktree', harnessFlag: null });
+    const out = blockedOut(runHook(pinnedPayload(checkout), project));
+    assert.equal(out.reason_code, REASON_CODE.PROJECT_NOT_CHECKOUT);
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #5682 — interleaved per-dispatch records (in-process, real record-dispatch-isolation writer)', () => {
+describe('gsd-agent-isolation-guard.js: #5682 — interleaved per-dispatch records (in-process, real record-dispatch-isolation writer)', { skip: FOSSIL_SKIP }, () => {
   const guardModule = require('../hooks/gsd-agent-isolation-guard.js');
   const FLAG = 'isolation="worktree"';
   const A = { phase: '21', plan: '21-13' };
@@ -2355,7 +2357,7 @@ describe('gsd-agent-isolation-guard.js: #5682 — interleaved per-dispatch recor
     assert.equal(forA.sentinelDiscarded, null, 'A\'s record was consulted, not discarded');
 
     const forB = guardModule.resolveIsolationState(project, { clock, dispatchIds: B });
-    assert.equal(forB.isolation, 'harness-worktree', 'B\'s dispatch still requires the harness flag');
+    assert.equal(forB.isolation, 'harness-worktree', 'B\'s dispatch still requires the checkout pin');
     assert.equal(forB.harnessFlag, FLAG);
     assert.equal(forB.sentinelDiscarded, null);
   });
@@ -2373,7 +2375,9 @@ describe('gsd-agent-isolation-guard.js: #5682 — interleaved per-dispatch recor
 // record on a plain query instead of racing the shell for the file. Every
 // test drives the real CLI (runGsdTools) and reads the sentinel it wrote.
 describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade instead of clobbering it', () => {
-  const env = (dir) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } });
+  const env = (dir) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', ...fossilVars(dir) } });
+  // codex for the rows that expect the natural capability recorded: orchestrator-worktree.
+  const codexEnv = (dir) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex' } });
 
   function shellDegradesToNone(dir, scopeArgs = []) {
     // The per-plan gate's re-record shape: the shell decided `none` where the
@@ -2494,10 +2498,10 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
     shellDegradesToNone(dir);
     assert.equal(readSentinelRaw(dir).phase, null);
 
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, codexEnv(dir));
     assert.equal(r.success, true, r.error);
     const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'harness-worktree');
+    assert.equal(sentinel.isolation, 'orchestrator-worktree');
     assert.equal(sentinel.phase, '7');
   });
 
@@ -2507,12 +2511,12 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
     shellDegradesToNone(dir, ['--phase', '7']);
 
     const r = runGsdTools(
-      ['query', 'dispatch-isolation', '--raw', '--phase', '7', '--force-isolation', 'harness-worktree'],
+      ['query', 'dispatch-isolation', '--raw', '--phase', '7', '--force-isolation', 'orchestrator-worktree'],
       dir,
-      env(dir),
+      codexEnv(dir),
     );
     assert.equal(r.success, true, r.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
   });
 
   test('a STALE `none` record is not held — a plain query past the reader\'s freshness window records the capability again (nothing is permanently sticky)', (t) => {
@@ -2527,10 +2531,10 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
     const staleWrittenAt = 1_000_000_000_000;
     writeSentinel(dir, { isolation: 'none', writtenAt: staleWrittenAt });
 
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw'], dir, codexEnv(dir));
     assert.equal(r.success, true, r.error);
     const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'harness-worktree');
+    assert.equal(sentinel.isolation, 'orchestrator-worktree');
     assert.ok(sentinel.written_at > staleWrittenAt, 'freshly rewritten, not the held stale record');
   });
 
@@ -2540,9 +2544,9 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
     fs.mkdirSync(path.dirname(sentinelFile(dir)), { recursive: true });
     fs.writeFileSync(sentinelFile(dir), '{ this is not valid json');
 
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw'], dir, codexEnv(dir));
     assert.equal(r.success, true, r.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree');
   });
 
   test('a fresh run with NO sentinel records the natural capability exactly as before', (t) => {
@@ -2550,11 +2554,11 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
     t.after(() => cleanup(dir));
     assert.equal(fs.existsSync(sentinelFile(dir)), false, 'precondition: no sentinel');
 
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, codexEnv(dir));
     assert.equal(r.success, true, r.error);
     const sentinel = readSentinelRaw(dir);
-    assert.equal(sentinel.isolation, 'harness-worktree');
-    assert.equal(sentinel.harness_flag, 'isolation="worktree"');
+    assert.equal(sentinel.isolation, 'orchestrator-worktree');
+    assert.equal(sentinel.harness_flag, null);
   });
 
   test('END TO END — after the shell\'s degrade and the orchestrator\'s own --json re-query, the guard ALLOWS the sequential dispatch the degrade mandated', (t) => {
@@ -2630,7 +2634,7 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
       resolveIsolationBlock(file),
       'printf "ISOLATION=%s\\nUSE_WORKTREES=%s\\n" "$ISOLATION" "$USE_WORKTREES"',
     ].join('\n'));
-    const childEnv = isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', ...extraEnv } });
+    const childEnv = isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', ...fossilVars(dir), ...extraEnv } });
     delete childEnv.CLAUDE_ENV_FILE;
     return runHookSeam(script, [], { interpreter: 'bash', cwd: dir, env: childEnv, timeoutMs: HOOK_FANOUT_TIMEOUT_MS });
   }
@@ -2689,10 +2693,10 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
     // the HELD record at dispatch time — a description that parses as another
     // phase, or the held record lapsing before the dispatch, made it fall back
     // to the registry and deny the sequential dispatch the hold asked for.
-    test(`${name}: after following a hold, the guard allows the sequential dispatch it leads to`, { skip: NO_BASH }, (t) => {
-      // A git repository: outside one the guard's registry fallback already answers `none`
+    test(`${name}: after following a hold, the guard allows the sequential dispatch it leads to`, { skip: NO_BASH || FOSSIL_SKIP }, (t) => {
+      // A Fossil checkout: outside one the guard's registry fallback already answers `none`
       // (#4734), and the deny this test guards against could not happen at all.
-      const dir = createTempGitProject('gsd-4904-gate-held-guard-');
+      const dir = createTempFossilProject('gsd-4904-gate-held-guard-');
       t.after(() => cleanup(dir));
       // A GSD project on a harness-worktree host: without config.json the guard is inert.
       fs.writeFileSync(path.join(dir, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude', workflow: { use_worktrees: true } }));
@@ -2873,14 +2877,13 @@ describe('#4561 — a plain re-query holds a fresh shell-computed `none` degrade
 // #4232 (#4222, the in-resolver base-check re-derivation). Folded together the
 // two contradict: the degrade #4222 re-derives is written as a fresh, in-scope
 // `none`, which is exactly the shape #4561's hold protects — so the next plain
-// query held the resolver's OWN previous answer and "#4222 reads live git
+// query held the resolver's OWN previous answer and "#4222 reads live checkout
 // state" quietly stopped being true. The record now states WHO decided, and
 // the hold keys on that instead of on value-plus-freshness.
-describe('#4630 — the isolation record states who decided it, so a re-query knows what it may re-derive', () => {
-  function git(args, cwd) {
-    return gitOrThrow(args, { cwd });
-  }
-  const env = (dir) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude' } });
+describe('#4630 — the isolation record states who decided it, so a re-query knows what it may re-derive', { skip: FOSSIL_SKIP }, () => {
+  const env = (dir) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', ...fossilVars(dir) } });
+  // codex for the base-check rows: orchestrator-worktree, the capability those rows record.
+  const codexEnv = (dir) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'codex', ...fossilVars(dir) } });
 
   function writeClaudeConfig(dir) {
     fs.writeFileSync(
@@ -2889,29 +2892,30 @@ describe('#4630 — the isolation record states who decided it, so a re-query kn
     );
   }
 
+  /** A Fossil project whose main checkout is one check-in behind trunk (committed from a second checkout). */
   function divergedProject(t, prefix) {
-    const dir = createTempGitProject(prefix);
-    const bare = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}origin-`));
-    t.after(() => { cleanup(dir); cleanup(bare); });
-    git(['init', '--bare'], bare);
-    git(['remote', 'add', 'origin', bare], dir);
-    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], dir).trim();
-    git(['push', '-u', 'origin', branch], dir);
-    git(['symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${branch}`], dir);
+    const dir = createTempFossilProject(prefix);
+    t.after(() => cleanup(dir));
     writeClaudeConfig(dir);
-    fs.appendFileSync(path.join(dir, 'README.md'), 'local divergence\n');
-    git(['add', '-A'], dir);
-    git(['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-m', 'diverge'], dir);
+    const fx = FIXTURES.get(dir);
+    const mover = openCheckout(fx, 'trunk-mover');
+    writeFile(fx, 'README.md', '# fixture\nmoved on trunk\n', mover);
+    commitAll(fx, 'trunk moves on', ['README.md'], { checkout: mover });
     return dir;
+  }
+
+  /** Bring the main checkout back to the trunk tip. */
+  function catchUp(dir) {
+    fossilOrThrow(FIXTURES.get(dir), ['update', 'trunk'], dir);
   }
 
   test('a degrade the RESOLVER re-derived is recorded as `resolver` — the provenance that lets a later query re-evaluate it', (t) => {
     const dir = divergedProject(t, 'gsd-4630-prov-resolver-');
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, codexEnv(dir));
     assert.equal(r.success, true, r.error);
     const rec = readSentinelRaw(dir);
-    assert.equal(rec.isolation, 'none', 'precondition: the diverged repo degraded');
-    assert.equal(rec.decided_by, 'resolver', 'the resolver derived this from live git state');
+    assert.equal(rec.isolation, 'none', 'precondition: the drifted checkout degraded');
+    assert.equal(rec.decided_by, 'resolver', 'the resolver derived this from live checkout state');
   });
 
   test('a FORCED degrade is recorded as `caller` and a plain re-query holds it — #4561 unchanged', (t) => {
@@ -2963,21 +2967,21 @@ describe('#4630 — the isolation record states who decided it, so a re-query kn
       'an unknown provenance reads as the caller\'s: holding costs a sequential run, clobbering makes the guard refuse the dispatch');
   });
 
-  test('#4734 stays the guard\'s: a non-git root records the capability, and the resolver re-derives no base-check degrade there', (t) => {
-    // A non-git root has no HEAD to compare against a fork base, so the base
-    // check has derived nothing. #4734's own guard fallback already allows the
-    // flag-less dispatch; recording `none` here would make the resolver a
+  test('#4734 stays the guard\'s: a non-checkout root records the capability, and the resolver re-derives no base-check degrade there', (t) => {
+    // A non-checkout root has no check-in to fork from, so the base check has
+    // derived nothing (`no-head`). #4734's own guard fallback already allows
+    // the flag-less dispatch; recording `none` here would make the resolver a
     // second owner of that decision.
     const dir = createTempProject('gsd-4630-nogit-');
     t.after(() => cleanup(dir));
     writeClaudeConfig(dir);
-    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, env(dir));
+    const r = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '7'], dir, codexEnv(dir));
     assert.equal(r.success, true, r.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree',
-      'the resolver records the host capability; the non-git degrade belongs to the guard');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree',
+      'the resolver records the host capability; the non-checkout degrade belongs to the guard');
   });
 
-  test('a force the resolver OVERRULES is recorded as `resolver` — the caller asked for harness-worktree, so the base-check `none` is not the caller\'s to hold', (t) => {
+  test('a force the resolver OVERRULES is recorded as `resolver` — the caller asked for orchestrator-worktree, so the base-check `none` is not the caller\'s to hold', (t) => {
     // The #4222 degrade is applied AFTER --force-isolation (it wins over a
     // force, mirroring #3737), so a caller forcing `harness-worktree` on a
     // diverged repo gets `none` recorded. Stamping that `caller` because a
@@ -2987,20 +2991,19 @@ describe('#4630 — the isolation record states who decided it, so a re-query kn
     // caller's only when it is what the caller forced.
     const dir = divergedProject(t, 'gsd-4630-overrule-');
     const forced = runGsdTools(
-      ['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'harness-worktree'],
-      dir, env(dir),
+      ['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'orchestrator-worktree'],
+      dir, codexEnv(dir),
     );
     assert.equal(forced.success, true, forced.error);
     const rec = readSentinelRaw(dir);
     assert.equal(rec.isolation, 'none', 'precondition: the base-check degrade wins over the force');
-    assert.equal(rec.decided_by, 'resolver', 'the caller asked for harness-worktree; the `none` is the resolver\'s');
+    assert.equal(rec.decided_by, 'resolver', 'the caller asked for orchestrator-worktree; the `none` is the resolver\'s');
 
-    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], dir).trim();
-    git(['push', 'origin', branch], dir);
-    const plain = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
+    catchUp(dir);
+    const plain = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, codexEnv(dir));
     assert.equal(plain.success, true, plain.error);
-    assert.equal(readSentinelRaw(dir).isolation, 'harness-worktree',
-      'once HEAD catches up, the resolver re-evaluates a degrade it derived itself');
+    assert.equal(readSentinelRaw(dir).isolation, 'orchestrator-worktree',
+      'once the checkout catches up, the resolver re-evaluates a degrade it derived itself');
   });
 
   test('a caller `none` recorded while the base check ALSO degrades keeps its provenance — the resolver\'s concurrent `none` does not overwrite it', (t) => {
@@ -3008,26 +3011,25 @@ describe('#4630 — the isolation record states who decided it, so a re-query kn
     // gate, Pattern B, the single-agent fallback) forces `none` on a repo
     // that is ALSO diverged. A plain query then derives `none` itself. If it
     // writes that `none` as `resolver`, the caller's decision is silently
-    // re-owned, and when HEAD catches up the next plain query records
-    // harness-worktree: #4561's clobber, reintroduced on exactly the repos
+    // re-owned, and when the checkout catches up the next plain query records
+    // the capability: #4561's clobber, reintroduced on exactly the repos
     // where both degrades apply. The hold must be consulted on every plain
     // query, not only when the resolver would write something other than none.
     const dir = divergedProject(t, 'gsd-4630-overlap-');
     const forced = runGsdTools(
       ['query', 'dispatch-isolation', '--raw', '--phase', '1', '--force-isolation', 'none'],
-      dir, env(dir),
+      dir, codexEnv(dir),
     );
     assert.equal(forced.success, true, forced.error);
     assert.equal(readSentinelRaw(dir).decided_by, 'caller', 'precondition: the forced none is the caller\'s');
 
-    const plainWhileDiverged = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
+    const plainWhileDiverged = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, codexEnv(dir));
     assert.equal(plainWhileDiverged.success, true, plainWhileDiverged.error);
     assert.equal(readSentinelRaw(dir).decided_by, 'caller',
       'a plain query that re-derives none itself must not re-own the caller\'s record');
 
-    const branch = git(['rev-parse', '--abbrev-ref', 'HEAD'], dir).trim();
-    git(['push', 'origin', branch], dir);
-    const plainAfterCatchUp = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, env(dir));
+    catchUp(dir);
+    const plainAfterCatchUp = runGsdTools(['query', 'dispatch-isolation', '--raw', '--phase', '1'], dir, codexEnv(dir));
     assert.equal(plainAfterCatchUp.success, true, plainAfterCatchUp.error);
     const rec = readSentinelRaw(dir);
     assert.equal(rec.isolation, 'none', 'the caller\'s degrade outlives the divergence: the resolver never owned it');
@@ -3109,7 +3111,7 @@ describe('#5682/#4904: the hold reads the record at the query\'s own scope, so a
   const A = { phase: '21', plan: '21-13' };
   const B = { phase: '23', plan: '23-15' };
   const T0 = 1_000_000_000_000;
-  const env = (dir, now) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', GSD_TEST_MODE: '1', GSD_NOW_MS: String(now) } });
+  const env = (dir, now) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', GSD_TEST_MODE: '1', GSD_NOW_MS: String(now), ...fossilVars(dir) } });
   const scope = ({ phase, plan } = {}) => [...(phase ? ['--phase', phase] : []), ...(plan ? ['--plan', plan] : [])];
   const query = (dir, now, args) => {
     const r = runGsdTools(['query', 'dispatch-isolation', ...args], dir, env(dir, now));
@@ -3180,31 +3182,39 @@ describe('#5682/#4904: the hold reads the record at the query\'s own scope, so a
 
   // The two below decide through the real guard: a reader-level read could not tell a
   // blocked dispatch from one the hook stopped blocking.
+  // A Fossil project with one executor checkout: a recorded harness-worktree on a plain directory
+  // is refused as PROJECT_NOT_CHECKOUT before any pin is read.
+  const guardCheckouts = new Map();
   const guardProject = (t) => {
-    // Not a git project: in a fresh one, with no fork base to resolve, #4232's base check
-    // degrades the unscoped forced write to `none`.
-    const dir = project(t);
+    const dir = createTempFossilProject('gsd-5682-guard-', { projectDoc: false });
+    t.after(() => { guardCheckouts.delete(dir); cleanup(dir); });
     fs.writeFileSync(path.join(dir, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude', workflow: { use_worktrees: true } }));
+    guardCheckouts.set(dir, mkExecutorCheckout(dir));
     const savedRuntime = process.env.GSD_RUNTIME;
     process.env.GSD_RUNTIME = 'claude';
     t.after(() => { if (savedRuntime === undefined) delete process.env.GSD_RUNTIME; else process.env.GSD_RUNTIME = savedRuntime; });
     return dir;
   };
-  const dispatch = (dir, now, extra = {}) => require('../hooks/gsd-agent-isolation-guard.js').evaluateDispatch({
+  const dispatch = (dir, now, { pinned = false } = {}) => require('../hooks/gsd-agent-isolation-guard.js').evaluateDispatch({
     tool_name: 'Agent', cwd: dir,
-    tool_input: { subagent_type: 'gsd-executor', prompt: `[gsd:dispatch phase="${A.phase}" plan="${A.plan}"] do the work`, ...extra },
+    tool_input: {
+      subagent_type: 'gsd-executor',
+      prompt: `${pinned ? `${pinBlock(guardCheckouts.get(dir))}\n` : ''}[gsd:dispatch phase="${A.phase}" plan="${A.plan}"] do the work`,
+    },
   }, { clock: { now: () => now } });
 
-  test('a newer unscoped write makes the guard demand the flag of a held plan, and only the sequential gate\'s forced re-record hands the plan back', (t) => {
+  test('a newer unscoped write makes the guard demand the pin of a held plan, and only the sequential gate\'s forced re-record hands the plan back', (t) => {
     const dir = guardProject(t);
     force(dir, T0, 'none', A);
-    force(dir, T0 + 1000, 'harness-worktree', {});
+    // The explicit record verb writes an unscoped capability record with no base check.
+    const newer = runGsdTools(['record-dispatch-isolation', '--isolation', 'harness-worktree', '--harness-flag=isolation="worktree"'], dir, env(dir, T0 + 1000));
+    assert.equal(newer.success, true, newer.error);
 
     const answer = plain(dir, T0 + 2000, A);
 
     assert.equal(answer.held, true, 'the query reads by scope');
-    assert.equal(dispatch(dir, T0 + 2000).reasonCode, 'harness_flag_missing', 'the guard reads by recency');
-    assert.equal(dispatch(dir, T0 + 2000, { isolation: 'worktree' }).action, 'allow', 'a plan stored as `true` dispatches with the flag');
+    assert.equal(dispatch(dir, T0 + 2000).reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'the guard reads by recency');
+    assert.equal(dispatch(dir, T0 + 2000, { pinned: true }).action, 'allow', 'a plan stored as `true` dispatches pinned to its checkout');
     force(dir, T0 + 3000, 'none', A, ['--renew-held', String(answer.decidedAt)]);
     assert.equal(dispatch(dir, T0 + 3000).action, 'allow', 'the forced re-record makes the plan\'s record the newest again');
   });
@@ -3221,7 +3231,7 @@ describe('#5682/#4904: the hold reads the record at the query\'s own scope, so a
     assert.deepEqual(readKeyed(dir, `${A.phase}--${A.plan}`), recordOfA, 'the record keeps the earlier decision');
     assert.equal(dispatch(dir, T0 + 1000).action, 'allow');
     force(dir, T0 + 2000, 'harness-worktree', A);
-    assert.equal(dispatch(dir, T0 + 2000).reasonCode, 'harness_flag_missing', 'a forced record at the plan\'s scope replaces it');
+    assert.equal(dispatch(dir, T0 + 2000).reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'a forced record at the plan\'s scope replaces it');
   });
 
   // The per-plan gate's record block as shipped, on the pinned clock.
@@ -3247,7 +3257,7 @@ describe('#5682/#4904: the hold reads the record at the query\'s own scope, so a
   };
   const noBash = process.platform === 'win32';
 
-  test('a plan that decides `true` inside its own ten minutes is not held: its gate forces the capability, so the guard demands the flag', { skip: noBash }, (t) => {
+  test('a plan that decides `true` inside its own ten minutes is not held: its gate forces the capability, so the guard demands the pin', { skip: noBash }, (t) => {
     const dir = guardProject(t);
     force(dir, T0, 'none', A);
 
@@ -3256,8 +3266,8 @@ describe('#5682/#4904: the hold reads the record at the query\'s own scope, so a
     const record = readKeyed(dir, `${A.phase}--${A.plan}`);
     assert.equal(record.isolation, 'harness-worktree');
     assert.equal(record.decided_at, T0 + 1000, 'the capability is this plan\'s own decision');
-    assert.equal(dispatch(dir, T0 + 1000).reasonCode, 'harness_flag_missing', 'a dispatch that omits the flag is refused');
-    assert.equal(dispatch(dir, T0 + 1000, { isolation: 'worktree' }).action, 'allow');
+    assert.equal(dispatch(dir, T0 + 1000).reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'a dispatch that names no checkout is refused');
+    assert.equal(dispatch(dir, T0 + 1000, { pinned: true }).action, 'allow');
     assert.equal(plain(dir, T0 + 2000, A).held, false, 'nothing is left to hold');
   });
 
@@ -3284,21 +3294,6 @@ describe('#5682/#4904: the hold reads the record at the query\'s own scope, so a
       assert.equal(readKeyed(dir, `${A.phase}--${A.plan}`).decided_by, 'resolver');
     });
   }
-
-  test('a held query spends no git on the base check, and an unheld one does (GIT_TRACE)', (t) => {
-    const dir = createTempGitProject('gsd-4904-order-');
-    t.after(() => cleanup(dir));
-    const trace = (now, args) => {
-      const file = path.join(dir, `git-trace-${now}.log`);
-      const r = runGsdTools(['query', 'dispatch-isolation', ...args], dir, { ...env(dir, now), GIT_TRACE: file });
-      assert.equal(r.success, true, r.error);
-      return fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-    };
-
-    assert.match(trace(T0, ['--raw']), /origin\/HEAD/, 'positive control: an unheld plain query runs the base check');
-    force(dir, T0 + 1000, 'none', A);
-    assert.doesNotMatch(trace(T0 + 2000, ['--json', ...scope({ phase: A.phase })]), /origin\/HEAD/);
-  });
 
   test('a NEWER phase-level record cannot outrank a plan query\'s own keyed record', (t) => {
     const dir = project(t);
@@ -3407,9 +3402,10 @@ describe('#4904: a renewed hold lapses ten minutes after the degrade was decided
   // A fixed epoch for every timestamp, pinned in gsd-tools through the clock
   // seam (GSD_NOW_MS under GSD_TEST_MODE, #474): no row reads the wall clock.
   const T0 = 1_000_000_000_000;
-  const env = (dir, now) => isolatedEnv({ home: dir, override: { GSD_RUNTIME: 'claude', GSD_TEST_MODE: '1', GSD_NOW_MS: String(now) } });
-  const query = (dir, now, args) => {
-    const r = runGsdTools(['query', 'dispatch-isolation', ...args], dir, env(dir, now));
+  // `runtime` codex where a row expects the natural capability recorded: orchestrator-worktree.
+  const env = (dir, now, runtime = 'claude') => isolatedEnv({ home: dir, override: { GSD_RUNTIME: runtime, GSD_TEST_MODE: '1', GSD_NOW_MS: String(now) } });
+  const query = (dir, now, args, runtime = 'claude') => {
+    const r = runGsdTools(['query', 'dispatch-isolation', ...args], dir, env(dir, now, runtime));
     assert.equal(r.success, true, r.error);
     return r;
   };
@@ -3492,12 +3488,12 @@ describe('#4904: a renewed hold lapses ten minutes after the degrade was decided
       const dir = createTempProject('gsd-4904-renew-');
       t.after(() => cleanup(dir));
       degradeThenRenew(dir, ['--renew-held', '<decidedAt>']);
-      const r = query(dir, T0 + offset, ['--json']);
+      const r = query(dir, T0 + offset, ['--json'], 'codex');
       const answer = JSON.parse(r.output);
       assert.equal(answer.held, held);
-      assert.equal(answer.isolation, held ? 'none' : 'harness-worktree');
+      assert.equal(answer.isolation, held ? 'none' : 'orchestrator-worktree');
       assert.equal(answer.decidedAt, held ? T0 : null);
-      assert.equal(readSentinelRaw(dir).isolation, held ? 'none' : 'harness-worktree',
+      assert.equal(readSentinelRaw(dir).isolation, held ? 'none' : 'orchestrator-worktree',
         held ? 'a held query writes nothing' : 'a lapsed hold is replaced like any other expired record');
     });
   }
@@ -3553,10 +3549,10 @@ describe('#4904: a renewed hold lapses ten minutes after the degrade was decided
   test('--renew-held beside a forced capability is ignored — only a forced none renews a hold', (t) => {
     const dir = createTempProject('gsd-4904-renew-');
     t.after(() => cleanup(dir));
-    query(dir, T0, ['--raw', '--force-isolation', 'none']);
-    query(dir, T0 + 60000, ['--raw', '--force-isolation', 'harness-worktree', '--renew-held', String(T0)]);
+    query(dir, T0, ['--raw', '--force-isolation', 'none'], 'codex');
+    query(dir, T0 + 60000, ['--raw', '--force-isolation', 'orchestrator-worktree', '--renew-held', String(T0)], 'codex');
     const rec = readSentinelRaw(dir);
-    assert.equal(rec.isolation, 'harness-worktree');
+    assert.equal(rec.isolation, 'orchestrator-worktree');
     assert.equal(rec.decided_at, T0 + 60000);
   });
 
@@ -3615,7 +3611,8 @@ describe('#4904: a renewed hold lapses ten minutes after the degrade was decided
       'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md',
       'gsd-core/workflows/execute-phase/steps/per-plan-worktree-gate.md',
       'gsd-core/workflows/quick-batch/steps/worktree-dispatch.md',
-      'gsd-core/workflows/quick.md',
+      // quick.md has no re-record since the Fossil port: GSD creates the executor checkout from
+      // EXPECTED_BASE itself, so the fork-base auto-degrade that changed $ISOLATION after the gate is gone.
     ], 'the re-records that can follow a held answer: a new one is added here with its own check');
     const missing = following.filter((s) => !s.line.includes('${_RENEW_HELD:+--renew-held} ${_RENEW_HELD:+"$_RENEW_HELD"}'));
     assert.deepEqual(missing.map((s) => s.at), [], 'a re-record that restarts a held degrade');
@@ -3693,7 +3690,6 @@ describe('#4904: a renewed hold lapses ten minutes after the degrade was decided
     'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md': ['same block'],
     'gsd-core/workflows/execute-phase/steps/per-plan-worktree-gate.md': ['restore list'],
     'gsd-core/workflows/quick-batch/steps/worktree-dispatch.md': ['gate reference'],
-    'gsd-core/workflows/quick.md': ['gate reference'],
   };
   test('every shipped site that reads _RENEW_HELD sets it in the same bash block or restores it', () => {
     const root = path.join(__dirname, '..');
@@ -3734,12 +3730,13 @@ describe('#4904: a renewed hold lapses ten minutes after the degrade was decided
   });
 });
 
-describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a recorded degrade (in-process)', () => {
+describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a recorded degrade (in-process)', { skip: FOSSIL_SKIP }, () => {
   const guardModule = require('../hooks/gsd-agent-isolation-guard.js');
   const DISPATCH = { phase: '665', plan: '665-02' };
   const WRITTEN_AT = 1_700_000_000_000;
   const clock = { now: () => WRITTEN_AT + 1 };
   let project;
+  let checkout;
   let savedGsdRuntime;
 
   before(() => {
@@ -3747,6 +3744,7 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
     delete process.env.GSD_RUNTIME;
     project = mkProject('gsd-aig-6028-');
     writeConfig(project, JSON.stringify({ runtime: 'claude' }));
+    checkout = mkExecutorCheckout(project);
   });
   after(() => {
     cleanup(project);
@@ -3770,7 +3768,7 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
     t.after(() => cleanup(path.join(project, '.gsd')));
     const d = dispatch();
     assert.equal(d.action, 'block', 'the allow/deny decision is unchanged');
-    assert.equal(d.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING, 'the stable reason code is unchanged');
+    assert.equal(d.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED, 'the stable reason code is unchanged');
     assert.equal(d.remedy, REMEDY.RECORD_APPLICABLE_DECISION);
     assert.deepEqual(d.sentinelDiscarded, {
       sentinel: { phase: '663', plan: null, isolation: 'none' },
@@ -3778,24 +3776,24 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
     });
   });
 
-  test('no sentinel at all: blocked, the add-flag remedy stays', () => {
+  test('no sentinel at all: blocked, the pin-checkout remedy stays', () => {
     const d = dispatch();
     assert.equal(d.action, 'block');
-    assert.equal(d.reasonCode, REASON_CODE.HARNESS_FLAG_MISSING);
-    assert.equal(d.remedy, REMEDY.ADD_FLAG);
+    assert.equal(d.reasonCode, REASON_CODE.CHECKOUT_NOT_PINNED);
+    assert.equal(d.remedy, REMEDY.PIN_CHECKOUT);
     assert.equal(d.sentinelDiscarded, null);
   });
 
-  test('a fresh recorded harness-worktree for another phase: blocked, the add-flag remedy stays', (t) => {
+  test('a fresh recorded harness-worktree for another phase: blocked, the pin-checkout remedy stays', (t) => {
     writeSentinel(project, { isolation: 'harness-worktree', harnessFlag: 'isolation="worktree"', phase: '663', writtenAt: WRITTEN_AT });
     t.after(() => cleanup(path.join(project, '.gsd')));
     const d = dispatch();
     assert.equal(d.action, 'block');
-    assert.equal(d.remedy, REMEDY.ADD_FLAG);
+    assert.equal(d.remedy, REMEDY.PIN_CHECKOUT);
     assert.equal(d.sentinelDiscarded.sentinel.isolation, 'harness-worktree');
   });
 
-  test('the dispatch with the flag is still allowed whatever was recorded (decision unchanged)', (t) => {
+  test('the pinned dispatch is still allowed whatever was recorded (decision unchanged)', (t) => {
     writeSentinel(project, { isolation: 'none', phase: '663', writtenAt: WRITTEN_AT });
     t.after(() => cleanup(path.join(project, '.gsd')));
     const d = guardModule.evaluateDispatch({
@@ -3803,11 +3801,27 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
       cwd: project,
       tool_input: {
         subagent_type: 'gsd-executor',
-        isolation: 'worktree',
-        prompt: `[gsd:dispatch phase="${DISPATCH.phase}" plan="${DISPATCH.plan}"] Execute the plan.`,
+        prompt: `${pinBlock(checkout)}\n[gsd:dispatch phase="${DISPATCH.phase}" plan="${DISPATCH.plan}"] Execute the plan.`,
       },
     }, { clock });
     assert.equal(d.action, 'allow');
+  });
+
+  test('a pin failure other than a missing pin carries no remedy code, even after a recorded degrade', (t) => {
+    writeSentinel(project, { isolation: 'none', phase: '663', writtenAt: WRITTEN_AT });
+    t.after(() => cleanup(path.join(project, '.gsd')));
+    const d = guardModule.evaluateDispatch({
+      tool_name: 'Agent',
+      cwd: project,
+      tool_input: {
+        subagent_type: 'gsd-executor',
+        prompt: `${pinBlock(project)}\n[gsd:dispatch phase="${DISPATCH.phase}" plan="${DISPATCH.plan}"] Execute the plan.`,
+      },
+    }, { clock });
+    assert.equal(d.action, 'block');
+    assert.equal(d.reasonCode, REASON_CODE.PINNED_MAIN_CHECKOUT);
+    assert.equal(d.remedy, undefined);
+    assert.equal(d.sentinelDiscarded.sentinel.isolation, 'none', 'the discarded record is still reported');
   });
 
   test('remedyFor: only a recorded none for a DIFFERENT phase selects the record-a-decision remedy', () => {
@@ -3815,14 +3829,14 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
       sentinel: { phase: sentinelPhase, plan: null, isolation },
       dispatch: { phase: dispatchPhase, plan: null },
     });
-    assert.equal(remedyFor(null), REMEDY.ADD_FLAG, 'nothing discarded');
-    assert.equal(remedyFor(discard('harness-worktree')), REMEDY.ADD_FLAG, 'a discarded harness-worktree');
+    assert.equal(remedyFor(null), REMEDY.PIN_CHECKOUT, 'nothing discarded');
+    assert.equal(remedyFor(discard('harness-worktree')), REMEDY.PIN_CHECKOUT, 'a discarded harness-worktree');
     assert.equal(remedyFor(discard('none')), REMEDY.RECORD_APPLICABLE_DECISION, 'a discarded none for another phase');
-    assert.equal(remedyFor(discard('none', '2', '2')), REMEDY.ADD_FLAG, 'a none for the SAME phase (another plan) may be per-plan: flag still addable');
-    assert.equal(remedyFor(discard('none', null, '2')), REMEDY.ADD_FLAG, 'a none with no phase');
-    assert.equal(remedyFor(discard('none', '1', null)), REMEDY.ADD_FLAG, 'a dispatch with no phase');
-    assert.equal(remedyFor(discard(null)), REMEDY.ADD_FLAG, 'a record with no isolation value');
-    assert.equal(remedyFor({ dispatch: { phase: '2', plan: null } }), REMEDY.ADD_FLAG, 'a malformed descriptor');
+    assert.equal(remedyFor(discard('none', '2', '2')), REMEDY.PIN_CHECKOUT, 'a none for the SAME phase (another plan) may be per-plan: pinning is still the fix');
+    assert.equal(remedyFor(discard('none', null, '2')), REMEDY.PIN_CHECKOUT, 'a none with no phase');
+    assert.equal(remedyFor(discard('none', '1', null)), REMEDY.PIN_CHECKOUT, 'a dispatch with no phase');
+    assert.equal(remedyFor(discard(null)), REMEDY.PIN_CHECKOUT, 'a record with no isolation value');
+    assert.equal(remedyFor({ dispatch: { phase: '2', plan: null } }), REMEDY.PIN_CHECKOUT, 'a malformed descriptor');
   });
 
   test('the command line in the degrade remedy echoes only a well-formed phase token (limit-1, limit, limit+1)', () => {
@@ -3848,7 +3862,7 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
     assert.equal(PHASE_ARG_SOURCE, DISPATCH_PHASE_TOKEN_SOURCE);
   });
 
-  test('composeRemedyText: the add advice (plus the discard note) when no degrade, the degrade remedy otherwise', () => {
+  test('composeRemedyText: the pin advice (plus the discard note) when no degrade, the degrade remedy otherwise', () => {
     const ADVICE = ' ADVICE.';
     assert.equal(composeRemedyText(null, ADVICE), ADVICE);
     const harness = { sentinel: { phase: '1', plan: null, isolation: 'harness-worktree' }, dispatch: { phase: '2', plan: null } };
@@ -3858,11 +3872,11 @@ describe('gsd-agent-isolation-guard.js: #6028 — the deny remedy agrees with a 
     assert.ok(!composeRemedyText(degrade, ADVICE).includes('ADVICE'));
   });
 
-  test('a fresh recorded none for the SAME phase but another plan keeps the add-flag remedy (decision unchanged)', (t) => {
+  test('a fresh recorded none for the SAME phase but another plan keeps the pin-checkout remedy (decision unchanged)', (t) => {
     writeSentinel(project, { isolation: 'none', phase: DISPATCH.phase, plan: '665-01', writtenAt: WRITTEN_AT });
     t.after(() => cleanup(path.join(project, '.gsd')));
     const d = dispatch();
     assert.equal(d.action, 'block');
-    assert.equal(d.remedy, REMEDY.ADD_FLAG);
+    assert.equal(d.remedy, REMEDY.PIN_CHECKOUT);
   });
 });

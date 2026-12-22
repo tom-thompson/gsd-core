@@ -1,33 +1,48 @@
 'use strict';
 
 /**
- * #5867: `planning.sub_repos` workspaces. The workspace root holds `.planning/` and is not a git
- * repo; the code and the commits live in the sub-repos. The evaluation-scope resolver must look
- * in each configured sub-repo and merge what it finds, and report `unresolvable` only when a
- * configured sub-repo itself cannot be read. Behavioral tests against real git fixtures.
+ * #5867: `planning.sub_repos` workspaces. The workspace root holds `.planning/` and is not a Fossil
+ * checkout; the code and the check-ins live in the sub-repos, each its own repository and checkout.
+ * The evaluation-scope resolver must look in each configured sub-repo and merge what it finds, and
+ * report `unresolvable` only when a configured sub-repo itself cannot be read. Real Fossil fixtures.
  */
 
-const { describe, test, afterEach } = require('node:test');
+const { describe, test, after, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fc = require('fast-check');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { cleanup, createTempDir } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { runFossil } = require('./helpers/process-seam.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { FIXTURE_USER, FOSSIL_FIXTURE_TIMEOUT_MS } = require('./helpers/fossil-repo.cjs');
 const {
   resolveEvaluationScope,
   evaluateEvaluationScope,
   commitIsAncestor,
 } = require('../gsd-core/bin/lib/gate-evaluation-scope.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
+const { execFossil } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
 
-const IDENTITY = {
-  GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@test.io',
-  GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@test.io',
-};
+const skip = skipUnless('fossil');
 const PHASE_DIR = '.planning/phases/01-demo';
+const TIMED_OUT = { exitCode: 1, stdout: '', stderr: '', signal: null, error: null, timedOut: true };
+
+// Code under test spawns fossil with the inherited env: one isolated FOSSIL_HOME for the file.
+const HOME = createTempDir('gsd-subrepos-home-');
+const savedEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+process.env.FOSSIL_HOME = HOME;
+process.env.FOSSIL_USER = FIXTURE_USER;
+after(() => {
+  for (const [k, v] of Object.entries(savedEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  cleanup(HOME);
+});
 
 const dirs = [];
 afterEach(() => { while (dirs.length > 0) cleanup(dirs.pop()); });
@@ -38,38 +53,57 @@ function write(dir, rel, content) {
   fs.writeFileSync(target, content, 'utf8');
 }
 
-function initRepo(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  const git = (env, ...args) => gitOrThrow(args, { cwd: dir, env: { ...process.env, ...IDENTITY, ...env } }).trim();
-  git({}, 'init', '--initial-branch=main');
-  return { dir, git: (...args) => git({}, ...args), gitAt: git };
+function fossilIn(repo, ...args) {
+  const result = runFossil(args, { cwd: repo.dir, env: process.env, timeoutMs: FOSSIL_FIXTURE_TIMEOUT_MS });
+  throwIfFailed(result, `fossil ${args.join(' ')}`);
+  return result.stdout.trim();
 }
 
-/** A workspace: `.planning/` at the root (not a repo) and one git repo per name in `repos`. */
+/** A repository file under `store` opened (nested-safe) as a checkout in `dir`. */
+function initRepo(dir, store = path.dirname(dir)) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(store, { recursive: true });
+  const repository = path.join(store, `${path.basename(dir)}-${Math.random().toString(16).slice(2)}.fossil`);
+  const repo = { dir, repository, nextBranch: null };
+  fossilIn(repo, 'init', '--admin-user', FIXTURE_USER, repository);
+  fossilIn(repo, 'open', repository, '--nosync', '--nested', '--force');
+  return repo;
+}
+
+/** A workspace: `.planning/` at the root (not a checkout) and one repository + checkout per name in `repos`. */
 function makeWorkspace(repos, { rootIsRepo = false, subRepos = repos } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-subrepos-'));
-  dirs.push(root);
+  const root = createTempDir('gsd-subrepos-');
+  const store = createTempDir('gsd-subrepos-store-');
+  dirs.push(root, store);
   write(root, '.planning/config.json', JSON.stringify({ planning: { sub_repos: subRepos, commit_docs: false } }));
   write(root, `${PHASE_DIR}/01-01-PLAN.md`, '---\nphase: 01-demo\nplan: 01\n---\n# Plan\n');
   write(root, '.planning/ROADMAP.md', '# Roadmap\n\n## Phases\n\n### Phase 1: Demo\n');
-  const ws = { root, repos: {}, rootRepo: null };
-  if (rootIsRepo) ws.rootRepo = initRepo(root);
-  for (const name of repos) ws.repos[name] = initRepo(path.join(root, name));
+  const ws = { root, store, repos: {}, rootRepo: null };
+  if (rootIsRepo) ws.rootRepo = initRepo(root, store);
+  for (const name of repos) ws.repos[name] = initRepo(path.join(root, name), store);
   return ws;
 }
 
-/** Commit one file in `repo` at a fixed unix `time`; returns the full sha. */
+/** Commit `rels` in `repo` at a fixed unix `time` (or now); returns the full hash. */
+function commitPaths(repo, rels, message, time) {
+  fossilIn(repo, 'add', '--', ...rels);
+  const args = ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'];
+  if (time !== undefined) args.push('--allow-older', '--date-override', new Date(time * 1000).toISOString().slice(0, 19));
+  if (repo.nextBranch) args.push('--branch', repo.nextBranch);
+  repo.nextBranch = null;
+  const out = fossilIn(repo, ...args, '--', ...rels);
+  return /New_Version:\s*([0-9a-f]+)/i.exec(out)[1];
+}
+
+/** Commit one file in `repo` at a fixed unix `time`; returns the full hash. */
 function commit(repo, rel, message, time) {
   write(repo.dir, rel, `${rel}\n`);
-  repo.git('add', rel);
-  const stamp = `${time} +0000`;
-  repo.gitAt({ GIT_AUTHOR_DATE: stamp, GIT_COMMITTER_DATE: stamp }, 'commit', '-m', message);
-  return repo.git('rev-parse', 'HEAD');
+  return commitPaths(repo, [rel], message, time);
 }
 
 const planScope = (ws, options = {}) => resolveEvaluationScope(resolveProjectContext(ws.root), { kind: 'plan', planId: '01-01' }, options);
 
-describe('#5867 plan unit across planning.sub_repos', () => {
+describe('#5867 plan unit across planning.sub_repos', { skip }, () => {
   test('[regression] the reproduction resolves the commit of a configured sub-repo', () => {
     const ws = makeWorkspace(['app']);
     const sha = commit(ws.repos.app, 'src/thing.js', 'feat(01-01): add thing', 1_700_000_000);
@@ -167,7 +201,7 @@ describe('#5867 plan unit across planning.sub_repos', () => {
     const empty = planScope(ws, { commitsOnly: true });
     assert.equal(empty.status, 'resolved');
     assert.deepEqual(empty.commits.map((c) => c.sha), [sha]);
-    ws.repos.api.git('branch', 'only-api');
+    fossilIn(ws.repos.api, 'branch', 'new', 'only-api', 'current', '--nosync');
     commit(ws.repos.fresh, 'f.js', 'feat(01-01): f', 1_700_000_100);
     const byRef = planScope(ws, { commitsOnly: true, ref: 'only-api' });
     assert.equal(byRef.status, 'resolved');
@@ -179,7 +213,7 @@ describe('#5867 plan unit across planning.sub_repos', () => {
     commit(ws.repos.api, 'a.js', 'feat(01-01): a', 1_700_000_000);
     const scope = planScope(ws, { commitsOnly: true, ref: 'no-such-ref' });
     assert.equal(scope.status, 'unresolvable');
-    assert.equal(scope.reason, 'git-failed:rev-parse');
+    assert.equal(scope.reason, 'ref-not-found');
   });
 
   test('[boundary] more than 64 sub_repos entries are refused (limit, limit+1)', () => {
@@ -221,7 +255,7 @@ describe('#5867 plan unit across planning.sub_repos', () => {
   test('[hyrums] --pathspec, --committed-since and --milestone-bound apply inside every repo', () => {
     const ws = makeWorkspace(['api', 'web']);
     const tagged = commit(ws.repos.api, 'src/old.js', 'feat(01-01): old', 1_700_000_000);
-    ws.repos.api.git('tag', 'v1');
+    fossilIn(ws.repos.api, 'tag', 'add', 'v1', 'current');
     const fresh = commit(ws.repos.api, 'src/new.js', 'feat(01-01): new', 1_700_000_100);
     const web = commit(ws.repos.web, 'ui/w.js', 'feat(01-01): w', 1_700_000_200);
     assert.deepEqual(planScope(ws, { commitsOnly: true, pathspecs: ['src'] }).commits.map((c) => c.sha), [fresh, tagged]);
@@ -276,9 +310,6 @@ describe('#5867 plan unit across planning.sub_repos', () => {
 
   test('[independence] a workspace root that is itself a repo keeps contributing its commits', () => {
     const ws = makeWorkspace(['app'], { rootIsRepo: true });
-    write(ws.root, '.gitignore', 'app/\n');
-    ws.rootRepo.git('add', '.gitignore');
-    ws.rootRepo.gitAt({}, 'commit', '-m', 'chore: ignore app');
     const rootSha = commit(ws.rootRepo, 'docs/plan.md', 'docs(01-01): plan notes', 1_700_000_300);
     const appSha = commit(ws.repos.app, 'src/x.js', 'feat(01-01): x', 1_700_000_100);
     const scope = planScope(ws);
@@ -286,15 +317,15 @@ describe('#5867 plan unit across planning.sub_repos', () => {
     assert.deepEqual(scope.changedFiles, ['app/src/x.js', 'docs/plan.md']);
   });
 
-  test('[independence] no sub_repos configured keeps the legacy unresolvable answer for a non-repo root', () => {
+  test('[independence] no sub_repos configured keeps the legacy unresolvable answer for a non-checkout root', () => {
     const ws = makeWorkspace([], { subRepos: [] });
     const scope = planScope(ws, { commitsOnly: true });
     assert.equal(scope.status, 'unresolvable');
-    assert.equal(scope.reason, 'git-failed:rev-parse');
+    assert.equal(scope.reason, 'not-a-checkout');
   });
 });
 
-describe('#5867 unreadable or hostile sub_repos', () => {
+describe('#5867 unreadable or hostile sub_repos', { skip }, () => {
   test('[negative] a configured sub-repo that does not exist is unresolvable and named', () => {
     const ws = makeWorkspace(['api'], { subRepos: ['api', 'ghost'] });
     commit(ws.repos.api, 'a.js', 'feat(01-01): a', 1_700_000_000);
@@ -304,14 +335,14 @@ describe('#5867 unreadable or hostile sub_repos', () => {
     assert.deepEqual(scope.commits, []);
   });
 
-  test('[negative] a configured directory that is not a git repo is unresolvable', () => {
+  test('[negative] a configured directory that is not a checkout is unresolvable', () => {
     const ws = makeWorkspace(['api']);
     fs.mkdirSync(path.join(ws.root, 'plain'));
     write(ws.root, '.planning/config.json', JSON.stringify({ planning: { sub_repos: ['api', 'plain'] } }));
     commit(ws.repos.api, 'a.js', 'feat(01-01): a', 1_700_000_000);
     const scope = planScope(ws, { commitsOnly: true });
     assert.equal(scope.status, 'unresolvable');
-    assert.match(scope.reason, /^sub-repo-unreadable:plain:/);
+    assert.equal(scope.reason, 'sub-repo-unreadable:plain:not-a-checkout');
   });
 
   test('[independence] a plain folder of the root repo is covered by the root repo, not refused', () => {
@@ -323,7 +354,7 @@ describe('#5867 unreadable or hostile sub_repos', () => {
     assert.deepEqual(scope.commits.map((c) => c.sha), [sha]);
   });
 
-  test('[negative] a plain folder under a non-root parent repo is refused, never read through that parent', () => {
+  test('[negative] a plain folder under a non-root parent checkout is refused, never read through that parent', () => {
     const parent = makeWorkspace([], { rootIsRepo: true, subRepos: [] });
     const ws = { root: path.join(parent.root, 'ws') };
     write(ws.root, '.planning/config.json', JSON.stringify({ planning: { sub_repos: ['inner'] } }));
@@ -331,7 +362,7 @@ describe('#5867 unreadable or hostile sub_repos', () => {
     commit(parent.rootRepo, 'ws/inner/y.js', 'feat(01-01): y', 1_700_000_000);
     const scope = planScope(ws, { commitsOnly: true });
     assert.equal(scope.status, 'unresolvable');
-    assert.equal(scope.reason, 'sub-repo-unreadable:inner:not-a-repo-root');
+    assert.equal(scope.reason, 'sub-repo-unreadable:inner:not-a-checkout-root');
   });
 
   for (const [label, entry, expected] of [
@@ -349,38 +380,14 @@ describe('#5867 unreadable or hostile sub_repos', () => {
     });
   }
 
-  test('[hostile] a sub-repo .git/config cannot make a signed commit run a program', (t) => {
-    if (process.platform === 'win32') { t.skip('POSIX shell script fixture'); return; }
-    const ws = makeWorkspace(['app']);
-    const repo = ws.repos.app;
-    const first = commit(repo, 'a.js', 'feat(01-01): a', 1_700_000_000);
-    const marker = path.join(ws.root, 'gpg-ran');
-    const program = path.join(ws.root, 'fake-gpg.sh');
-    fs.writeFileSync(program, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`, { mode: 0o755 });
-    // A commit object carrying a gpgsig header, so `git log` with showSignature would call gpg.
-    const tree = repo.git('rev-parse', `${first}^{tree}`);
-    const raw = `tree ${tree}\nparent ${first}\nauthor T <t@t.io> 1700000100 +0000\ncommitter T <t@t.io> 1700000100 +0000\n`
-      + 'gpgsig -----BEGIN PGP SIGNATURE-----\n \n fake\n -----END PGP SIGNATURE-----\n\nfeat(01-01): signed\n';
-    const objectFile = path.join(ws.root, 'signed-commit.txt');
-    fs.writeFileSync(objectFile, raw);
-    const signed = repo.git('hash-object', '-t', 'commit', '-w', objectFile);
-    repo.git('update-ref', 'HEAD', signed);
-    repo.git('config', 'log.showSignature', 'true');
-    repo.git('config', 'gpg.program', program);
-    const scope = planScope(ws);
-    assert.equal(scope.status, 'resolved');
-    assert.ok(scope.commits.some((c) => c.sha === signed));
-    assert.equal(fs.existsSync(marker), false, 'gpg.program from the sub-repo config must never run');
-  });
-
   test('[hostile] a sub_repos symlink that resolves outside the workspace is refused', (t) => {
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-subrepos-out-'));
+    const outside = createTempDir('gsd-subrepos-out-');
     dirs.push(outside);
-    const outsideRepo = initRepo(outside);
+    const outsideRepo = initRepo(path.join(outside, 'repo'), outside);
     commit(outsideRepo, 'a.js', 'feat(01-01): leak', 1_700_000_000);
     const ws = makeWorkspace([], { subRepos: ['link'] });
     try {
-      fs.symlinkSync(outside, path.join(ws.root, 'link'), 'dir');
+      fs.symlinkSync(outsideRepo.dir, path.join(ws.root, 'link'), 'dir');
     } catch {
       t.skip('symlinks unavailable on this platform');
       return;
@@ -392,7 +399,7 @@ describe('#5867 unreadable or hostile sub_repos', () => {
   });
 });
 
-describe('#5867 phase unit across planning.sub_repos', () => {
+describe('#5867 phase unit across planning.sub_repos', { skip }, () => {
   function summarize(ws, shas) {
     const rows = shas.map((sha, i) => `${i + 1}. **Task ${i + 1}: work** - \`${sha}\``).join('\n');
     write(ws.root, `${PHASE_DIR}/01-01-SUMMARY.md`, `# Summary\n\n## Task Commits\n\n${rows}\n\n## Next\n`);
@@ -428,9 +435,9 @@ describe('#5867 phase unit across planning.sub_repos', () => {
     const ws = makeWorkspace(['api', 'web']);
     const a = commit(ws.repos.api, 'src/a.js', 'feat(01-01): a', 1_700_000_000);
     commit(ws.repos.web, 'ui/base.js', 'feat(01-01): base', 1_700_000_050);
-    ws.repos.web.git('checkout', '-b', 'side');
+    ws.repos.web.nextBranch = 'side';
     const side = commit(ws.repos.web, 'ui/side.js', 'feat(01-01): side', 1_700_000_100);
-    ws.repos.web.git('checkout', 'main');
+    fossilIn(ws.repos.web, 'update', 'trunk', '--nosync');
     summarize(ws, [a, side]);
     const scope = phaseScope(ws);
     assert.deepEqual(scope.files, ['api/src/a.js']);
@@ -454,11 +461,15 @@ describe('#5867 phase unit across planning.sub_repos', () => {
     const a = commit(ws.repos.api, 'src/a.js', 'feat(01-01): a', 1_700_000_000);
     const w = commit(ws.repos.web, 'ui/w.js', 'feat(01-01): w', 1_700_000_100);
     summarize(ws, [a, w]);
-    const { execGit } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
-    const ambiguousInWeb = (args, opts) => (opts && fs.realpathSync(opts.cwd) === fs.realpathSync(ws.repos.web.dir) && args.includes(`${w}^{commit}`)
-      ? { exitCode: 128, stdout: '', stderr: 'ambiguous', timedOut: false }
-      : execGit(args, opts));
-    const scope = phaseScope(ws, { execGit: ambiguousInWeb });
+    // A second check-in answering w's id in web: the prefix query reports both.
+    const hex = (text) => Buffer.from(text, 'utf8').toString('hex').toUpperCase();
+    const ambiguousInWeb = (args, opts) => {
+      const real = execFossil(args, opts);
+      const inWeb = opts && fs.realpathSync(opts.cwd) === fs.realpathSync(ws.repos.web.dir);
+      if (!inWeb || args[0] !== 'sql' || !String(args[1]).includes('WITH p(v)') || !String(args[1]).includes(w)) return real;
+      return { ...real, stdout: `${real.stdout}\n${hex(w)}.${hex('f'.repeat(64))}\n` };
+    };
+    const scope = phaseScope(ws, { execFossil: ambiguousInWeb });
     assert.equal(scope.status, 'resolved');
     assert.deepEqual(scope.files, ['api/src/a.js']);
     assert.deepEqual(scope.unreachable, [w]);
@@ -466,9 +477,7 @@ describe('#5867 phase unit across planning.sub_repos', () => {
 
   test('[independence] a root repo that tracks the phase never lets its degraded range override task commits', () => {
     const ws = makeWorkspace(['api'], { rootIsRepo: true });
-    write(ws.root, '.gitignore', 'api/\n');
-    ws.rootRepo.git('add', '.');
-    ws.rootRepo.gitAt({}, 'commit', '-m', 'docs(01): scaffold');
+    commitPaths(ws.rootRepo, ['.planning/config.json', `${PHASE_DIR}/01-01-PLAN.md`, '.planning/ROADMAP.md'], 'docs(01): scaffold');
     const a = commit(ws.repos.api, 'src/a.js', 'feat(01-01): a', 1_700_000_000);
     summarize(ws, [a]);
     const scope = phaseScope(ws);
@@ -480,15 +489,11 @@ describe('#5867 phase unit across planning.sub_repos', () => {
   test('[boundary] ids x repos over the lookup budget are refused (limit-1, limit, limit+1)', () => {
     const ws = makeWorkspace(['api']);
     const a = commit(ws.repos.api, 'src/a.js', 'feat(01-01): a', 1_700_000_000);
-    const { execGit } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
-    // Unknown ids answer "no such commit" at once, so the budget is exercised without thousands of spawns.
-    const noSuchCommit = (args, opts) => (args.some((arg) => /^0{20,}[0-9a-f]*\^\{commit\}$/.test(arg))
-      ? { exitCode: 1, stdout: '', stderr: '', timedOut: false }
-      : execGit(args, opts));
+    // Ids are resolved in chunked prefix queries, so the budget costs a few spawns, not thousands.
     const fake = (n) => Array.from({ length: n }, (_, i) => i.toString(16).padStart(40, '0'));
     for (const [ids, refused] of [[1023, false], [1024, false], [1025, true]]) {
       summarize(ws, [a, ...fake(ids - 1)]);
-      const scope = phaseScope(ws, { execGit: noSuchCommit });
+      const scope = phaseScope(ws);
       assert.equal(scope.reason === 'sub-repo-too-many-lookups', refused, `${ids} ids`);
       if (!refused) {
         assert.equal(scope.status, 'resolved', `${ids} ids`);
@@ -519,7 +524,7 @@ describe('#5867 phase unit across planning.sub_repos', () => {
   });
 });
 
-describe('#5867 the check evaluation-scope verb and commitIsAncestor', () => {
+describe('#5867 the check evaluation-scope verb and commitIsAncestor', { skip }, () => {
   test('[regression] the verb resolves (outcome pass-shaped, not unavailable) for a sub_repos workspace', () => {
     const ws = makeWorkspace(['app']);
     const sha = commit(ws.repos.app, 'src/thing.js', 'feat(01-01): add thing', 1_700_000_000);
@@ -542,13 +547,14 @@ describe('#5867 the check evaluation-scope verb and commitIsAncestor', () => {
     const ws = makeWorkspace(['api', 'clone']);
     const red = commit(ws.repos.api, 'a.js', 'test(01-01): red', 1_700_000_000);
     const green = commit(ws.repos.api, 'b.js', 'feat(01-01): green', 1_700_000_100);
-    const cloneDir = path.join(ws.root, 'clone');
-    cleanup(cloneDir);
-    gitOrThrow(['clone', '-q', ws.repos.api.dir, cloneDir], { env: { ...process.env, ...IDENTITY } });
-    const { execGit } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
+    const clone = ws.repos.clone;
+    fossilIn(clone, 'close', '--force');
+    const cloneFile = path.join(ws.store, 'api-clone.fossil');
+    fossilIn(ws.repos.api, 'clone', ws.repos.api.repository, cloneFile);
+    fossilIn(clone, 'open', cloneFile, '--nosync', '--nested', '--force');
     const timingOutInApi = (args, opts) => (opts && fs.realpathSync(opts.cwd) === fs.realpathSync(ws.repos.api.dir)
-      ? { exitCode: 1, stdout: '', stderr: '', timedOut: true }
-      : execGit(args, opts));
+      ? TIMED_OUT
+      : execFossil(args, opts));
     // The clone holds both commits and would say "no" (green is not an ancestor of red).
     assert.equal(commitIsAncestor(resolveProjectContext(ws.root), green, red), false);
     assert.equal(commitIsAncestor(resolveProjectContext(ws.root), green, red, timingOutInApi), null);

@@ -59,10 +59,10 @@ A plan that did not split ran as one dispatch on `gsd-executor`'s model. That is
 
 ## When a split plan stops after RED
 
-The orchestrator checks the RED dispatch before it starts GREEN. If the RED dispatch reports a halt (`INVALID_RED`, or the test passed before any implementation), no `test(...)` commit for the plan is in the git log, or the dispatch also wrote a `SUMMARY.md` or an implementation commit, the plan stops and the executor's report is shown. Fix the test, then run the phase again. If the RED commit already exists and no `SUMMARY.md` does (a resumed plan), the run skips the RED dispatch and starts at GREEN/REFACTOR.
+The orchestrator checks the RED dispatch before it starts GREEN. If the RED dispatch reports a halt (`INVALID_RED`, or the test passed before any implementation), no `test(...)` commit for the plan is in the Fossil timeline, or the dispatch also wrote a `SUMMARY.md` or an implementation commit, the plan stops and the executor's report is shown. Fix the test, then run the phase again. If the RED commit already exists and no `SUMMARY.md` does (a resumed plan), the run skips the RED dispatch and starts at GREEN/REFACTOR.
 
 ## Limits
 
-- A split plan runs in the orchestrator's own working tree in sequential mode, not an isolated worktree, so it is serialized against the other plans of its wave.
+- A split plan runs in the orchestrator's own checkout in sequential mode, not an isolated executor checkout, so it is serialized against the other plans of its wave.
 - Effort is not switched per gate. Reasoning effort still comes from the agent's own configuration.
 - Only `execute-phase` splits plans. The standalone execute-plan path keeps one dispatch.

@@ -1,6 +1,6 @@
 # Seu primeiro projeto
 
-Neste tutorial você instalará o GSD Core e construirá um pequeno aplicativo de linha de comando para gerenciar tarefas do zero — uma fase, um PR, o ciclo completo. Ao final, você terá executado cada comando do ciclo de fase principal pelo menos uma vez e terá visto os artefatos de planejamento que cada comando produz.
+Neste tutorial você instalará o GSD Core e construirá um pequeno aplicativo de linha de comando para gerenciar tarefas do zero — uma fase, uma entrega, o ciclo completo. Ao final, você terá executado cada comando do ciclo de fase principal pelo menos uma vez e terá visto os artefatos de planejamento que cada comando produz.
 
 ---
 
@@ -256,17 +256,15 @@ Se alguma verificação falhar, o GSD Core diagnostica a causa raiz e cria um pl
 /gsd-ship 1
 ```
 
-O GSD Core cria um pull request com um corpo gerado automaticamente. O corpo do PR sempre inclui: Resumo, Alterações, Requisitos Atendidos, Verificação e Decisões Principais.
+O GSD Core mescla o branch de trabalho em `trunk` e executa `fossil sync`. O comentário do check-in de mesclagem é uma nota de entrega gerada automaticamente, que sempre inclui: Resumo, Alterações, Requisitos Atendidos, Verificação e Decisões Principais.
 
-Você verá:
+Você verá um resumo como:
 
 ```text
-Pull request created: https://github.com/your-org/your-repo/pull/1
-
-Title: feat(phase-1): core CLI — add / list / done commands
+## ✓ Phase 1: core CLI — Shipped
 ```
 
-Esse é o ciclo completo — da ideia ao PR mesclado — para uma fase.
+Esse é o ciclo completo — da ideia ao trabalho mesclado em `trunk` — para uma fase.
 
 ---
 
@@ -278,7 +276,7 @@ Esse é o ciclo completo — da ideia ao PR mesclado — para uma fase.
 - Como `/gsd-plan-phase` spawna pesquisadores em paralelo e produz planos de tarefa atômicos.
 - Como `/gsd-execute-phase` executa esses planos em ondas paralelas e confirma cada tarefa.
 - Como `/gsd-verify-work` percorre os critérios de sucesso e gera planos de correção quando necessário.
-- Como `/gsd-ship` transforma uma fase verificada em um pull request.
+- Como `/gsd-ship` mescla uma fase verificada em `trunk` e sincroniza o repositório Fossil.
 
 Para um projeto de múltiplas fases, repita os Passos 4–8 para cada fase e depois execute `/gsd-progress --next` para deixar o GSD Core detectar o próximo passo automaticamente.
 

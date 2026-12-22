@@ -47,7 +47,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { realClock } from './clock.cjs';
-import { excludeFromGit } from './git-info-exclude.cjs';
+import { excludeFromVcs as excludeFromGit } from './vcs-local-ignore.cjs';
 import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- planning-workspace.cjs is an export= CommonJS module
 import planningWorkspace = require('./planning-workspace.cjs');

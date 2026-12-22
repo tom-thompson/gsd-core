@@ -20,7 +20,6 @@ import type { PhaseDirectoryContext } from './phase-id.cjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveProjectContext, requireProjectContext, type ProjectContext } from './project-context.cjs';
-import { execFileSync } from 'node:child_process';
 import { locateFrontmatterFence } from './frontmatter-fence.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- io.cjs is an export= CommonJS module
 import ioMod = require('./io.cjs');
@@ -151,7 +150,8 @@ import planningWorkspace = require('./planning-workspace.cjs');
 import frontmatterMod = require('./frontmatter.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- state.cjs is an export= CommonJS module
 import stateMod = require('./state.cjs');
-import { scrubGitLocationEnv, platformEnsureDir, platformWriteSync, platformReadSync, retryRenameSync, contentChangedAfterNormalize } from './shell-command-projection.cjs';
+import { listCheckouts as vcsListCheckouts } from './vcs.cjs';
+import { platformEnsureDir, platformWriteSync, platformReadSync, retryRenameSync, contentChangedAfterNormalize } from './shell-command-projection.cjs';
 import { parsePlanningDoc, findField, readNode, setFieldValue, serialize } from './planning-document.cjs';
 import { formatGsdSlash, resolveRuntime } from './runtime-slash.cjs';
 import { realClock } from './clock.cjs';
@@ -1535,7 +1535,7 @@ function describeGoalShapedTitle(description: string): string | null {
 /**
  * Phase numbers the roadmap itself declares — a section header or a roadmap bullet — sentinels
  * excluded. This is deliberately NOT the allocation set: allocation also counts on-disk directories
- * and sibling-worktree phases so a new number cannot collide, but a `Depends on:` line has to point
+ * and sibling-checkout phases so a new number cannot collide, but a `Depends on:` line has to point
  * at something a reader of THIS roadmap can find (#5113).
  */
 function roadmapDeclaredPhaseNums(rawContent: string, withBullets = true): number[] {
@@ -1968,8 +1968,8 @@ function collectBracketPhaseNumbers(
 }
 
 /**
- * #3849 — widen "used phase numbers" beyond this checkout. Every sibling git
- * worktree carries its own `.planning/` on its own branch, so a phase minted
+ * #3849 — widen "used phase numbers" beyond this checkout. Every sibling Fossil
+ * checkout of the same repository carries its own `.planning/` on its own branch, so a phase minted
  * there is invisible to the cwd-scoped sources (headers, bullets, on-disk
  * dirs). Legacy identities scan each sibling's phase-directory names and whole
  * ROADMAP because their phase number has no milestone qualifier. Bracket ids
@@ -1991,7 +1991,7 @@ function collectBracketPhaseNumbers(
  * keeps the #3849 root-scope horizon byte-for-byte.
  *
  * Widen, never refuse: a missing `.planning/`, an unreadable sibling, a
- * non-git cwd, or an unavailable git binary each leave `used` untouched —
+ * cwd outside a checkout, or an unavailable fossil binary each leave `used` untouched —
  * allocation then behaves exactly as it did before this horizon existed.
  * A sibling that simply lacks the active workstream's directory is the same
  * fail-open case: it contributes nothing. Sentinels reuse the canonical
@@ -2004,21 +2004,13 @@ function collectSiblingWorktreePhaseNums(
   bracketContext?: BracketWriteContext,
 ): void {
   const cwd = ctx.projectRoot;
-  let porcelain: string;
-  try {
-    porcelain = execFileSync('git', ['worktree', 'list', '--porcelain'], {
-      cwd,
-      env: scrubGitLocationEnv(process.env),
-      encoding: 'utf-8',
-      // Same subprocess band as the other git call sites (smart-entry, check-command-router):
-      // inside the 5-30s git window, hidden console window on Windows, bounded buffer.
-      timeout: 10_000,
-      windowsHide: true,
-      maxBuffer: 4 * 1024 * 1024,
-    }); // allow-index-refresh: lists worktrees from .git metadata, never opens the index
-  } catch {
-    return; // not a git repo / git unavailable — unchanged behavior
-  }
+  // Every checkout the repository file knows about (executor checkouts included); a stale
+  // entry whose directory is gone contributes nothing.
+  const listed = vcsListCheckouts(cwd, { timeout: 10_000 });
+  if (!listed.ok) return; // not a checkout / fossil unavailable — unchanged behavior
+  const sameDir = (a: string, b: string): boolean => process.platform === 'win32'
+    ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase()
+    : path.resolve(a) === path.resolve(b);
   // #4225: the env workstream, read once with planningDir's own discriminator
   // (`?? null` = deliberately no workstream — never re-derived per sibling).
   // A poisoned value would already have thrown at the local `planningDir(cwd)`
@@ -2026,14 +2018,12 @@ function collectSiblingWorktreePhaseNums(
   // try/catch below still keeps any resolution failure fail-open.
   const ws = process.env['GSD_WORKSTREAM'] ?? null;
   const siblingPlanningDir = (wt: string): string => planningWorkspace.planningDirFrom(wt, ws);
-  for (const line of porcelain.split('\n')) {
-    if (!line.startsWith('worktree ')) continue;
-    const wt = line.slice('worktree '.length).trim();
-    if (!wt || path.resolve(wt) === path.resolve(cwd)) continue;
+  for (const { root: wt, exists } of listed.value) {
+    if (!exists || !wt || sameDir(wt, cwd)) continue;
     try {
       collectPhaseDirNums(path.join(siblingPlanningDir(wt), 'phases'), used, bracketContext);
     } catch {
-      /* worktree has no .planning (or no copy of this scope) — normal, contributes nothing */
+      /* checkout has no .planning (or no copy of this scope) — normal, contributes nothing */
     }
     try {
       const content = fs.readFileSync(path.join(siblingPlanningDir(wt), 'ROADMAP.md'), 'utf-8');
@@ -2056,7 +2046,7 @@ function collectSiblingWorktreePhaseNums(
       // Headers only for non-bracket repos, as before #5528 (#3849).
       for (const num of roadmapDeclaredPhaseNums(content, false)) used.add(num);
     } catch {
-      /* no roadmap in that worktree (or scope) — normal, contributes nothing */
+      /* no roadmap in that checkout (or scope) — normal, contributes nothing */
     }
   }
 }
@@ -2075,7 +2065,7 @@ function nextPhaseNum(max: number): number {
   return n;
 }
 
-/** Phase numbers already taken: the current milestone's text, phase directories, sibling worktrees (#1229, #3849, #5528). */
+/** Phase numbers already taken: the current milestone's text, phase directories, sibling checkouts (#1229, #3849, #5528). */
 function collectUsedPhaseNums(ctx: ProjectContext, content: string): Set<number> {
   const used = new Set(roadmapDeclaredPhaseNums(content));
   collectPhaseDirNums(path.join(planningDir(ctx), 'phases'), used);
@@ -2426,7 +2416,7 @@ function cmdPhaseAddBatch(ctx: ProjectContext, descriptions: string[], raw: bool
       maxPhase = maxPhaseNum(used);
     } else if (naming.phaseNaming !== 'custom') {
       // Same three cwd-scoped sources as cmdPhaseAdd (#1229, #5528): headers, roadmap bullets,
-      // on-disk dirs, then sibling worktrees (#3849) — same max+1, wider horizon.
+      // on-disk dirs, then sibling checkouts (#3849) — same max+1, wider horizon.
       maxPhase = maxPhaseNum(collectUsedPhaseNums(ctx, content));
     }
     // #4304: compute and validate every item's slug/dirName
@@ -6234,7 +6224,7 @@ const REQ_TOKEN_SCAN_LIMIT = 2048;
  * message silently un-asserted the tests that pinned it. The repo already had
  * the settled seam for exactly these semantics: `diffLiveConfig` emits
  * `kind:'unverified'` for a truncated scan (`CONTEXT.md`), and
- * `WAVE_CLEANUP_WARNING` carries codes in `src/worktree-safety.cts`.
+ * `WAVE_CLEANUP_WARNING` carries codes in `src/checkout-safety.cts`.
  *
  * Carried ALONGSIDE the prose, never instead of it. `warnings[]` is a
  * documented `string[]` in `phase complete`'s JSON output, rendered by
@@ -7084,8 +7074,8 @@ function cmdPhaseComplete(ctx: ProjectContext, phaseNum: string, raw: boolean): 
   // Completion is never blocked.
   //
   // `checkCommits: false` — only the file-existence half is surfaced here, so
-  // the `git cat-file` probes would be spawned and their result discarded. The
-  // hash pattern is a loose `\b[0-9a-f]{7,40}\b` that matches any hex-shaped
+  // the `fossil whatis` probes would be spawned and their result discarded. The
+  // hash pattern is a loose `\b[0-9a-f]{7,64}\b` that matches any hex-shaped
   // token in prose, too noisy to put in front of a user even as a warning.
   //
   // `Infinity` — report every referenced file, not the CLI verb's default first

@@ -6,7 +6,7 @@
 
 ## Context
 
-`/gsd-complete-milestone` ends by creating one annotated tag `v[X.Y]` in the current working directory (`gsd-core/workflows/complete-milestone/steps/git-tag.md`) and asking whether to push it. Whether that step runs is one boolean, `git.create_tag` (`src/config.cts`, boolean-only per #3086; exposed to the workflow as `git_create_tag` by `cmdInitCompleteMilestone`, `src/init.cts`).
+`/gsd-complete-milestone` ends by creating one annotated tag `v[X.Y]` in the current working directory (`gsd-core/workflows/complete-milestone/steps/vcs-tag.md`) and asking whether to push it. Whether that step runs is one boolean, `git.create_tag` (`src/config.cts`, boolean-only per #3086; exposed to the workflow as `git_create_tag` by `cmdInitCompleteMilestone`, `src/init.cts`).
 
 That model assumes one milestone maps to one repository whose version sequence is the milestone's. A project that declares `planning.sub_repos` (`gsd-core/references/git-integration.md`) breaks the assumption: one milestone delivers a feature across several independently versioned repositories, some released, some only deployed to a development environment, each with its own version sequence. Today the developer must create a tag that is true for none of them, disable tagging and lose the trace, or tag outside GSD.
 

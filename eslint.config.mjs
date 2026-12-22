@@ -45,12 +45,12 @@ import noUnconfinedPathJoin from './eslint-rules/no-unconfined-path-join.cjs';
 import noAdhocConfigMerge from './eslint-rules/no-adhoc-config-merge.cjs';
 import noVerificationStatusLiteral from './eslint-rules/no-verification-status-literal.cjs';
 import noRuntimeNameLiteral from './eslint-rules/no-runtime-name-literal.cjs';
-import requireReadOnlyGitEnv from './eslint-rules/require-read-only-git-env.cjs';
 import namedArgsSpecFromRegistry from './eslint-rules/named-args-spec-from-registry.cjs';
 import directiveNamesIssue from './eslint-rules/directive-names-issue.cjs';
 import maxCommentBlockLines from './eslint-rules/max-comment-block-lines.cjs';
 import noAdhocEnvIsolation from './eslint-rules/no-adhoc-env-isolation.cjs';
 import noRawRootResolution from './eslint-rules/no-raw-root-resolution.cjs';
+import noGitSpawn from './eslint-rules/no-git-spawn.cjs';
 
 const unconfinedPathJoinAllowlist = require('./eslint-rules/no-unconfined-path-join.allowlist.json');
 const adhocConfigMergeAllowlist = require('./eslint-rules/no-adhoc-config-merge.allowlist.json');
@@ -106,12 +106,12 @@ const localPlugin = {
     'no-adhoc-config-merge': noAdhocConfigMerge,
     'no-verification-status-literal': noVerificationStatusLiteral,
     'no-runtime-name-literal': noRuntimeNameLiteral,
-    'require-read-only-git-env': requireReadOnlyGitEnv,
     'named-args-spec-from-registry': namedArgsSpecFromRegistry,
     'directive-names-issue': directiveNamesIssue,
     'max-comment-block-lines': maxCommentBlockLines,
     'no-adhoc-env-isolation': noAdhocEnvIsolation,
     'no-raw-root-resolution': noRawRootResolution,
+    'no-git-spawn': noGitSpawn,
   },
 };
 
@@ -228,8 +228,6 @@ export default tseslint.config(
       // #4692: tsc-generated — lint the src/report-parser.cts source.
       'gsd-core/bin/lib/report-parser.cjs',
       'gsd-core/bin/lib/tdd-test-files.cjs',
-      // #4984: tsc-generated — lint the src/pr-branch-patterns.cts source.
-      'gsd-core/bin/lib/pr-branch-patterns.cjs',
       // #4984: tsc-generated — lint the src/undo-commit-selection.cts source.
       'gsd-core/bin/lib/undo-commit-selection.cjs',
       'gsd-core/bin/lib/criterion-baseline.cjs', // #4309: tsc-generated — lint the src/criterion-baseline.cts source.
@@ -322,8 +320,8 @@ export default tseslint.config(
       'gsd-core/bin/lib/milestone-lock.cjs',
       // #6796: tsc-generated runtime artifact — lint src/session-store.cts, not this.
       'gsd-core/bin/lib/session-store.cjs',
-      // #5551: tsc-generated runtime artifact — lint src/git-info-exclude.cts, not this.
-      'gsd-core/bin/lib/git-info-exclude.cjs',
+      // #5551: tsc-generated runtime artifact — lint src/vcs-local-ignore.cts, not this.
+      'gsd-core/bin/lib/vcs-local-ignore.cjs',
       'gsd-core/bin/lib/health-diagnostic-types.cjs',
       'gsd-core/bin/lib/health-diagnostic.cjs',
       'gsd-core/bin/lib/health-diagnostic-rules/root-existence.cjs',
@@ -380,8 +378,8 @@ export default tseslint.config(
       'gsd-core/bin/lib/install-profiles.cjs',
       'gsd-core/bin/lib/intel.cjs',
       'gsd-core/bin/lib/installer-migrations.cjs',
-      'gsd-core/bin/lib/worktree-safety.cjs',
-      'gsd-core/bin/lib/worktree-base-ref.cjs',
+      'gsd-core/bin/lib/checkout-safety.cjs',
+      'gsd-core/bin/lib/checkout-base-ref.cjs',
       'gsd-core/bin/lib/gsd-tool-dir.cjs',
       'gsd-core/bin/lib/dispatch-isolation.cjs',
       'gsd-core/bin/lib/planning-workspace.cjs',
@@ -481,10 +479,10 @@ export default tseslint.config(
       'gsd-core/bin/lib/research-store.cjs',
       'gsd-core/bin/lib/research-provider.cjs',
       'gsd-core/bin/lib/package-legitimacy.cjs',
-      // ADR-457: tsc-generated runtime artifact — lint the src/git-base-branch.cts source.
-      'gsd-core/bin/lib/git-base-branch.cjs',
-      // #5231: tsc-generated runtime artifact — lint the src/git-commit-timeout.cts source.
-      'gsd-core/bin/lib/git-commit-timeout.cjs',
+      // ADR-457: tsc-generated runtime artifact — lint the src/vcs-default-branch.cts source.
+      'gsd-core/bin/lib/vcs-default-branch.cjs',
+      // #5231: tsc-generated runtime artifact — lint the src/vcs-commit-timeout.cts source.
+      'gsd-core/bin/lib/vcs-commit-timeout.cjs',
       // ADR-1213: tsc-generated runtime artifact — lint the src/capability-writer.cts source.
       'gsd-core/bin/lib/capability-writer.cjs',
       // issue #1754: tsc-generated runtime artifact — lint the src/cli-skew-check.cts source.
@@ -508,8 +506,16 @@ export default tseslint.config(
       'gsd-core/bin/lib/model-adapter.cjs',
       'gsd-core/bin/lib/hook-bus.cjs',
       'gsd-core/bin/lib/state-io.cjs',
-      // #5048: tsc-generated runtime artifact — lint the src/read-only-git-env.cts source.
-      'gsd-core/bin/lib/read-only-git-env.cjs',
+      // ADR-XXXX: tsc-generated runtime artifact — lint the src/vcs.cts source.
+      'gsd-core/bin/lib/vcs.cjs',
+      // ADR-XXXX §4: tsc-generated runtime artifact — lint the src/fossil-tickets.cts source.
+      'gsd-core/bin/lib/fossil-tickets.cjs',
+      // tsc-generated runtime artifacts of the Fossil port — lint the src/*.cts sources.
+      'gsd-core/bin/lib/fossil-requirement.cjs',
+      'gsd-core/bin/lib/planning-store.cjs',
+      'gsd-core/bin/lib/planning-store-wiki.cjs',
+      'gsd-core/bin/lib/vcs-cli.cjs',
+      'gsd-core/bin/lib/vcs-init-project.cjs',
       'gsd-core/bin/lib/external-descriptor-trust.cjs',
       'gsd-core/bin/lib/mcp-server.cjs',
       // #3072: tsc-generated runtime artifact — lint the src/mcp-catalog.cts source.
@@ -637,12 +643,16 @@ export default tseslint.config(
       // runtime-specific fact; comparing a runtime identifier to a registered
       // runtime-id literal re-derives one. Exempts the owner by path.
       'local/no-runtime-name-literal': 'error',
-      // #5048: a direct git spawn takes its env from readOnlyGitEnv() so a
-      // read-only call never contends for the optional index lock. A git
-      // command that never opens the index suppresses with
-      // `// allow-index-refresh: <reason>`.
-      'local/require-read-only-git-env': 'error',
     },
+  },
+
+  // ADR-XXXX (Fossil port): GSD manages Fossil projects only, and src/vcs.cts
+  // owns every version-control call. A direct git spawn or execGit() in the
+  // TypeScript sources or the shipped hooks is an error.
+  {
+    files: ['src/**/*.cts', 'hooks/**/*.js'],
+    plugins: { local: localPlugin },
+    rules: { 'local/no-git-spawn': 'error' },
   },
 
   // #5169: the same rule on the two non-.cts surfaces that hold install and
@@ -660,9 +670,6 @@ export default tseslint.config(
     },
     rules: {
       'local/no-runtime-name-literal': 'error',
-      // #5048: see the src/**/*.cts block above. The rule scopes itself to
-      // hooks/**/*.js by path, so bin/install.js is untouched.
-      'local/require-read-only-git-env': 'error',
     },
   },
 

@@ -8,6 +8,10 @@
  * __init__.py), same as Claude's Bash, so only the tool name needs
  * normalization. Pre-fix the guard's Bash branch never matched on Kimi and
  * the force-add block was silently dormant.
+ * Fossil port (ADR-XXXX): the blocking context is "the cwd is a GSD executor
+ * checkout" (a `fossil open` checkout holding the .gsd-checkout.json marker),
+ * read from disk with no process started, and the blocked command is
+ * `fossil add --force` / `--ignore` (and `addremove --ignore`).
  */
 
 'use strict';
@@ -21,21 +25,39 @@ const { test, describe, before, after } = require('node:test');
 const FAULT_ENV = { ...process.env, GSD_TEST_WORKFLOW_GUARD_FAULT: '1' };
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 const { runHook: runHookSeam } = require('./helpers/process-seam.cjs');
-const { throwIfFailed } = require('./helpers/git-fixture.cjs');
-const { HOOK_FANOUT_TIMEOUT_MS, STAGED_HOOK_SCRIPT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-
-const { cleanup } = require('./helpers.cjs');
+const { STAGED_HOOK_SCRIPT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, openCheckout } = require('./helpers/fossil-repo.cjs');
 
 const HOOK_PATH = path.join(__dirname, '..', 'hooks', 'gsd-workflow-guard.js');
 
-// The guard's git branch probe has its own budget, BLOCKING_GUARD_PROBE_TIMEOUT_MS
-// (hooks/lib/git-probe.js, #5180); a harness bound equal to it would race the
-// probe's own timeout, and the fail-closed path probes again. The staged-hook
-// class bound leaves room for a full probe budget per probe plus node start/kill
-// overhead.
+const FOSSIL_SKIP = skipUnless('fossil');
+
+/**
+ * One fossil repository with two checkouts: `main` and an executor checkout
+ * `exec` whose .gsd-checkout.json names main. `workflowGuard` (or null for no
+ * .planning/ at all) is written to each checkout's .planning/config.json.
+ */
+function makeGuardCheckouts(workflowGuard) {
+  const fixture = createFossilRepo({ prefix: 'gsd-workflow-guard-', commit: false });
+  const exec = openCheckout(fixture, 'exec');
+  fs.writeFileSync(path.join(exec, '.gsd-checkout.json'),
+    JSON.stringify({ main: fixture.main, branch: 'gsd/test', plan: '01-01' }));
+  if (workflowGuard !== null) {
+    for (const dir of [fixture.main, exec]) {
+      fs.mkdirSync(path.join(dir, '.planning'));
+      fs.writeFileSync(path.join(dir, '.planning', 'config.json'),
+        JSON.stringify({ hooks: { workflow_guard: workflowGuard } }));
+    }
+  }
+  return { fixture, main: fixture.main, exec };
+}
+
+// The guard starts no process of its own (the executor check reads the marker
+// from disk); the staged-hook class bound covers node start plus the lazy
+// vcs.cjs load.
 function runHook(payload, timeoutMs = STAGED_HOOK_SCRIPT_TIMEOUT_MS) {
   const input = JSON.stringify(payload);
   const r = runHookSeam(HOOK_PATH, [], { input, timeoutMs });
@@ -49,35 +71,26 @@ function runHook(payload, timeoutMs = STAGED_HOOK_SCRIPT_TIMEOUT_MS) {
   };
 }
 
-describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
-  // A repo on a worktree-agent-* branch with the guard enabled: the one
-  // state where the Bash branch produces an observable block, so a dormant
-  // guard (silent exit 0) is distinguishable from a working one (exit 2).
+describe('#2304: Kimi tool vocabulary engages the workflow guard', { skip: FOSSIL_SKIP }, () => {
+  // An executor checkout with the guard enabled: the one state where the Bash
+  // branch produces an observable block, so a dormant guard (silent exit 0) is
+  // distinguishable from a working one (exit 2).
+  let fx;
   let repoDir;
 
   before(() => {
-    repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-workflow-guard-'));
-    const initResult = runHookSeam(
-      '-c',
-      ['git init -q -b worktree-agent-test && git config user.email t@t && git config user.name t'],
-      { interpreter: 'bash', cwd: repoDir },
-    );
-    throwIfFailed(initResult, 'bash -c <git init/config for gsd-workflow-guard fixture>');
-    fs.mkdirSync(path.join(repoDir, '.planning'));
-    fs.writeFileSync(
-      path.join(repoDir, '.planning', 'config.json'),
-      JSON.stringify({ hooks: { workflow_guard: true } })
-    );
+    fx = makeGuardCheckouts(true);
+    repoDir = fx.exec;
   });
 
   after(() => {
-    cleanup(repoDir);
+    cleanupFossilRepo(fx && fx.fixture);
   });
 
-  test('Shell force-add on a worktree-agent branch is blocked like Bash', () => {
+  test('Shell force-add in an executor checkout is blocked like Bash', () => {
     const r = runHook({
       tool_name: 'Shell',
-      tool_input: { command: 'git add -f secrets.env' },
+      tool_input: { command: 'fossil add -f secrets.env' },
       cwd: repoDir,
     });
     assert.equal(r.exitCode, 2, 'Kimi Shell should reach the Bash branch and block');
@@ -88,7 +101,7 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
       'block payload should carry the force-add code'
     );
     assert.ok(
-      r.stderr.includes('must not run git add -f'),
+      r.stderr.includes('must not run fossil add --force'),
       'reason must reach stderr — that is what Kimi feeds back to the model on exit 2'
     );
   });
@@ -96,7 +109,7 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
   test('module-qualified kimi_cli.tools.shell:Shell is recognized', () => {
     const r = runHook({
       tool_name: 'kimi_cli.tools.shell:Shell',
-      tool_input: { command: 'git add --force secrets.env' },
+      tool_input: { command: 'fossil add --force secrets.env' },
       cwd: repoDir,
     });
     assert.equal(r.exitCode, 2);
@@ -106,7 +119,7 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
   test('benign Shell command passes through', () => {
     const r = runHook({
       tool_name: 'Shell',
-      tool_input: { command: 'git status' },
+      tool_input: { command: 'fossil status' },
       cwd: repoDir,
     });
     assert.equal(r.exitCode, 0);
@@ -116,7 +129,7 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
   test('Bash (Claude vocabulary) still blocks — normalization is additive', () => {
     const r = runHook({
       tool_name: 'Bash',
-      tool_input: { command: 'git add -f secrets.env' },
+      tool_input: { command: 'fossil add -f secrets.env' },
       cwd: repoDir,
     });
     assert.equal(r.exitCode, 2);
@@ -174,7 +187,7 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
       test(`force-add still blocks with a spurious edit field (${label})`, () => {
         const r = runHook({
           tool_name: 'Shell',
-          tool_input: { command: 'git add -f secrets.env', edit },
+          tool_input: { command: 'fossil add -f secrets.env', edit },
           cwd: repoDir,
         });
         assert.equal(r.exitCode, 2,
@@ -187,7 +200,7 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
     test('benign command with a malformed edit field still passes (no over-block)', () => {
       const r = runHook({
         tool_name: 'Shell',
-        tool_input: { command: 'git status', edit: [null] },
+        tool_input: { command: 'fossil status', edit: [null] },
         cwd: repoDir,
       });
       assert.equal(r.exitCode, 0, `benign command must stay allowed. stderr: ${r.stderr}`);
@@ -204,21 +217,13 @@ describe('#2304: Kimi tool vocabulary engages the workflow guard', () => {
 // the hook's test-only seam GSD_TEST_WORKFLOW_GUARD_FAULT=1, which throws
 // immediately after parse. The payload uses a BENIGN command — proving the
 // catch's own context re-derivation blocks, not the happy-path detector.
-describe('#3504: internal error fails closed for the enabled force-add guard', () => {
-  function makeGuardRepo(branch, workflowGuard) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-workflow-guard-fc-'));
-    const initResult = runHookSeam(
-      '-c',
-      [`git init -q -b ${branch} && git config user.email t@t && git config user.name t`],
-      { interpreter: 'bash', cwd: dir },
-    );
-    throwIfFailed(initResult, `bash -c <git init/config for ${branch} fixture>`);
-    fs.mkdirSync(path.join(dir, '.planning'));
-    fs.writeFileSync(
-      path.join(dir, '.planning', 'config.json'),
-      JSON.stringify({ hooks: { workflow_guard: workflowGuard } })
-    );
-    return dir;
+describe('#3504: internal error fails closed for the enabled force-add guard', { skip: FOSSIL_SKIP }, () => {
+  const fixtures = [];
+  after(() => { for (const fx of fixtures) cleanupFossilRepo(fx.fixture); });
+  function makeGuardRepo(kind, workflowGuard) {
+    const fx = makeGuardCheckouts(workflowGuard);
+    fixtures.push(fx);
+    return kind === 'exec' ? fx.exec : fx.main;
   }
 
   function runFaultHook(payload, cwd) {
@@ -231,13 +236,12 @@ describe('#3504: internal error fails closed for the enabled force-add guard', (
 
     describe('blocking context holds → exit 2', () => {
     let agentRepo;
-    before(() => { agentRepo = makeGuardRepo('worktree-agent-test', true); });
-    after(() => { cleanup(agentRepo); });
+    before(() => { agentRepo = makeGuardRepo('exec', true); });
 
-    test('internal error on a benign agent-branch Bash call blocks (exit 2)', () => {
-      const r = runFaultHook({ tool_name: 'Bash', tool_input: { command: 'git status' } }, agentRepo);
+    test('internal error on a benign executor-checkout Bash call blocks (exit 2)', () => {
+      const r = runFaultHook({ tool_name: 'Bash', tool_input: { command: 'fossil status' } }, agentRepo);
       assert.equal(r.exitCode, 2,
-        `fault + guard enabled + worktree-agent branch must fail CLOSED. stderr: ${r.stderr}`);
+        `fault + guard enabled + executor checkout must fail CLOSED. stderr: ${r.stderr}`);
       const output = JSON.parse(r.stdout);
       assert.equal(output.code, 'WORKTREE_AGENT_FORCE_ADD_FORBIDDEN');
       assert.equal(output.origin, 'fail-closed',
@@ -247,14 +251,14 @@ describe('#3504: internal error fails closed for the enabled force-add guard', (
 
     test('fault before force-add detection still blocks the force-add call', () => {
       const r = runFaultHook(
-        { tool_name: 'Bash', tool_input: { command: 'git add -f secrets.env' } }, agentRepo);
+        { tool_name: 'Bash', tool_input: { command: 'fossil add -f secrets.env' } }, agentRepo);
       assert.equal(r.exitCode, 2);
       assert.equal(JSON.parse(r.stdout).code, 'WORKTREE_AGENT_FORCE_ADD_FORBIDDEN');
     });
 
     test('fault on Kimi Shell vocabulary fails closed (normalization applies in the catch)', () => {
       const r = runFaultHook(
-        { tool_name: 'kimi_cli.tools.shell:Shell', tool_input: { command: 'git status' } }, agentRepo);
+        { tool_name: 'kimi_cli.tools.shell:Shell', tool_input: { command: 'fossil status' } }, agentRepo);
       assert.equal(r.exitCode, 2);
       assert.equal(JSON.parse(r.stdout).code, 'WORKTREE_AGENT_FORCE_ADD_FORBIDDEN');
     });
@@ -262,8 +266,7 @@ describe('#3504: internal error fails closed for the enabled force-add guard', (
 
   describe('blocking context absent → exit 0 (advisory posture unchanged)', () => {
     let agentRepo;
-    before(() => { agentRepo = makeGuardRepo('worktree-agent-test', true); });
-    after(() => { cleanup(agentRepo); });
+    before(() => { agentRepo = makeGuardRepo('exec', true); });
 
     test('internal error on a Write advisory stays exit 0', () => {
       const r = runFaultHook(
@@ -278,84 +281,51 @@ describe('#3504: internal error fails closed for the enabled force-add guard', (
     });
   });
 
-  describe('guard disabled or off an agent branch → exit 0', () => {
+  describe('guard disabled or outside an executor checkout → exit 0', () => {
     let mainRepo;
     let disabledRepo;
     before(() => {
       mainRepo = makeGuardRepo('main', true);
-      disabledRepo = makeGuardRepo('worktree-agent-test', false);
+      disabledRepo = makeGuardRepo('exec', false);
     });
-    after(() => { cleanup(mainRepo); cleanup(disabledRepo); });
 
-    test('internal error off an agent branch stays exit 0', () => {
-      const r = runFaultHook({ tool_name: 'Bash', tool_input: { command: 'git status' } }, mainRepo);
-      assert.equal(r.exitCode, 0, `non-agent branch must stay allowed. stderr: ${r.stderr}`);
+    test('internal error in the main checkout stays exit 0', () => {
+      const r = runFaultHook({ tool_name: 'Bash', tool_input: { command: 'fossil status' } }, mainRepo);
+      assert.equal(r.exitCode, 0, `the main checkout must stay allowed. stderr: ${r.stderr}`);
     });
 
     test('internal error with the guard disabled stays exit 0', () => {
       const r = runFaultHook(
-        { tool_name: 'Bash', tool_input: { command: 'git status' } }, disabledRepo);
+        { tool_name: 'Bash', tool_input: { command: 'fossil status' } }, disabledRepo);
       assert.equal(r.exitCode, 0, `disabled guard is inert even on faults. stderr: ${r.stderr}`);
     });
 
-    test('internal error outside a GSD project (no .planning/) stays exit 0', (t) => {
-      const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-workflow-guard-bare-'));
-      t.after(() => cleanup(bare));
-      const initResult = runHookSeam(
-        '-c',
-        ['git init -q -b worktree-agent-test'],
-        { interpreter: 'bash', cwd: bare },
-      );
-      throwIfFailed(initResult, 'bash -c <git init for non-GSD fixture>');
-      const r = runFaultHook({ tool_name: 'Bash', tool_input: { command: 'git status' } }, bare);
+    test('internal error outside a GSD project (no .planning/) stays exit 0', () => {
+      const bare = makeGuardRepo('exec', null);
+      const r = runFaultHook({ tool_name: 'Bash', tool_input: { command: 'fossil status' } }, bare);
       assert.equal(r.exitCode, 0, `non-GSD dir must stay allowed. stderr: ${r.stderr}`);
     });
   });
 });
 
-// #3504 isolated-review finding 1: the force-add detector's global-flag walk
-// had drifted from git-cmd.js's classifier — six flags known inline, every
-// other git global option (`-c <k>=<v>`, `--no-optional-locks`,
-// `--literal-pathspecs`, `--namespace=…`) broke the walk BEFORE the `add`
-// token was reached, and the whole invocation was silently skipped. A silent
-// miss is not a throw, so the fail-closed catch is structurally blind to it —
-// these spellings must be classified by the shared walk (skipToSubcommand).
-describe('#3504: global-flag spellings of git add -f reach the shared classifier', () => {
+// #3504 isolated-review finding 1: the force-add detector's global-option walk
+// must be the shared classifier's (vcs-cmd.js skipToSubcommand), not a private
+// copy: a silent miss is not a throw, so the fail-closed catch is structurally
+// blind to it. Fossil accepts global options before the command, unique command
+// prefixes, and env prefixes; each spelling below must reach the add check.
+describe('#3504: global-option spellings of fossil add --force reach the shared classifier', { skip: FOSSIL_SKIP }, () => {
+  let fx;
   let agentRepo;
   let mainRepo;
 
   before(() => {
-    const mk = (branch) => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-workflow-guard-bypass-'));
-      // Bash FAN-OUT: three chained git commands under one `bash`
-      // interpreter, not a single git plumbing call — the wrong class for
-      // `PROBE_TIMEOUT_MS`. Same class as the observed CI failures in
-      // tests/quick-branching.test.cjs (PR #3787 run 32668773524) and
-      // tests/worktree-safety.test.cjs (`next` run 32608945654). See
-      // HOOK_FANOUT_TIMEOUT_MS in ./helpers/timeouts.cjs for the class
-      // rationale.
-      const initResult = runHookSeam(
-        '-c',
-        [`git init -q -b ${branch} && git config user.email t@t && git config user.name t`],
-        { interpreter: 'bash', cwd: dir, timeoutMs: HOOK_FANOUT_TIMEOUT_MS },
-      );
-      throwIfFailed(initResult, `bash -c <git init/config for ${branch} bypass fixture>`);
-      return dir;
-    };
-    agentRepo = mk('worktree-agent-test');
-    mainRepo = mk('main');
-    for (const repo of [agentRepo, mainRepo]) {
-      fs.mkdirSync(path.join(repo, '.planning'));
-      fs.writeFileSync(
-        path.join(repo, '.planning', 'config.json'),
-        JSON.stringify({ hooks: { workflow_guard: true } })
-      );
-    }
+    fx = makeGuardCheckouts(true);
+    agentRepo = fx.exec;
+    mainRepo = fx.main;
   });
 
   after(() => {
-    cleanup(agentRepo);
-    cleanup(mainRepo);
+    cleanupFossilRepo(fx && fx.fixture);
   });
 
   function runGuard(command, cwd) {
@@ -367,15 +337,17 @@ describe('#3504: global-flag spellings of git add -f reach the shared classifier
 
   // Each of these exited 0 pre-fix (the silent-miss bypass); each must exit 2.
   for (const [label, command] of [
-    ['-c config override before the subcommand', 'git -c core.hooksPath=/tmp/x add -f secrets.env'],
-    ['-c glued form (-ckey=value)', 'git -cfoo.bar=1 add -f secrets.env'],
-    ['--no-optional-locks', 'git --no-optional-locks add -f secrets.env'],
-    ['--literal-pathspecs', 'git --literal-pathspecs add -f secrets.env'],
-    ['--namespace=… (=form argument-taking flag)', 'git --namespace=foo add -f secrets.env'],
-    ['env-prefix + boolean flag combo', 'GIT_PAGER=cat git --no-replace-objects add -f secrets.env'],
-    ['compound command after &&', 'cd /tmp && git add --force secrets.env'],
+    ['--user value before the command', 'fossil --user bob add -f secrets.env'],
+    ['-U short user option', 'fossil -U bob add --force secrets.env'],
+    ['--user=value glued form', 'fossil --user=bob add -f secrets.env'],
+    ['boolean global option', 'fossil --quiet add -f secrets.env'],
+    ['env prefix + full executable path', 'FOSSIL_USER=x /usr/local/bin/fossil add -f secrets.env'],
+    ['unique command prefix (addr = addremove)', "fossil addr --ignore ''"],
+    ['--ignore overrides ignore-glob', "fossil add --ignore '' secrets.env"],
+    ['addremove --ignore', "fossil addremove --ignore ''"],
+    ['compound command after &&', 'cd /tmp && fossil add --force secrets.env'],
   ]) {
-    test(`force-add is blocked behind a global flag (${label})`, () => {
+    test(`force-add is blocked behind a global option (${label})`, () => {
       const r = runGuard(command, agentRepo);
       assert.equal(r.exitCode, 2, `must block. stderr: ${r.stderr}`);
       const output = JSON.parse(r.stdout);
@@ -384,14 +356,19 @@ describe('#3504: global-flag spellings of git add -f reach the shared classifier
     });
   }
 
-  test('-C resolves the probed repo: force-add via -C at the agent repo from a main-branch cwd still blocks', () => {
-    const r = runGuard(`git -C ${JSON.stringify(agentRepo)} add -f secrets.env`, mainRepo);
-    assert.equal(r.exitCode, 2, 'the branch probe must follow -C to the target repo');
+  test('--chdir resolves the checked dir: force-add via --chdir into the executor checkout from main still blocks', () => {
+    const r = runGuard(`fossil --chdir ${JSON.stringify(agentRepo)} add -f secrets.env`, mainRepo);
+    assert.equal(r.exitCode, 2, 'the executor check must follow --chdir to the target checkout');
     assert.equal(JSON.parse(r.stdout).origin, 'force-add-detected');
   });
 
-  test('the same spellings on a non-agent branch stay allowed (no over-block)', () => {
-    const r = runGuard('git -c core.hooksPath=/tmp/x add -f secrets.env', mainRepo);
+  test('--chdir out of the executor checkout into main is not blocked', () => {
+    const r = runGuard(`fossil --chdir ${JSON.stringify(mainRepo)} add -f secrets.env`, agentRepo);
+    assert.equal(r.exitCode, 0, r.stdout);
+  });
+
+  test('the same spellings in the main checkout stay allowed (no over-block)', () => {
+    const r = runGuard('fossil --user bob add -f secrets.env', mainRepo);
     assert.equal(r.exitCode, 0);
     assert.equal(r.stdout, '');
   });
@@ -399,16 +376,16 @@ describe('#3504: global-flag spellings of git add -f reach the shared classifier
   // #6242: a separator glued to a word was never split, so the statement after it
   // was not examined. Each of these exited 0 pre-fix.
   for (const [label, command] of [
-    ['glued ; after a word', 'echo hi; git add -f secrets.env'],
-    ['; with no spaces at all', 'echo hi;git add -f secrets.env'],
-    ['glued && between words', 'true&&git add -f secrets.env'],
-    ['glued || between words', 'false||git add -f secrets.env'],
-    ['glued | between words', 'echo x|git add -f secrets.env'],
-    ['background & before the next statement', 'sleep 1 &git add -f secrets.env'],
-    ['newline between statements', 'echo hi\ngit add -f secrets.env'],
-    ['backslash-newline continuation keeps the flag on the add', 'git add \\\n  -f secrets.env'],
-    ['force flag before a trailing 2>&1', 'git add -f secrets.env 2>&1'],
-    ['glued ; with a quoted operator earlier on the line', 'echo "a;b"; git add --force secrets.env'],
+    ['glued ; after a word', 'echo hi; fossil add -f secrets.env'],
+    ['; with no spaces at all', 'echo hi;fossil add -f secrets.env'],
+    ['glued && between words', 'true&&fossil add -f secrets.env'],
+    ['glued || between words', 'false||fossil add -f secrets.env'],
+    ['glued | between words', 'echo x|fossil add -f secrets.env'],
+    ['background & before the next statement', 'sleep 1 &fossil add -f secrets.env'],
+    ['newline between statements', 'echo hi\nfossil add -f secrets.env'],
+    ['backslash-newline continuation keeps the flag on the add', 'fossil add \\\n  -f secrets.env'],
+    ['force flag before a trailing 2>&1', 'fossil add -f secrets.env 2>&1'],
+    ['glued ; with a quoted operator earlier on the line', 'echo "a;b"; fossil add --force secrets.env'],
   ]) {
     test(`#6242: force-add after a glued separator is blocked (${label})`, () => {
       const r = runGuard(command, agentRepo);
@@ -418,11 +395,14 @@ describe('#3504: global-flag spellings of git add -f reach the shared classifier
   }
 
   for (const [label, command] of [
-    ['an operator inside double quotes', 'echo "a;b" && git status'],
-    ['an operator inside single quotes', "git commit -m 'x; git add -f y'"],
-    ['a quoted && in a commit message', 'git commit -m "fix a&&git add -f b"'],
-    ['a redirection after a plain add', 'git add secrets.env 2>&1'],
-    ['a plain add with no force flag after a glued ;', 'echo hi; git add secrets.env'],
+    ['an operator inside double quotes', 'echo "a;b" && fossil status'],
+    ['an operator inside single quotes', "fossil commit -m 'x; fossil add -f y'"],
+    ['a quoted && in a commit message', 'fossil commit -m "fix a&&fossil add -f b"'],
+    ['a redirection after a plain add', 'fossil add secrets.env 2>&1'],
+    ['a plain add with no force flag after a glued ;', 'echo hi; fossil add secrets.env'],
+    ['git add -f is not a fossil command', 'git add -f secrets.env'],
+    ['fossil commit -f is not an add', 'fossil commit -f -m x'],
+    ['an ambiguous prefix (ad) fossil itself refuses', 'fossil ad -f secrets.env'],
   ]) {
     test(`#6242: a quoted or force-free operator is not a force-add (${label})`, () => {
       const r = runGuard(command, agentRepo);
@@ -430,8 +410,8 @@ describe('#3504: global-flag spellings of git add -f reach the shared classifier
     });
   }
 
-  test('#6242: the glued spellings on a non-agent branch stay allowed (no over-block)', () => {
-    const r = runGuard('echo hi; git add -f secrets.env', mainRepo);
+  test('#6242: the glued spellings in the main checkout stay allowed (no over-block)', () => {
+    const r = runGuard('echo hi; fossil add -f secrets.env', mainRepo);
     assert.equal(r.exitCode, 0);
     assert.equal(r.stdout, '');
   });

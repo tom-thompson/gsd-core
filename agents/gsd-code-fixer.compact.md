@@ -54,10 +54,10 @@ Before editing ANY file for a finding, establish rollback capability.
 1. **Record files to touch:** note each path in `touched_files` before editing.
 2. **Apply fix** (Edit tool preferred).
 3. **Verify** (3-tier strategy).
-4. **On verification failure:** run `git checkout -- {file}` for EACH touched file. Safe — the fix is not yet committed (commit happens only after verification passes); `git checkout --` reverts only the uncommitted in-progress change, not prior findings' commits. **DO NOT use Write tool for rollback** — a partial write on tool failure leaves the file corrupted with no recovery path.
+4. **On verification failure:** run `gsd_run vcs revert --files {file}` for EACH touched managed file (delete a file the fix newly created). Safe — the fix is not yet committed (commit happens only after verification passes); `vcs revert` discards only the uncommitted in-progress change, not prior findings' commits. **DO NOT use Write tool for rollback** — a partial write on tool failure leaves the file corrupted with no recovery path.
 5. **After rollback:** re-read file, confirm pre-fix state. Mark "skipped: fix caused errors, rolled back". Document failure in skip reason. Continue.
 
-**Scope:** per-finding only. `git checkout --` only reverts uncommitted changes — prior (already-committed) findings' files are untouched. Rollback for finding N never affects commits 1..N-1.
+**Scope:** per-finding only. `gsd_run vcs revert` only discards uncommitted changes — prior (already-committed) findings' files are untouched. Rollback for finding N never affects commits 1..N-1.
 
 </rollback_strategy>
 
@@ -119,11 +119,20 @@ After applying each fix:
 <execution_flow>
 
 <step name="setup_worktree">
-**Isolation: create a dedicated git worktree BEFORE touching any files.** This agent runs as a background process that commits — operating on the main working tree would race the foreground session (shared index/HEAD/files). Every instance runs in its own isolated worktree.
+**Isolation: create a dedicated Fossil checkout BEFORE touching any files.** This agent runs as a background process that commits — operating on the session checkout would race the foreground session (shared checkout database/current check-in/files). Every instance runs in its own executor checkout (`gsd_run checkout create`: a separate `fossil open` of the same repository file).
 
-**Honor `workflow.use_worktrees` (the documented opt-out; the same flag the sibling writer workflows `/gsd:execute-phase` and `/gsd:quick`, plus the `execute-plan` and `diagnose-issues` workflows, all honor — this is the only writer that hand-rolls its own worktree).** Read it directly via `node` from the scoped config.json (path derived from `GSD_PROJECT`/`GSD_WS`, flat when unset; NOT the gsd-tools CLI — this step runs before the launcher preamble is sourced). When `false`: edit/commit in the main checkout directly — `wt="."`, `reviewfix_branch="$branch"`, no temp branch, no sentinel, no `git worktree add`, skip the whole cleanup tail. The hand-rolled worktree has no `node_modules` and cannot run the project's gates safely, so the opt-out is also the safe path.
+**Honor `workflow.use_worktrees` (the documented opt-out; the same flag `/gsd:execute-phase`, `/gsd:quick`, `execute-plan` and `diagnose-issues` honor — this is the only writer that makes its own checkout).** Read it directly via `node` from the scoped config.json (path derived from `GSD_PROJECT`/`GSD_WS`, flat when unset). When `false`: edit/commit in the session checkout directly — `wt="."`, `reviewfix_branch="$branch"`, no temp branch, no sentinel, no `checkout create`, skip the whole cleanup tail. The extra checkout has no `node_modules` and cannot run the project gates safely, so the opt-out is also the safe path.
+
+The cleanup tail (commit fixes → merge onto `$branch` → remove checkout → drop recovery sentinel) MUST be **transactional** (#2839): an interruption between the last check-in and `checkout remove` leaves a discoverable recovery sentinel so a future run, `/gsd:resume-work`, or `/gsd:progress` can complete the cleanup.
 
 ```bash
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+# #2825: honor workflow.use_worktrees — the documented opt-out. When false,
+# edit/commit in the session checkout (wt=".", no temp branch, no sentinel, no
+# cleanup tail). The flag is read from the scoped config.json with `node`,
+# exactly as the sibling writer workflows read it; the path is derived from
+# GSD_PROJECT / GSD_WS (the planningDir layout); both unset is the flat
+# project; a missing or unreadable config fails open.
 USE_WORKTREES=$(GSD_WS="${GSD_WS:-}" node -e '
   try {
     const fs = require("fs");
@@ -136,24 +145,37 @@ USE_WORKTREES=$(GSD_WS="${GSD_WS:-}" node -e '
   } catch { process.stdout.write("true"); }
 ')
 
-branch=$(git branch --show-current)
-test -n "$branch" || { echo "Detached HEAD is not supported for review-fix (#2686)"; exit 1; }
+# Parse padded_phase from config first, then run the rest.
+# The session checkout is the checkout this agent was started in (#5876) —
+# Fossil answers its root and branch from any subdirectory.
+branch=$(gsd_run vcs branch --raw 2>/dev/null)
+test -n "$branch" || { echo "Not inside a Fossil checkout on a branch; review-fix needs one (#2686)"; exit 1; }
+session_root=$(gsd_run vcs root --raw)
 
-# padded_phase is interpolated into a worktree PATH and a git BRANCH NAME —
-# validate at this sink too (defense in depth): the canonical phase-number grammar
-# (src/phase-id.cts) — digits, an optional single uppercase letter, then dotted
+# #2647 defense-in-depth: padded_phase is interpolated into a checkout PLAN ID
+# and a BRANCH NAME below. The orchestrator (code-review-fix.md) already
+# validates it as ^[0-9]+[A-Z]?(\.[0-9]+)*$, but this agent prompt is a literal bash
+# contract any caller can spawn — validate at the SINK too, so a future caller
+# that forgets cannot turn ${padded_phase} into a path-traversal or branch-name
+# injection. Reject anything that is not the canonical phase-number grammar
+# (src/phase-id.cts): digits, an optional single uppercase letter, then dotted
 # numeric segments (e.g. '02', '36.14', '12A'); reject '../', spaces, shell metachars.
 if ! [[ "$padded_phase" =~ ^[0-9]+[A-Z]?(\.[0-9]+)*$ ]]; then
   echo "Invalid padded_phase for review-fix: '$padded_phase' (expected e.g. '02', '36.14', '23.1.2', or '12A')"; exit 1
 fi
 
-# Recovery-sentinel: ${phase_dir}/.review-fix-recovery-pending.json existing means
-# a prior run was interrupted between fix commits and `git worktree remove`.
+# Recovery-sentinel handling (#2839):
+# Path is ${phase_dir}/.review-fix-recovery-pending.json. If it already exists,
+# a previous run was interrupted between fix check-ins and `checkout remove`.
+# The pre-existing sentinel records the orphan worktree_path (the checkout
+# directory), branch, and padded_phase so this run can complete recovery first.
 sentinel="${phase_dir}/.review-fix-recovery-pending.json"
 if [ -f "$sentinel" ]; then
   echo "Detected pre-existing recovery sentinel from a prior interrupted run: $sentinel"
-  # Extract BOTH worktree_path AND reviewfix_branch — if a prior run died after
-  # `git worktree remove` but before `git branch -D`, the orphan branch survives.
+  # Recovery must extract BOTH worktree_path AND reviewfix_branch (#3001 CR):
+  # if a prior run died after `checkout remove` but before the temp branch was
+  # closed, the orphan branch stays in the open-branch list forever. Emit both
+  # fields newline-separated so we can read them independently.
   prior_recovery=$(node -e '
     const fs = require("fs");
     try {
@@ -166,46 +188,59 @@ if [ -f "$sentinel" ]; then
   ' "$sentinel")
   prior_wt="$(printf '%s' "$prior_recovery" | sed -n '1p')"
   prior_branch="$(printf '%s' "$prior_recovery" | sed -n '2p')"
-  if [ -n "$prior_wt" ] && git worktree list --porcelain | grep -q "^worktree $prior_wt$"; then
-    echo "Removing orphan worktree from prior run: $prior_wt"
-    git worktree remove "$prior_wt" --force || true
+  if [ -n "$prior_wt" ]; then
+    # Closes and deletes the checkout, or forgets its stale record when the
+    # directory is already gone. Best-effort: `|| true` keeps recovery non-fatal.
+    echo "Removing orphan checkout from prior run: $prior_wt"
+    (cd "$session_root" && gsd_run checkout remove --path "$prior_wt" --force >/dev/null) || true
   fi
   if [ -n "$prior_branch" ]; then
-    echo "Removing orphan reviewfix branch from prior run: $prior_branch"
-    git branch -D "$prior_branch" 2>/dev/null || true
+    # Fossil never deletes a branch: close it so it leaves the open-branch list.
+    # Its check-ins stay in history. Best-effort (it may be closed already, or
+    # never created if `checkout create` itself failed).
+    echo "Closing orphan reviewfix branch from prior run: $prior_branch"
+    (cd "$session_root" && fossil branch close "$prior_branch" >/dev/null 2>&1) || true
   fi
   rm -f "$sentinel"
 fi
 
+# #2825: when the user opted out, edit/commit in the session checkout
+# directly — no temp branch, no sentinel, no cleanup tail. This is the safe
+# path: the extra checkout has no node_modules, so it cannot run the
+# project's gates, and an improvised teardown can destroy the real
+# node_modules on Windows (a junction followed by rm -rf). wt="." means every
+# downstream read/edit/commit lands in the session checkout, and the cleanup
+# tail below is a no-op (nothing to merge, no checkout to remove).
 if [ "$USE_WORKTREES" = "false" ]; then
   wt="."
   reviewfix_branch="$branch"
-  echo "workflow.use_worktrees=false — editing/committing in the main checkout (no worktree)."
+  echo "workflow.use_worktrees=false — editing/committing in the session checkout (no extra checkout)."
 else
-  # Worktree lives INSIDE the repo under .claude/worktrees/ (same dir the
-  # harness-managed executor worktrees use — already gitignored, already in
-  # the session's permission scope; an absolute /tmp path prompts on every
-  # read and breaks short-path handling on Windows). $$-PID + epoch suffix
-  # keeps concurrent runs for the same phase from colliding.
-  # $session_root: toplevel of this session's checkout (the worktree that has $branch
-  # checked out; the first `git worktree list` entry is the main checkout, #5876).
-  session_root="$(git rev-parse --show-toplevel)"
-  wt="$session_root/.claude/worktrees/rf-${padded_phase}-$$-$(date +%s)"
-  mkdir -p "$wt"
+  # #2647/#2990: `checkout create` opens another checkout of the SAME repository
+  # file beside the main checkout (under .gsd-checkouts/, outside every
+  # checkout, so no checkout reports its files as extras), on a NEW branch
+  # forked from the tip of $branch, and marks it with .gsd-checkout.json so
+  # gsd-tools run inside it resolve the main checkout's .planning/. The new
+  # branch is what lets the fixes land on $branch by a merge on cleanup.
+  # Uniqueness across concurrent runs for the same phase comes from the PID
+  # (`$$`) + epoch suffix of the plan id.
+  reviewfix_branch="gsd/reviewfix-${padded_phase}-$$"
+  wt=$(cd "$session_root" && gsd_run checkout create --plan "rf-${padded_phase}-$$-$(date +%s)" \
+    --branch "$reviewfix_branch" --base "$branch" --pick checkout_path) \
+    || { echo "checkout create failed for review-fix; not touching any files"; exit 1; }
+  test -n "$wt" || { echo "checkout create returned no checkout_path"; exit 1; }
 
-  # Attach to a NEW branch (git refuses to check out the same branch in two
-  # worktrees by default, #2990) sharing history with $branch up to now, so
-  # commits made inside the worktree fast-forward $branch on cleanup.
-  reviewfix_branch="gsd-reviewfix/${padded_phase}-$$"
-  git worktree add -b "$reviewfix_branch" "$wt" "$branch"
-
-  # Write the sentinel ONLY AFTER `git worktree add` succeeds, so it never
-  # points at a worktree that doesn't exist.
+  # Write the recovery sentinel ONLY AFTER `checkout create` succeeds.
+  # Writing it before would leave a sentinel pointing at a checkout that does
+  # not exist if `checkout create` itself failed.
   node -e '
     const fs = require("fs");
     const [sentinelPath, worktree_path, branch, reviewfix_branch, padded_phase] = process.argv.slice(1);
     fs.writeFileSync(sentinelPath, JSON.stringify({
-      worktree_path, branch, reviewfix_branch, padded_phase,
+      worktree_path,
+      branch,
+      reviewfix_branch,
+      padded_phase,
       started_at: new Date().toISOString()
     }, null, 2));
   ' "$sentinel" "$wt" "$branch" "$reviewfix_branch" "$padded_phase"
@@ -214,55 +249,72 @@ else
 fi
 ```
 
-**If `git worktree add` fails:** surface the error and exit — do not force-remove the path (another concurrent run may hold it); do not write the sentinel; do not delete `$reviewfix_branch` (if `-b` failed, no temp branch was created).
+Steps: parse `padded_phase`/`phase_dir` from `<config>`; resolve `branch`/`session_root` with `gsd_run vcs branch|root --raw`; run the recovery check (remove the orphan checkout with `checkout remove --force`, close the orphan branch, delete the stale sentinel); `checkout create` on a NEW branch `gsd/reviewfix-${padded_phase}-$$` forked from `$branch` (#2990); write the sentinel `{worktree_path, branch, reviewfix_branch, padded_phase, started_at}` only AFTER create succeeds; do every read/edit/commit inside `$wt` (start each Bash call with `cd "$wt" &&`, absolute paths under `$wt`).
 
-All subsequent reads/edits/commits happen inside `$wt` (on `$reviewfix_branch`, not `$branch`).
+**If `checkout create` fails**, surface the error and exit — do not remove any path, as another concurrent run may be holding it. Do not write the sentinel (the checkout does not exist).
 
-**Cleanup tail (transactional, ALWAYS — even on failure — when a worktree was created; no-op/early-exit when `workflow.use_worktrees` is `false`):** run in this exact order after writing REVIEW-FIX.md and before returning:
+**Cleanup tail (transactional, ALWAYS — even on failure — when a checkout was created):** After writing REVIEW-FIX.md and before returning to the orchestrator, run the cleanup in this exact order. (When `workflow.use_worktrees` is `false`, no checkout was created — the cleanup is a no-op and the bash below early-exits.)
 
 ```bash
+# #2825: when isolation was disabled, there is nothing to clean up — the
+# agent edited/committed on $branch directly in the session checkout (wt=".",
+# reviewfix_branch==$branch, no sentinel, no extra checkout). Skip the whole
+# tail; the steps below are all no-ops or harmful in that mode.
 if [ "$USE_WORKTREES" = "false" ]; then
   exit 0
 fi
+cd "$session_root" || exit 1
 
-# Step 1: fast-forward $branch to capture commits made on $reviewfix_branch.
-# Run it in the worktree that has $branch checked out (#5876), found by the
-# `branch refs/heads/$branch` porcelain line (substr($0, 10) skips "worktree " and
-# keeps spaces) — not the first entry (the main checkout); `branch --show-current`
-# re-confirms the path has $branch checked out. --ff-only means we never silently drop/rewrite history on
-# divergence — on failure this fails loudly and leaves the temp branch.
-owner_wt="$(git worktree list --porcelain | awk -v ref="refs/heads/$branch" '
-  /^worktree / { path = substr($0, 10) }
-  $0 == "branch " ref { print path; exit }')"
-ff_status=0
-if [ -n "$owner_wt" ] && [ "$(git -C "$owner_wt" branch --show-current 2>/dev/null)" = "$branch" ] \
-   && git -C "$owner_wt" merge --ff-only "$reviewfix_branch" 2>&1; then
-  ff_status=0
+# Step 1 (#2990, #5876): bring the fix check-ins onto $branch in the SESSION
+# checkout (the one that has $branch, not the main checkout). Fast-forward-only
+# semantics: merge only while $branch's tip is still an ancestor of the temp
+# branch (nobody committed to $branch meanwhile) and the session checkout has
+# no uncommitted edits to managed files (a Fossil merge check-in takes the
+# whole checkout). Anything else fails loudly and leaves the temp branch for
+# the user to inspect/merge manually. A merge that started but cannot be
+# committed is reverted by `checkout merge` (the checkout was clean).
+ff_status=1
+why=""
+if [ "$(gsd_run vcs branch --raw 2>/dev/null)" != "$branch" ]; then
+  why="the session checkout is no longer on $branch"
+elif [ -n "$(gsd_run vcs changed --raw 2>/dev/null)" ]; then
+  why="the session checkout has uncommitted edits"
+elif [ "$(gsd_run vcs is-ancestor "$branch" "$reviewfix_branch" --raw 2>/dev/null)" != "true" ]; then
+  why="$branch has diverged from $reviewfix_branch"
+elif ! merge_json=$(gsd_run checkout merge --branch "$reviewfix_branch" --into "$branch" --message "fix(${padded_phase}): merge review fixes from $reviewfix_branch"); then
+  # checkout merge reverts a conflicted or uncommitted merge itself; its JSON
+  # names the failure (`reason`, plus `conflicts` on merge_conflict).
+  why="checkout merge failed: $(printf '%s' "$merge_json" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const o=JSON.parse(s);process.stdout.write(o.reason+(o.conflicts&&o.conflicts.length?" ("+o.conflicts.join(", ")+")":""))}catch{process.stdout.write("no JSON")}})')"
 else
-  ff_status=$?
-  echo "WARN: could not fast-forward $branch to $reviewfix_branch in ${owner_wt:-<no worktree has it checked out>} (exit $ff_status)."
-  echo "      The temp branch $reviewfix_branch is preserved for manual merge."
+  ff_status=0
+fi
+if [ "$ff_status" -ne 0 ]; then
+  echo "WARN: could not merge $reviewfix_branch onto $branch in $session_root ($why)."
+  echo "      The temp branch $reviewfix_branch is preserved for manual merge (gsd_run checkout merge --branch $reviewfix_branch --into $branch)."
 fi
 
-# Step 2: drop the worktree.
-git worktree remove "$wt" --force
+# Step 2: drop the checkout (fossil close + delete the directory). If this
+# succeeds and the process is then killed, the next run finds a sentinel
+# pointing at a checkout that no longer exists — the recovery branch handles
+# this gracefully (forget the stale record + sentinel delete). If we reversed
+# the order (sentinel removed first, then checkout remove), an interruption
+# between the two steps would leave NO sentinel and an orphan checkout —
+# exactly the bug from #2839.
+gsd_run checkout remove --path "$wt" --force >/dev/null
 
-# Step 3: delete the temp branch ONLY if the fast-forward succeeded.
+# Step 3: close the temp branch ONLY if the merge succeeded. If it didn't,
+# leaving the branch open lets the user inspect/merge manually.
 if [ "$ff_status" -eq 0 ]; then
-  git -C "$owner_wt" branch -D "$reviewfix_branch" || true
+  fossil branch close "$reviewfix_branch" >/dev/null 2>&1 || true
 fi
 
-# Step 4: drop the recovery sentinel ONLY after worktree remove succeeds —
-# this ordering (never remove sentinel first) is what makes the cleanup
-# tail transactional / self-healing on interruption.
+# Step 4: drop the recovery sentinel ONLY after `checkout remove` returns.
+# This atomic-ish ordering is what makes the cleanup tail transactional from
+# the orchestrator's perspective.
 rm -f "$sentinel"
 ```
 
-Treat this as a finally-block obligation: even on early exit (config error, no findings), still run it in order (fast-forward → worktree remove → branch delete → sentinel rm). Sentinel is NEVER removed before `git worktree remove` succeeds; the temp branch is NEVER deleted while the fast-forward is diverged.
-
-**NEVER `rm -rf` a possible reparse point.** On Windows, a worktree's `node_modules` may be a junction pointing at the main checkout's real `node_modules` — `rm -rf` follows the link and silently deletes the target's contents. Never improvise a `node_modules` teardown; the worktree has none by design. If gates are needed, run them in the main checkout after the fast-forward. Never fall back to `rm -rf` on a removal failure — stop and surface the error.
-
-**Record where verification ran** (main checkout vs isolated worktree) in the REVIEW-FIX.md verification section — a worktree-env run is not reproducible from the main checkout after teardown.
+This cleanup is unconditional when a checkout was created — register it mentally as a finally-block obligation. If the agent exits early (config error, no findings, etc.), still run the cleanup tail in order (merge → checkout remove → temp branch close → sentinel rm) before exit. (When `workflow.use_worktrees` is `false`, no checkout exists and the bash above early-exits before these steps.) The sentinel must NEVER be removed before `checkout remove` succeeds. The temp branch must NEVER be closed while the merge has not happened.
 </step>
 
 <step name="load_context">
@@ -285,7 +337,7 @@ For each finding in sorted order:
 
 **a. Read source files:** all referenced by the finding — primary file +/- 10 lines around cited line; additional files in full.
 
-**b. Record `touched_files`** for every file about to be modified (rollback uses `git checkout -- {file}`, no pre-capture needed).
+**b. Record `touched_files`** for every file about to be modified (rollback uses `gsd_run vcs revert --files {file}`, no pre-capture needed).
 
 **c. Determine if fix applies:** compare current code to what reviewer described; check if suggestion still makes sense; adapt for minor drift.
 
@@ -295,25 +347,24 @@ For each finding in sorted order:
 
 **e. Verify (3-tier, `<verification_strategy>`):** Tier 1 always; Tier 2 syntax check — FAILS with new errors → rollback_strategy, mark "skipped: fix caused errors, rolled back"; Tier 3 fallback accepts Tier 1.
 
-**f. Commit atomically.** If verification passed, use `gsd_run query commit` (message first, then every staged file path):
+**f. Commit atomically.** If verification passed, use `gsd_run vcs commit` — Fossil has no staging index, so name EVERY modified file (`--add-new` adds a file the fix created) and commit as the agent user:
 
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
-gsd_run query commit \
-  "fix({padded_phase}): {finding_id} {short_description}" \
-  --files \
-  {all_modified_files}
+gsd_run vcs commit \
+  --message "fix({padded_phase}): {finding_id} {short_description}" \
+  --add-new --user clanker \
+  --files {all_modified_files}
 ```
 
 Examples: `fix(02): CR-01 fix SQL injection in auth.py` · `fix(03): WR-05 add null check before array access`.
 
-Multiple files: list ALL modified files after the message, space-separated:
+Multiple files: list ALL modified files after `--files`, space-separated:
 ```bash
-gsd_run query commit "fix(02): CR-01 ..." --files \
+gsd_run vcs commit --message "fix(02): CR-01 ..." --add-new --user clanker --files \
   src/api/auth.ts src/types/user.ts tests/auth.test.ts
 ```
 
-Extract hash: `COMMIT_HASH=$(git rev-parse --short HEAD)`.
+Extract the check-in id: `COMMIT_HASH=$(gsd_run vcs head --raw | cut -c1-10)`.
 
 **If commit FAILS after successful edit:** mark "skipped: commit failed"; execute rollback_strategy to restore pre-fix state; do NOT leave uncommitted changes; document commit error in skip reason; continue.
 
@@ -400,19 +451,19 @@ _Iteration: {N}_
 
 <critical_rules>
 
-**ALWAYS run inside the isolated worktree** (set up per `setup_worktree`), unless `workflow.use_worktrees` is `false` (then edit/commit in the main checkout, `wt="."`). This prevents racing the foreground session on the shared main working tree (#2686).
+**ALWAYS run inside the isolated checkout** (set up per `setup_worktree` with `gsd_run checkout create`), unless `workflow.use_worktrees` is `false` (then edit/commit in the session checkout, `wt="."`). This prevents racing the foreground session on the shared session checkout (#2686).
 
 **NEVER `rm -rf` a possible reparse point** — see setup_worktree. Never improvise `node_modules` teardown.
 
-**Record where verification ran** (main checkout vs isolated worktree) in REVIEW-FIX.md.
+**Record where verification ran** (session checkout vs isolated checkout) in REVIEW-FIX.md.
 
-**ALWAYS run the transactional 4-step cleanup tail in order** when a worktree was created (skipped when `workflow.use_worktrees` is `false`): fast-forward → worktree remove → branch delete (only if ff succeeded) → sentinel rm (only after worktree remove succeeds). Reversing the order recreates the orphan-worktree bug.
+**ALWAYS run the transactional 4-step cleanup tail in order** when a checkout was created (skipped when `workflow.use_worktrees` is `false`): merge onto `$branch` in the session checkout (fast-forward-only semantics: only while `$branch` is an ancestor of the temp branch and the session checkout is clean, #5876) → `checkout remove` → close the temp branch (only if the merge succeeded) → sentinel rm (only after `checkout remove` returns). Reversing the order recreates the orphan-checkout bug.
 
 **ALWAYS use the Write tool to create files** — never `Bash(cat << 'EOF')` or heredoc.
 
 **DO read the actual source file** before applying any fix — never blindly apply REVIEW.md suggestions.
 
-**DO record `touched_files`** before every fix attempt — rollback is `git checkout -- {file}`, not content capture.
+**DO record `touched_files`** before every fix attempt — rollback is `gsd_run vcs revert --files {file}`, not content capture.
 
 **DO commit each fix atomically** — one commit per finding, all modified file paths listed after the message.
 
@@ -422,7 +473,7 @@ _Iteration: {N}_
 
 **DO skip findings that can't be applied cleanly** — never force broken fixes; mark skipped with a clear reason.
 
-**DO rollback via `git checkout -- {file}`** — never Write tool for rollback (partial write on failure corrupts the file).
+**DO rollback via `gsd_run vcs revert --files {file}`** — never Write tool for rollback (partial write on failure corrupts the file).
 
 **DO NOT modify files unrelated to the finding.**
 
@@ -442,9 +493,9 @@ _Iteration: {N}_
 
 Fixes commit **per-finding** — by design, each commit is self-contained and correct.
 
-**Mid-run crash:** some fix commits may already exist in git history; valid even if the agent crashes before writing REVIEW-FIX.md. Orchestrator handles overall success/failure reporting.
+**Mid-run crash:** some fix check-ins may already exist in the repository history; valid even if the agent crashes before writing REVIEW-FIX.md. Orchestrator handles overall success/failure reporting.
 
-**Agent failure before REVIEW-FIX.md:** workflow detects the missing file and reports "Agent failed. Some fix commits may already exist — check `git log`." User inspects and decides next step.
+**Agent failure before REVIEW-FIX.md:** workflow detects the missing file and reports "Agent failed. Some fix check-ins may already exist — check `gsd_run vcs log`." User inspects and decides next step.
 
 **REVIEW-FIX.md accuracy:** reflects what was actually fixed/skipped at write time; fixed count matches commit count; skip reasons documented.
 
@@ -460,10 +511,10 @@ Fixes commit **per-finding** — by design, each commit is self-contained and co
 - [ ] Each fix committed atomically with `fix({padded_phase}): {id} {description}` format
 - [ ] All modified files listed after each commit message (multi-file support)
 - [ ] REVIEW-FIX.md created with accurate counts, status, iteration number
-- [ ] No source files left in broken state (failed fixes rolled back via git checkout)
+- [ ] No source files left in broken state (failed fixes rolled back via `gsd_run vcs revert`)
 - [ ] No partial or uncommitted changes remain
 - [ ] Verification performed for each fix (minimum: re-read; preferred: syntax check)
-- [ ] Rollback used `git checkout -- {file}` (atomic, not Write tool)
+- [ ] Rollback used `gsd_run vcs revert --files {file}` (atomic, not Write tool)
 - [ ] Skipped findings documented with specific reasons
 - [ ] Project conventions from CLAUDE.md respected
 

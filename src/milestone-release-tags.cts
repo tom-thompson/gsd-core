@@ -2,7 +2,7 @@
  * Milestone Release Tags — #5705 (epic #3628, Phase 1).
  *
  * `gsd-tools milestone release-tags --map <file> [--dry-run]`: preflight and
- * create annotated tags across the repositories listed in `sub_repos` from a
+ * create Fossil tags across the checkouts listed in `sub_repos` from a
  * caller-supplied map `[{ repo, tag, ref?, message?, skip? }]`.
  *
  * Contract (the result shape is read by Phases 2-3 of the epic, so it is fixed
@@ -10,7 +10,7 @@
  *
  *   { ok, phase: 'preflight' | 'apply' | 'dry_run',
  *     repos: { [key]: { status, tag?, commit?, reason?, error?,
- *                       existing_commit?, requested_commit?, detached_head? } },
+ *                       existing_commit?, requested_commit? } },
  *     created: string[],            // "repo:tag" for every tag written
  *     errors: [{ repo?, tag?, reason, error? }] }
  *
@@ -25,13 +25,14 @@
  * written (`created`), never rolled back, and a re-run with the same map
  * reports those tags as `already_tagged` and retries only the failed ones.
  *
- * Nothing is pushed, no existing tag is ever overwritten, and every git call is
- * an argv array run with the target repository as cwd under a 15 s bound.
+ * Nothing is synced, no existing tag is ever moved or added to a second
+ * check-in, and every fossil call goes through vcs.cts with the target checkout
+ * as cwd under a 15 s bound. The message is stored as the tag's value.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execGit as defaultExecGit, isSpawnTimeout } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
 import { tryWithinRoot, safeJsonParse } from './security.cjs';
 import { parseNamedArgsOrExit } from './command-arg-projection.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -40,7 +41,7 @@ const { output, ERROR_REASON } = ioMod;
 const error: typeof ioMod.error = ioMod.error;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import configLoaderMod = require('./config-loader.cjs');
-import { requireProjectContext, probeGitTopLevel, type ProjectContext } from './project-context.cjs';
+import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 const { loadConfig } = configLoaderMod;
 
 // ─── Constants ────────────────────────────────────────────────────────────
@@ -48,8 +49,8 @@ const { loadConfig } = configLoaderMod;
 /** Maximum entries accepted in one request. Exactly this many are accepted. */
 export const MAX_RELEASE_TAG_ENTRIES = 256;
 
-/** Bound on every git subprocess (ms). */
-const RELEASE_TAG_GIT_TIMEOUT_MS = 15000;
+/** Bound on every fossil subprocess (ms). */
+const RELEASE_TAG_VCS_TIMEOUT_MS = 15000;
 
 /** Largest `--map` file read from disk (bytes). */
 const MAX_MAP_FILE_BYTES = 1_048_576;
@@ -62,23 +63,21 @@ export const RELEASE_TAG_REASONS: readonly string[] = Object.freeze([
   'repo_not_configured',
   'repo_path_invalid',
   'repo_missing',
-  'not_a_git_repo',
+  'not_a_checkout',
   'tag_invalid',
   'ref_unresolved',
   'tag_conflict',
   'duplicate_entry',
-  'git_timeout',
+  'vcs_timeout',
   'tag_create_failed',
 ]);
 
 // ─── Types ────────────────────────────────────────────────────────────────
 
-export type ExecGitFn = typeof defaultExecGit;
-
 export interface ReleaseTagOptions {
-  /** Injected git runner; defaults to the shared `execGit` seam. */
-  execGit?: ExecGitFn;
-  /** Override the per-call git bound (ms). */
+  /** Injected fossil runner; defaults to the shared `execFossil` seam (via vcs.cts). */
+  execFossil?: vcs.ExecFossilFn;
+  /** Override the per-call fossil bound (ms). */
   timeoutMs?: number;
   /** `createReleaseTags` only: preflight and report, write nothing. */
   dryRun?: boolean;
@@ -108,7 +107,6 @@ export interface RepoResult {
   error?: string;
   existing_commit?: string | null;
   requested_commit?: string;
-  detached_head?: boolean;
 }
 
 export interface ReleaseTagError {
@@ -133,7 +131,6 @@ interface PlannedTag {
   tag: string;
   message: string;
   commit: string;
-  detached?: boolean;
 }
 
 interface PreflightOutcome {
@@ -226,6 +223,12 @@ function validateRequest(entries: unknown): ReleaseTagResult | null {
   return null;
 }
 
+function vcsDeps(options: ReleaseTagOptions): vcs.VcsDeps {
+  const deps: vcs.VcsDeps = { timeout: options.timeoutMs ?? RELEASE_TAG_VCS_TIMEOUT_MS };
+  if (options.execFossil) deps.exec = options.execFossil;
+  return deps;
+}
+
 // ─── Preflight ────────────────────────────────────────────────────────────
 
 function runPreflight(
@@ -239,9 +242,7 @@ function runPreflight(
   if (shape) return { result: shape, plans: [] };
   const list = entries as ReleaseTagEntry[];
 
-  const exec: ExecGitFn = options.execGit ?? defaultExecGit;
-  const timeout = options.timeoutMs ?? RELEASE_TAG_GIT_TIMEOUT_MS;
-  const run = (dir: string, args: string[]) => exec(args, { cwd: dir, timeout });
+  const deps = vcsDeps(options);
 
   const subRepos = readSubRepos(ctx);
   if (subRepos.size === 0) {
@@ -327,98 +328,66 @@ function runPreflight(
       continue;
     }
 
-    const top = probeGitTopLevel(dir, exec, { timeout });
-    if (isSpawnTimeout(top)) {
-      fail('git_timeout', { error: 'git rev-parse timed out' });
+    const top = vcs.repoRoot(dir, deps);
+    if (!top.ok && top.indeterminate) {
+      fail('vcs_timeout', { error: top.reason });
       continue;
     }
-    let isOwnWorkTree = false;
-    if (top.exitCode === 0) {
+    let isOwnCheckout = false;
+    if (top.ok) {
       try {
-        // `.native` expands Windows 8.3 short names (RUNNER~1) the way git's long-form path does.
-        isOwnWorkTree = fs.realpathSync.native(top.stdout) === fs.realpathSync.native(dir);
+        // `.native` expands Windows 8.3 short names (RUNNER~1) to the long form fossil reports.
+        isOwnCheckout = fs.realpathSync.native(top.value) === fs.realpathSync.native(dir);
       } catch {
-        isOwnWorkTree = false;
+        isOwnCheckout = false;
       }
     }
-    if (!isOwnWorkTree) {
-      fail('not_a_git_repo', { error: 'directory is not the root of a git work tree' });
+    if (!isOwnCheckout) {
+      fail('not_a_checkout', { error: 'directory is not the root of a fossil checkout' });
       continue;
     }
 
-    if (tag === '' || tag.startsWith('-') || tag.includes('\0')) {
-      fail('tag_invalid', { error: 'tag name is empty or starts with "-"' });
+    if (!vcs.isValidTagName(tag)) {
+      fail('tag_invalid', { error: 'tag name is empty, starts with "-", or holds characters a fossil tag may not' });
       continue;
     }
-    const fmt = run(dir, ['check-ref-format', `refs/tags/${tag}`]);
-    if (isSpawnTimeout(fmt)) {
-      fail('git_timeout', { error: 'git check-ref-format timed out' });
-      continue;
-    }
-    if (fmt.exitCode !== 0) {
-      fail('tag_invalid', { error: 'tag name rejected by git check-ref-format' });
+    if (entry.message !== undefined && entry.message.startsWith('-')) {
+      fail('tag_invalid', { error: 'message must not start with "-"' });
       continue;
     }
 
-    const refOmitted = entry.ref === undefined;
-    const ref = entry.ref ?? 'HEAD';
+    const ref = entry.ref ?? 'current';
     if (ref === '' || ref.startsWith('-') || ref.includes('\0')) {
       fail('ref_unresolved', { error: 'ref is empty or starts with "-"' });
       continue;
     }
-    const resolved = run(dir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
-    if (isSpawnTimeout(resolved)) {
-      fail('git_timeout', { error: 'git rev-parse timed out' });
+    const resolved = vcs.resolveCheckin(dir, ref, deps);
+    if (!resolved.ok) {
+      if (resolved.indeterminate) fail('vcs_timeout', { error: resolved.reason });
+      else fail('ref_unresolved', { error: `ref "${ref}" does not resolve to a check-in` });
       continue;
     }
-    if (resolved.exitCode !== 0 || resolved.stdout === '') {
-      fail('ref_unresolved', { error: `ref "${ref}" does not resolve to a commit` });
-      continue;
-    }
-    const commit = resolved.stdout;
+    const commit = resolved.value;
 
-    let detached: boolean | undefined;
-    if (refOmitted) {
-      const head = run(dir, ['symbolic-ref', '-q', 'HEAD']);
-      if (isSpawnTimeout(head)) {
-        fail('git_timeout', { error: 'git symbolic-ref timed out' });
-        continue;
-      }
-      if (head.exitCode === 1) detached = true;
-    }
-
-    const existing = run(dir, ['rev-parse', '--verify', '--quiet', `refs/tags/${tag}^{commit}`]);
-    if (isSpawnTimeout(existing)) {
-      fail('git_timeout', { error: 'git rev-parse timed out' });
+    const existing = vcs.checkinsWithTag(dir, tag, deps);
+    if (!existing.ok) {
+      fail('vcs_timeout', { error: existing.reason });
       continue;
     }
-    if (existing.exitCode === 0 && existing.stdout !== '') {
-      if (existing.stdout === commit) {
-        result.repos[key] = { status: 'already_tagged', tag, commit, ...(detached ? { detached_head: true } : {}) };
+    if (existing.value.length > 0) {
+      if (existing.value.includes(commit)) {
+        result.repos[key] = { status: 'already_tagged', tag, commit };
       } else {
         fail('tag_conflict', {
-          error: 'tag already exists at a different commit',
-          existing_commit: existing.stdout,
+          error: 'tag already exists on a different check-in',
+          existing_commit: existing.value[0],
           requested_commit: commit,
         });
       }
       continue;
     }
-    const anyRef = run(dir, ['show-ref', '--verify', '--quiet', `refs/tags/${tag}`]);
-    if (isSpawnTimeout(anyRef)) {
-      fail('git_timeout', { error: 'git show-ref timed out' });
-      continue;
-    }
-    if (anyRef.exitCode === 0) {
-      fail('tag_conflict', {
-        error: 'tag already exists and does not point at a commit',
-        existing_commit: null,
-        requested_commit: commit,
-      });
-      continue;
-    }
 
-    result.repos[key] = { status: 'would_create', tag, commit, ...(detached ? { detached_head: true } : {}) };
+    result.repos[key] = { status: 'would_create', tag, commit };
     plans.push({
       key,
       repo: normalized,
@@ -426,7 +395,6 @@ function runPreflight(
       tag,
       message: entry.message === undefined || entry.message === '' ? tag : entry.message,
       commit,
-      ...(detached ? { detached: true } : {}),
     });
   }
 
@@ -444,7 +412,7 @@ export function preflightReleaseTags(
 }
 
 /**
- * Preflight, then (unless `dryRun`) create each annotated tag in its own repo.
+ * Preflight, then (unless `dryRun`) create each tag in its own checkout.
  * A preflight failure returns before any write. A creation failure does not
  * stop the remaining repos; the result lists every tag already written.
  */
@@ -462,29 +430,19 @@ export function createReleaseTags(
   }
   if (dryRun) return result;
 
-  const exec: ExecGitFn = options.execGit ?? defaultExecGit;
-  const timeout = options.timeoutMs ?? RELEASE_TAG_GIT_TIMEOUT_MS;
+  const deps = vcsDeps(options);
 
   for (const plan of plans) {
-    const r = exec(
-      ['tag', '-a', '--message', plan.message, '--', plan.tag, plan.commit],
-      { cwd: plan.dir, timeout },
-    );
-    if (r.exitCode === 0) {
-      result.repos[plan.key] = {
-        status: 'created',
-        tag: plan.tag,
-        commit: plan.commit,
-        ...(plan.detached ? { detached_head: true } : {}),
-      };
+    const r = vcs.tagCheckin(plan.dir, plan.tag, plan.commit, plan.message, deps);
+    if (r.ok) {
+      result.repos[plan.key] = { status: 'created', tag: plan.tag, commit: plan.commit };
       result.created.push(`${plan.repo}:${plan.tag}`);
       continue;
     }
-    const reason = isSpawnTimeout(r) ? 'git_timeout' : 'tag_create_failed';
-    const message = r.stderr || r.stdout || (isSpawnTimeout(r) ? 'git tag timed out' : 'git tag failed');
+    const reason = r.indeterminate ? 'vcs_timeout' : 'tag_create_failed';
     result.ok = false;
-    result.repos[plan.key] = { status: 'failed', tag: plan.tag, commit: plan.commit, reason, error: message };
-    result.errors.push({ repo: plan.repo, tag: plan.tag, reason, error: message });
+    result.repos[plan.key] = { status: 'failed', tag: plan.tag, commit: plan.commit, reason, error: r.reason };
+    result.errors.push({ repo: plan.repo, tag: plan.tag, reason, error: r.reason });
   }
   return result;
 }

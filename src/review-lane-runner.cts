@@ -37,7 +37,8 @@ import {
 import path from 'node:path';
 import { MAX_PLAN_BYTES, MAX_TOTAL_PLAN_BYTES, planPathsFromPrompt, readCheckInstruction, runReadCheck, stampIncompleteRead, type ReadCheck } from './review-read-check.cjs';
 import { tryWithinRoot, PathAcceptance, type PathAcceptancePolicy } from './security.cjs';
-import { execGit } from './shell-command-projection.cjs';
+import { execFossil } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
 
 /* ------------------------------------------------------------------ *
  * Injected seams
@@ -66,7 +67,7 @@ export interface RunnerDeps {
   exists: (p: string) => boolean;
   /** A regular file of at most `maxBytes` bytes, read through one descriptor; null otherwise (#5491 read check). */
   readPlanBounded: (p: string, maxBytes: number) => string | null;
-  /** Every file git lists under the repo root (tracked, plus untracked files not ignored), repo-relative with `/`; null when git cannot list them (#4811 bare-filename citations). */
+  /** Every file under the repo root fossil knows of (managed, plus unmanaged files not ignored), root-relative with `/`; null when fossil cannot list them (#4811 bare-filename citations). */
   repoFiles?: (root: string) => readonly string[] | null;
   /** `command -v` equivalent. */
   hasBinary: (name: string) => boolean;
@@ -1337,15 +1338,29 @@ interface CitationScope {
   byName?: Map<string, string[]> | null;
 }
 
-/** The largest `git ls-files` listing read, in bytes (#4811); a larger repo's bare filenames go unchecked. */
+/** The largest file listing read, in bytes (#4811); a larger repo's bare filenames go unchecked. */
 export const REPO_LISTING_MAX_BYTES = 64 * 1024 * 1024;
 
-/** The production `repoFiles` seam: `git ls-files` over the repo, or null on any failure (#4811). A listing over `REPO_LISTING_MAX_BYTES` is null (unchecked), never unbounded. Paths are git's own, verbatim. */
+/**
+ * The production `repoFiles` seam: fossil's managed files plus unmanaged, non-ignored ones under
+ * `root`, relative to `root`, or null on any failure (#4811). A listing over `REPO_LISTING_MAX_BYTES`
+ * is null (unchecked), never unbounded. Fossil lists from the checkout root, so a `root` below it
+ * keeps only its own files, with the prefix stripped.
+ */
 export function listRepoFiles(root: string): string[] | null {
   try {
-    const r = execGit(['-c', 'core.quotepath=off', '-c', 'credential.interactive=false', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, maxBuffer: REPO_LISTING_MAX_BYTES });
-    if (r.error || r.exitCode !== 0) return null;
-    return r.stdout.split('\0').filter((p) => p.length > 0);
+    const deps: vcs.VcsDeps = { exec: (args, opts) => execFossil(args, { ...opts, maxBuffer: REPO_LISTING_MAX_BYTES }) };
+    const prefix = vcs.relativePrefix(root, deps);
+    if (!prefix.ok) return null;
+    const managed = vcs.trackedFiles(root, deps);
+    if (!managed.ok) return null;
+    const extra = vcs.untrackedFiles(root, deps);
+    if (!extra.ok) return null;
+    const out: string[] = [];
+    for (const f of [...managed.value, ...extra.value]) {
+      if (f.startsWith(prefix.value)) out.push(f.slice(prefix.value.length));
+    }
+    return out;
   } catch {
     return null;
   }
@@ -1394,9 +1409,9 @@ function readCitedFile(rel: string, policy: PathAcceptancePolicy, scope: Citatio
 
 /**
  * Resolve a cited path. A path with a separator is read from the repo. A bare filename is read at
- * the repo root, then as the one reviewed plan of that name, then as the one file of that name git
+ * the repo root, then as the one reviewed plan of that name, then as the one file of that name fossil
  * lists for the repo. No such file is reported as missing; several are reported with a request for
- * the repo-relative path; when git cannot list the repo's files the name is unchecked.
+ * the repo-relative path; when fossil cannot list the repo's files the name is unchecked.
  */
 function resolveCitedFile(cited: string, scope: CitationScope): CitedFile {
   if (cited.includes('/')) {

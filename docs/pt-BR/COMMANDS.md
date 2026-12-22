@@ -77,19 +77,19 @@ Gerencia workspaces do GSD — cria, lista ou remove ambientes de workspace isol
 |------|-----------|
 | `--new` | Cria um novo workspace (use com `--name`, `--repos`, etc.) |
 | `--list` | Lista os workspaces GSD ativos e seus status |
-| `--remove <name>` | Remove um workspace e limpa as worktrees do git |
+| `--remove <name>` | Remove um workspace e fecha seus checkouts Fossil |
 | `--name <name>` | Nome do workspace (usado com `--new`) |
 | `--repos repo1,repo2` | Caminhos ou nomes de repositórios separados por vírgula (usado com `--new`) |
 | `--path /target` | Diretório de destino (padrão: `~/gsd-workspaces/<name>`) |
-| `--strategy worktree\|clone` | Estratégia de cópia (padrão: `worktree`) |
+| `--strategy worktree\|clone` | Estratégia de cópia (padrão: `worktree`). `worktree` = um segundo checkout Fossil (`fossil open`) do mesmo arquivo de repositório em um novo branch; `clone` = um arquivo de repositório independente (`fossil clone`) que só sincroniza com a origem quando solicitado. Os nomes são históricos |
 | `--branch <name>` | Branch para checkout (padrão: `workspace/<name>`) |
 | `--auto` | Ignora perguntas interativas |
 
 **Casos de uso:**
 - Multi-repositório: trabalha em um subconjunto de repositórios com estado GSD isolado
-- Isolamento de funcionalidade: `--repos .` cria uma worktree do repositório atual
+- Isolamento de funcionalidade: `--repos .` cria um checkout Fossil adicional do repositório atual
 
-**Produz:** `WORKSPACE.md`, `.planning/`, cópias de repositórios (worktrees ou clones)
+**Produz:** `WORKSPACE.md`, `.planning/`, cópias de repositórios (checkouts Fossil ou clones)
 
 ```bash
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
@@ -259,7 +259,7 @@ Executa todos os planos de uma fase com paralelização baseada em waves, ou exe
 | `--no-cross-ai` | Não | Força execução local mesmo se cross-AI estiver habilitado na configuração |
 
 **Pré-requisitos:** A fase tem arquivos PLAN.md
-**Produz:** `{phase}-{N}-SUMMARY.md` por plano, commits no git e `{phase}-VERIFICATION.md` quando a fase é completamente concluída
+**Produz:** `{phase}-{N}-SUMMARY.md` por plano, check-ins atômicos no Fossil (executores paralelos trabalham em checkouts Fossil separados, mesclados de volta para `trunk`) e `{phase}-VERIFICATION.md` quando a fase é completamente concluída
 
 **Falhas de instalação de pacotes (v1.42.1):** Se a etapa de instalação de um plano falhar, o executor exibe um `checkpoint:human-verify` e para. Não instala automaticamente uma alternativa com nome similar. Isso é intencional — substituir nomes de pacotes silenciosamente é como o slopsquatting se propaga. Responda ao checkpoint após verificar o pacote na página do seu registro.
 
@@ -294,22 +294,20 @@ Para UAT com suporte a navegador, use um servidor MCP de navegador configurado. 
 
 ### `/gsd-ship`
 
-Cria PR a partir do trabalho concluído em uma fase com body gerado automaticamente.
+Entrega o trabalho verificado no repositório Fossil: verifica, faz check-in dos arquivos restantes com lista explícita, executa revisão opcional, mescla o branch de trabalho no branch padrão (`trunk`), executa `fossil sync` e registra a entrega no ticket da fase. O Fossil não tem pull requests: a revisão acontece no branch antes da mesclagem, e a mesclagem em `trunk` é a entrega. Com `branching_strategy: none` o trabalho já está em `trunk`, e a entrega é check-in + sync.
 
 | Argumento | Obrigatório | Descrição |
 |-----------|-------------|-----------|
 | `N` | Não | Número da fase ou versão do milestone (por exemplo, `4` ou `v1.0`) |
-| `--draft` | Não | Cria como PR rascunho |
 
-**Pré-requisitos:** Fase verificada (`/gsd-verify-work` concluído), CLI `gh` instalada e autenticada
-**Produz:** PR no GitHub com body rico gerado a partir dos artefatos de planejamento, STATE.md atualizado
+**Pré-requisitos:** Fase verificada (`/gsd-verify-work` concluído), `fossil` >= 2.29 no PATH
+**Produz:** check-in de mesclagem em `trunk` cujo comentário é a nota de entrega gerada a partir dos artefatos de planejamento, comentário no ticket da fase (quando há tickets), STATE.md atualizado
 
 ```bash
-/gsd-ship 4                         # Publica a fase 4
-/gsd-ship 4 --draft                 # Publica como PR rascunho
+/gsd-ship 4                         # Entrega a fase 4
 ```
 
-**O body do PR inclui:**
+**A nota de entrega inclui:**
 - Objetivo da fase a partir do ROADMAP.md
 - Resumo de mudanças dos arquivos SUMMARY.md
 - Requisitos contemplados (REQ-IDs)
@@ -317,7 +315,9 @@ Cria PR a partir do trabalho concluído em uma fase com body gerado automaticame
 - Decisões principais
 - Seções opcionais configuradas no estilo PRD a partir de `ship.pr_body_sections`
 
-Consulte [Seções Personalizadas do Body do PR](../ship-pr-body-sections.md) para integração, exemplos e regras de validação.
+Consulte [Seções Personalizadas da Nota de Entrega](../ship-pr-body-sections.md) para integração, exemplos e regras de validação.
+
+> `gsd-pr-branch` foi aposentado: o Fossil não tem PRs e, com `planning.store: "wiki"`, os documentos de planejamento nem ficam no checkout. A chave `planning.pr_strict` saiu junto. Para migrar um projeto git, consulte [Migrar de git para Fossil](../migration/git-to-fossil.md).
 
 ---
 
@@ -372,7 +372,7 @@ Verifica se o milestone atingiu sua definição de pronto.
 Arquiva o milestone e cria tag de release.
 
 **Pré-requisitos:** Auditoria do milestone concluída (recomendado)
-**Produz:** Entrada em `MILESTONES.md`, tag no git
+**Produz:** Entrada em `MILESTONES.md`, tag Fossil (`fossil tag add`), ticket do milestone fechado. Branches de fase/milestone podem ser mesclados e fechados (o Fossil nunca exclui branches)
 
 ```bash
 /gsd-complete-milestone
@@ -628,7 +628,7 @@ Sessão de ideação socrática — guia uma ideia por meio de perguntas investi
 
 ### `/gsd-undo`
 
-Reversão segura no git — reverte commits de fase ou plano do GSD usando o manifesto da fase com verificações de dependências e um portão de confirmação.
+Reversão segura no Fossil — reverte check-ins de fase ou plano do GSD (registrando novos check-ins de reversão; o histórico do Fossil é imutável) usando o manifesto da fase com verificações de dependências e um portão de confirmação.
 
 | Flag | Obrigatório | Descrição |
 |------|-------------|-----------|
@@ -775,7 +775,7 @@ Gera testes para uma fase concluída.
 
 ### `/gsd-stats`
 
-Exibe estatísticas do projeto.
+Exibe estatísticas do projeto — fases, planos, requisitos, métricas do Fossil e linha do tempo.
 
 ```bash
 /gsd-stats                          # Painel de métricas do projeto
@@ -820,13 +820,47 @@ v1.40.0, [#2792](https://github.com/open-gsd/gsd-core/issues/2792)).
 
 ### `/gsd-cleanup`
 
-Arquiva diretórios de fases acumulados de milestones concluídos e poda branches locais cujo upstream foi excluído.
+Arquiva diretórios de fases acumulados de milestones concluídos e fecha os branches de executor `gsd/*` já mesclados.
 
-**Comportamento:** Apresenta um resumo em modo dry-run dos diretórios de fases a arquivar (movidos de `.planning/phases/` para `.planning/milestones/v{X.Y}-phases/`) e branches locais cujo upstream não existe mais (podados via `git fetch --prune`). Requer confirmação antes de escrever quaisquer mudanças. O branch atualmente com checkout nunca é podado.
+**Comportamento:** Apresenta um resumo em modo dry-run dos diretórios de fases a arquivar (movidos de `.planning/phases/` para `.planning/milestones/v{X.Y}-phases/`) e dos branches `gsd/*` abertos cuja ponta já é ancestral do branch padrão. Esses branches são **fechados** (`fossil branch close`) — os branches do Fossil são fechados, nunca excluídos, e seus check-ins permanecem no repositório. Requer confirmação antes de escrever quaisquer mudanças. O branch padrão e o branch atual nunca são fechados.
 
 ```bash
 /gsd-cleanup
 ```
+
+### `/gsd-inbox`
+
+Triagem da caixa de entrada de tickets Fossil do projeto (não mais issues/PRs do GitHub). Lista todo ticket aberto sem responsável, todo ticket externo e todo ticket registrado sem os campos GSD; avalia a completude de cada um, propõe tipo, escopo, categoria, responsável e vínculos, e opcionalmente aplica as mudanças com `gsd-tools tickets set`.
+
+| Flag | Descrição |
+|------|-----------|
+| `--external` | Somente tickets com `gsd_scope = external` (escopo vazio conta como não triado e sempre aparece) |
+| `--gsd` | Somente tickets com `gsd_scope = gsd` |
+| `--apply` | Aplica as mudanças propostas (sempre com confirmação) |
+| `--close-incomplete` | Fecha tickets incompletos demais para agir (abaixo de 50%), após confirmação |
+| `--limit N` | Limita o número de tickets buscados (padrão: 100) |
+
+```bash
+/gsd-inbox                          # Relatório de triagem
+/gsd-inbox --apply                  # Triagem e aplicação das mudanças
+```
+
+### `/gsd-tickets`
+
+Verifica e alinha os tickets do repositório Fossil ao esquema versionado de tickets do GSD: colunas extras, conjunto de status (Open, Planned, In Progress, Blocked, Review, Verified, Closed, Deferred), lista de responsáveis com `clanker` (a fila de trabalho do agente), scripts de página e relatórios `GSD:`. Relata divergências e só corrige com a concordância do usuário. Diretrizes: `gsd-core/references/ticketing.md`.
+
+| Argumento | Descrição |
+|-----------|-----------|
+| `check` | Verifica o esquema (padrão) |
+| `apply` | Instala/atualiza o esquema e cria o usuário `clanker` |
+| `migrate` | Migra de uma versão anterior do esquema |
+
+```bash
+/gsd-tickets                        # Verifica
+/gsd-tickets apply                  # Aplica o esquema GSD
+```
+
+Os tickets controlam status e atribuição; as páginas do wiki controlam o conteúdo. `/gsd-plan-phase` cria tickets de fase/plano, `/gsd-execute-phase` os move para In Progress/Review, `/gsd-verify-work` para Verified/Closed, e `/gsd-next` e `/gsd-progress` leem a fila do `clanker`.
 
 ---
 
@@ -892,12 +926,12 @@ Investigação pós-mortem para fluxos de trabalho GSD com falha — diagnostica
 **Produz:** `.planning/forensics/report-{timestamp}.md`
 
 **A investigação cobre:**
-- Análise do histórico do git (commits recentes, padrões de travamento, lacunas de tempo)
+- Análise do histórico do Fossil (check-ins recentes, padrões de travamento, lacunas de tempo, checkouts de executor órfãos)
 - Integridade dos artefatos (arquivos esperados para fases concluídas)
 - Anomalias no STATE.md e histórico de sessões
 - Trabalho sem commit, conflitos, mudanças abandonadas
 - Pelo menos 4 tipos de anomalias verificados (loop travado, artefatos ausentes, trabalho abandonado, crash/interrupção)
-- Criação de issue no GitHub oferecida se descobertas acionáveis existirem
+- Criação de issue no GitHub do gsd-core oferecida se descobertas acionáveis existirem
 
 ```bash
 /gsd-forensics                              # Interativo — solicitação de problema
@@ -1007,7 +1041,7 @@ Configura as definições do GSD interativamente — toggles de fluxo de trabalh
 | Execution Tuning | `workflow.node_repair`, `workflow.node_repair_budget`, `workflow.auto_prune_state` |
 | Discussion Tuning | `workflow.max_discuss_passes` |
 | Cross-AI Execution | `workflow.cross_ai_execution`, `workflow.cross_ai_command`, `workflow.cross_ai_timeout` |
-| Git Customization | `git.base_branch`, `git.phase_branch_template`, `git.milestone_branch_template` |
+| Git Customization | `vcs.base_branch`, `vcs.phase_branch_template`, `vcs.milestone_branch_template` |
 | Runtime / Output | `response_language`, `context_window`, `search_gitignored`, `graphify.build_timeout` |
 
 Todas as respostas são mescladas via `gsd-tools query config-set`, preservando chaves não relacionadas. Chaves de API são mascaradas (`****<últimos-4>`) em todas as saídas.
@@ -1166,12 +1200,12 @@ Revisa arquivos de código-fonte alterados durante uma fase em busca de bugs, vu
 |-----------|-------------|-----------|
 | `N` | **Sim** | Número da fase cujas mudanças revisar (por exemplo, `2` ou `02`) |
 | `--depth=quick\|standard\|deep` | Não | Nível de profundidade da revisão. Substitui tanto `workflow.code_review_depth` quanto qualquer regra de caminho correspondente em `workflow.code_review_depth_overrides` — a flag sempre prevalece. `quick`: somente correspondência de padrões (~2 min). `standard`: análise por arquivo com verificações específicas de linguagem (~5–15 min, padrão). `deep`: análise entre arquivos incluindo grafos de importação e cadeias de chamadas (~15–30 min) |
-| `--files file1,file2,...` | Não | Lista explícita de arquivos separados por vírgula; ignora completamente o escopo SUMMARY/git |
+| `--files file1,file2,...` | Não | Lista explícita de arquivos separados por vírgula; ignora completamente o escopo SUMMARY/Fossil |
 | `--fix` | Não | Corrige automaticamente problemas após a revisão — lê REVIEW.md, cria agente corretor, faz commit de cada correção atomicamente |
 | `--fix --all` | Não | Inclui descobertas Info no escopo de correção (padrão: somente Critical + Warning) |
 | `--fix --auto` | Não | Loop de correção + nova revisão, limitado a 3 iterações |
 
-**Pré-requisitos:** A fase foi executada e tem SUMMARY.md ou histórico no git
+**Pré-requisitos:** A fase foi executada e tem SUMMARY.md ou histórico no Fossil
 **Produz:** `{phase}-REVIEW.md` com descobertas classificadas por gravidade; `{phase}-REVIEW-FIX.md` quando `--fix` é usado
 **Cria:** agente `gsd-code-reviewer`; agente `gsd-code-fixer` (com `--fix`)
 
@@ -1269,23 +1303,6 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 /gsd-review --phase 3 --all
 /gsd-review --phase 2 --codex
 /gsd-review --phase 2 --cursor    # substituição avulsa
-```
-
----
-
-### `/gsd-pr-branch`
-
-Cria um branch limpo para PR filtrando commits de `.planning/`.
-
-| Argumento | Obrigatório | Descrição |
-|-----------|-------------|-----------|
-| `target branch` | Não | Branch base (padrão: `main`) |
-
-**Objetivo:** Revisores veem somente mudanças de código, não artefatos de planejamento do GSD.
-
-```bash
-/gsd-pr-branch                     # Filtra em relação ao main
-/gsd-pr-branch develop             # Filtra em relação ao develop
 ```
 
 ---
@@ -1497,11 +1514,11 @@ node gsd-tools.cjs state planned-phase --phase 3 --plans 2
 
 ### Hooks da Comunidade
 
-Hooks opcionais de git e sessão disponíveis mediante `hooks.community: true` em `.planning/config.json`. Todos são no-ops a menos que explicitamente habilitados.
+Hooks opcionais de check-in (Fossil) e sessão disponíveis mediante `hooks.community: true` em `.planning/config.json`. Todos são no-ops a menos que explicitamente habilitados.
 
 | Hook | Finalidade |
 |------|-----------|
-| `gsd-validate-commit.sh` | Impõe o formato Conventional Commits nas mensagens de commit do git |
+| `gsd-validate-commit.sh` | Impõe o formato Conventional Commits nas mensagens de `fossil commit` |
 | `gsd-session-state.sh` | Rastreia transições de estado de sessão |
 | `gsd-phase-boundary.sh` | Impõe verificações de limite de fase |
 

@@ -1,0 +1,69 @@
+# GSD ticket schema. Installed by `gsd-tools tickets apply` from
+# gsd-core/templates/fossil-tickets. Edit the templates, not this page:
+# `gsd-tools tickets check` reports hand edits as drift.
+set gsd_ticket_schema 2
+set type_choices {
+   Code_Defect
+   Build_Problem
+   Documentation
+   Feature_Request
+   Incident
+}
+set priority_choices {
+  Immediate
+  High
+  Medium
+  Low
+  Zero
+}
+set severity_choices {
+  Critical
+  Severe
+  Important
+  Minor
+  Cosmetic
+}
+set resolution_choices {
+  Open
+  Fixed
+  Rejected
+  Workaround
+  Unable_To_Reproduce
+  Works_As_Designed
+  External_Bug
+  Not_A_Bug
+  Duplicate
+  Overcome_By_Events
+  Drive_By_Patch
+  Misconfiguration
+}
+set status_choices {
+  Open
+  Planned
+  {In Progress}
+  Blocked
+  {In Review}
+  Verified
+  Closed
+  Deferred
+}
+set subsystem_choices {
+}
+set gsd_scope_choices {gsd external}
+set gsd_kind_choices {
+  milestone
+  phase
+  plan
+  task
+  todo
+  backlog
+  seed
+  uat-gap
+  debug
+  review-finding
+  external
+}
+# The two lists below are generated: assignees from `fossil user list` plus
+# config tickets.extra_assignees, categories from tickets.external_categories.
+set gsd_category_choices {@GSD_CATEGORIES@}
+set assigned_choices {@GSD_ASSIGNEES@}

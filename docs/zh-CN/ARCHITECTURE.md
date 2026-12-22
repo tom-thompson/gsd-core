@@ -88,7 +88,7 @@ GSD Core 是一个**元提示框架**，位于用户与 AI 编码 Agent（Claude
 
 - 状态在上下文重置（`/clear`）后仍然保留
 - 状态可由人类和 Agent 共同检查
-- 状态可提交到 git 以供团队查看
+- 状态通过 Fossil 仓库共享：使用 wiki 存储（`planning.store: "wiki"`，新项目默认）时，`.planning/` 是被 Fossil 忽略的本地镜像，每个 `.planning/<path>.md` 对应 wiki 页面 `GSD/<path>`
 
 ### 4. 缺省即启用
 
@@ -179,7 +179,7 @@ GSD Core 是一个**元提示框架**，位于用户与 AI 编码 Agent（Claude
 - `verification-patterns.md` — 不同产物类型的验证方式
 - `verification-overrides.md` — 每种产物的验证覆盖规则
 - `planning-config.md` — 完整配置 schema 和行为说明
-- `git-integration.md` — Git 提交、分支及历史记录模式
+- `git-integration.md` — Fossil 提交、分支及历史记录模式（文件沿用历史名称）
 - `git-planning-commit.md` — 规划目录提交约定
 - `questioning.md` — 项目初始化的梦想提取理念
 - `tdd.md` — 测试驱动开发集成模式
@@ -250,6 +250,9 @@ GSD Core 是一个**元提示框架**，位于用户与 AI 编码 Agent（Claude
 | `gsd-session-state.sh` | `SessionStart` | 基于 shell 的运行时的会话状态跟踪 |
 | `gsd-validate-commit.sh` | `PreToolUse` | 用于规范提交格式执行的提交验证 |
 | `gsd-phase-boundary.sh` | `PostToolUse` | 工作流转换的阶段边界检测 |
+| `gsd-planning-wiki-sync.js` | `PostToolUse` | 使用 wiki 存储时，把 `.planning/` 下的每次 Write/Edit 推送到对应的 Fossil wiki 页面 `GSD/<path>` |
+
+hook 中的版本控制探测已改为 Fossil（`hooks/lib/vcs-probe.js`）。
 
 请参阅 [`docs/INVENTORY.md`](INVENTORY.md#钩子) 获取权威的 11 个 hook 列表。
 
@@ -366,7 +369,7 @@ Wave Analysis:
 
 当多个执行者在同一波次内运行时，两种机制防止冲突：
 
-1. `--no-verify` 提交 — 并行 Agent 跳过预提交 hook（可能导致构建锁争用，例如 Rust 项目中的 cargo lock 冲突）。编排器在每个波次完成后运行一次 `git hook run pre-commit`。
+1. **独立的 Fossil checkout** — 每个并行执行者在 `gsd-tools checkout create` 创建的独立 checkout（分支 `gsd/<phase>-<plan>`）中工作，合并回 trunk 时在规划锁下串行执行。before-commit 钩子默认在每次提交上运行；只有设置 `workflow.worktree_skip_hooks=true` 时，并行 Agent 才以 `--no-verify` 提交，编排器在每个波次完成后用 `fossil hook test` 统一验证一次钩子。
 2. **STATE.md 文件锁** — 所有 `writeStateMd()` 调用使用基于锁文件的互斥（`STATE.md.lock`，采用 `O_EXCL` 原子创建）。这防止了读-改-写竞态条件，即两个 Agent 同时读取 STATE.md、修改不同字段，而后写者覆盖前者更改的问题。包含陈旧锁检测（10 秒超时）和带抖动的自旋等待。
 
 ---

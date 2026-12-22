@@ -660,8 +660,8 @@ describe('config-ensure-section command', () => {
     const config = readConfig(tmpDir);
     assert.strictEqual(config.model_profile, 'quality', 'model_profile should be overridden');
     assert.strictEqual(config.commit_docs, false, 'commit_docs should be overridden');
-    assert.ok(config.git && typeof config.git === 'object', 'git should be an object');
-    assert.strictEqual(typeof config.git.branching_strategy, 'string', 'git.branching_strategy should be a string');
+    assert.ok(config.vcs && typeof config.vcs === 'object', 'vcs should be an object');
+    assert.strictEqual(typeof config.vcs.branching_strategy, 'string', 'vcs.branching_strategy should be a string');
   });
 
   test('merges nested workflow keys from defaults.json preserving unset keys', () => {

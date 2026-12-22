@@ -45,7 +45,7 @@ files_modified: ["src/foo.ts", "tests/foo.test.ts"]
 
 Used two ways downstream, both from THIS field (never re-derived from your
 plan's prose): (1) `partitionByFileOverlap` splits same-wave items that
-would touch the same file into separate waves, so two isolated worktrees
+would touch the same file into separate waves, so two isolated checkouts
 never race on one path; (2) at merge time the coordinator reads it FRESH from
 your PLAN.md (not from what you declared here at planning time — keep the
 frontmatter accurate if you revise the plan) for the advisory scope-

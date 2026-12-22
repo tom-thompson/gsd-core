@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * git.repo_tagging config key and the `init complete-milestone` exposure
+ * vcs.repo_tagging config key and the `init complete-milestone` exposure
  * (#5706, phase 2 of epic #3628; design rows 1-5 and test-matrix rows 1-5, 21).
  */
 
@@ -40,7 +40,7 @@ function initCompleteMilestone(dir) {
   return JSON.parse(result.output);
 }
 
-describe('git.repo_tagging config key', () => {
+describe('vcs.repo_tagging config key', () => {
   let tmpDir;
   beforeEach(() => { tmpDir = createTempProject(); });
   afterEach(() => { cleanup(tmpDir); });
@@ -48,18 +48,18 @@ describe('git.repo_tagging config key', () => {
   test('defaults to single (row 1)', () => {
     writeConfig(tmpDir, {});
     assert.equal(loadConfig(stubProjectContext(tmpDir)).repo_tagging, 'single');
-    const got = run(tmpDir, ['config-get', 'git.repo_tagging']);
+    const got = run(tmpDir, ['config-get', 'vcs.repo_tagging']);
     assert.ok(got.success, got.error);
     assert.equal(JSON.parse(got.output), 'single');
   });
 
-  test('git.create_tag semantics are unchanged by the new key (row 1)', () => {
+  test('vcs.create_tag semantics are unchanged by the new key (row 1)', () => {
     for (const [config, expected] of [
       [{}, true],
-      [{ git: { create_tag: true } }, true],
-      [{ git: { create_tag: false } }, false],
-      [{ git: { create_tag: false, repo_tagging: 'per_repo' } }, false],
-      [{ git: { create_tag: true, repo_tagging: 'per_repo' } }, true],
+      [{ vcs: { create_tag: true } }, true],
+      [{ vcs: { create_tag: false } }, false],
+      [{ vcs: { create_tag: false, repo_tagging: 'per_repo' } }, false],
+      [{ vcs: { create_tag: true, repo_tagging: 'per_repo' } }, true],
     ]) {
       writeConfig(tmpDir, config);
       assert.equal(initCompleteMilestone(tmpDir).git_create_tag, expected, JSON.stringify(config));
@@ -68,21 +68,21 @@ describe('git.repo_tagging config key', () => {
 
   test('accepts per_repo and exposes it through loadConfig and init (row 2)', () => {
     writeConfig(tmpDir, {});
-    const set = run(tmpDir, ['config-set', 'git.repo_tagging', 'per_repo']);
+    const set = run(tmpDir, ['config-set', 'vcs.repo_tagging', 'per_repo']);
     assert.ok(set.success, set.error);
-    assert.equal(readConfig(tmpDir).git.repo_tagging, 'per_repo');
+    assert.equal(readConfig(tmpDir).vcs.repo_tagging, 'per_repo');
     assert.equal(loadConfig(stubProjectContext(tmpDir)).repo_tagging, 'per_repo');
     assert.equal(initCompleteMilestone(tmpDir).repo_tagging, 'per_repo');
-    const back = run(tmpDir, ['config-set', 'git.repo_tagging', 'single']);
+    const back = run(tmpDir, ['config-set', 'vcs.repo_tagging', 'single']);
     assert.ok(back.success, back.error);
-    assert.equal(readConfig(tmpDir).git.repo_tagging, 'single');
+    assert.equal(readConfig(tmpDir).vcs.repo_tagging, 'single');
   });
 
   test('rejects invalid values and leaves the file untouched (row 3)', () => {
-    writeConfig(tmpDir, { git: { create_tag: true } });
+    writeConfig(tmpDir, { vcs: { create_tag: true } });
     const before = fs.readFileSync(configPath(tmpDir), 'utf8');
     for (const bad of ['bogus', '', 'true', 'PER_REPO', 'per-repo', '7']) {
-      const result = run(tmpDir, ['config-set', 'git.repo_tagging', bad]);
+      const result = run(tmpDir, ['config-set', 'vcs.repo_tagging', bad]);
       assert.equal(result.success, false, `'${bad}' must be rejected`);
       assert.match(result.error, /single/, `'${bad}' error names the allowed values`);
       assert.match(result.error, /per_repo/, `'${bad}' error names the allowed values`);
@@ -92,13 +92,13 @@ describe('git.repo_tagging config key', () => {
 
   test('hand edits are tolerated: valid survives, invalid reads as single, nothing throws (row 4)', () => {
     const cases = [
-      [{ git: { repo_tagging: 'per_repo' } }, 'per_repo'],
-      [{ git: { repo_tagging: 'single' } }, 'single'],
-      [{ git: { repo_tagging: 7 } }, 'single'],
-      [{ git: { repo_tagging: null } }, 'single'],
-      [{ git: { repo_tagging: 'bogus' } }, 'single'],
-      [{ git: { repo_tagging: ['per_repo'] } }, 'single'],
-      [{ git: { repo_tagging: 'PER_REPO' } }, 'single'],
+      [{ vcs: { repo_tagging: 'per_repo' } }, 'per_repo'],
+      [{ vcs: { repo_tagging: 'single' } }, 'single'],
+      [{ vcs: { repo_tagging: 7 } }, 'single'],
+      [{ vcs: { repo_tagging: null } }, 'single'],
+      [{ vcs: { repo_tagging: 'bogus' } }, 'single'],
+      [{ vcs: { repo_tagging: ['per_repo'] } }, 'single'],
+      [{ vcs: { repo_tagging: 'PER_REPO' } }, 'single'],
     ];
     for (const [config, expected] of cases) {
       writeConfig(tmpDir, config);
@@ -122,7 +122,7 @@ describe('init complete-milestone exposure (row 5)', () => {
   });
 
   test('exposes the configured sub_repos', () => {
-    writeConfig(tmpDir, { planning: { sub_repos: ['api', 'web'] }, git: { repo_tagging: 'per_repo' } });
+    writeConfig(tmpDir, { planning: { sub_repos: ['api', 'web'] }, vcs: { repo_tagging: 'per_repo' } });
     const init = initCompleteMilestone(tmpDir);
     assert.deepEqual(init.sub_repos, ['api', 'web']);
     assert.equal(init.repo_tagging, 'per_repo');
@@ -137,16 +137,16 @@ describe('init complete-milestone exposure (row 5)', () => {
   });
 });
 
-describe('key registered everywhere git.create_tag is (row 21)', () => {
+describe('key registered everywhere vcs.create_tag is (row 21)', () => {
   const readJson = (...segments) => JSON.parse(fs.readFileSync(path.join(ROOT, ...segments), 'utf8'));
 
   test('schema manifest, defaults manifest and template agree on the key and default', () => {
     const schema = readJson('gsd-core', 'bin', 'shared', 'config-schema.manifest.json');
     const keyLists = Object.values(schema).filter(Array.isArray);
-    assert.ok(keyLists.some((list) => list.includes('git.create_tag') && list.includes('git.repo_tagging')),
-      'git.repo_tagging must sit beside git.create_tag in the schema manifest key list');
-    assert.equal(readJson('gsd-core', 'bin', 'shared', 'config-defaults.manifest.json').git.repo_tagging, 'single');
-    assert.equal(readJson('gsd-core', 'templates', 'config.json').git.repo_tagging, 'single');
+    assert.ok(keyLists.some((list) => list.includes('vcs.create_tag') && list.includes('vcs.repo_tagging')),
+      'vcs.repo_tagging must sit beside vcs.create_tag in the schema manifest key list');
+    assert.equal(readJson('gsd-core', 'bin', 'shared', 'config-defaults.manifest.json').vcs.repo_tagging, 'single');
+    assert.equal(readJson('gsd-core', 'templates', 'config.json').vcs.repo_tagging, 'single');
   });
 
   test('a freshly ensured project config carries the default', () => {
@@ -154,7 +154,7 @@ describe('key registered everywhere git.create_tag is (row 21)', () => {
     try {
       const ensured = run(dir, ['config-ensure-section']);
       assert.ok(ensured.success, ensured.error);
-      assert.equal(readConfig(dir).git.repo_tagging, 'single');
+      assert.equal(readConfig(dir).vcs.repo_tagging, 'single');
     } finally {
       cleanup(dir);
     }
@@ -165,7 +165,7 @@ describe('key registered everywhere git.create_tag is (row 21)', () => {
     try {
       writeConfig(dir, {});
       for (const value of ['single', 'per_repo']) {
-        assert.ok(run(dir, ['config-set', 'git.repo_tagging', value]).success, value);
+        assert.ok(run(dir, ['config-set', 'vcs.repo_tagging', value]).success, value);
       }
     } finally {
       cleanup(dir);

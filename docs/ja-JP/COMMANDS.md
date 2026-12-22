@@ -77,19 +77,19 @@ GSD ワークスペースを管理 — リポジトリコピーと独立した `
 |------|-------------|
 | `--new` | 新しいワークスペースを作成（`--name`、`--repos` などと組み合わせて使用） |
 | `--list` | アクティブな GSD ワークスペースとそのステータスを一覧表示 |
-| `--remove <name>` | ワークスペースを削除し、git ワークツリーをクリーンアップ |
+| `--remove <name>` | ワークスペースを削除し、その Fossil チェックアウトを閉じる |
 | `--name <name>` | ワークスペース名（`--new` と組み合わせて使用） |
 | `--repos repo1,repo2` | カンマ区切りのリポジトリパスまたは名前（`--new` と組み合わせて使用） |
 | `--path /target` | ターゲットディレクトリ（デフォルト: `~/gsd-workspaces/<name>`） |
-| `--strategy worktree\|clone` | コピー戦略（デフォルト: `worktree`） |
+| `--strategy worktree\|clone` | コピー戦略（デフォルト: `worktree`）。`worktree` は同じリポジトリファイルの 2 つ目の `fossil open` チェックアウト、`clone` は `fossil clone` による独立したリポジトリファイル（戦略名は既存の WORKSPACE.md との互換のため据え置き） |
 | `--branch <name>` | チェックアウトするブランチ（デフォルト: `workspace/<name>`） |
 | `--auto` | インタラクティブな質問をスキップ |
 
 **ユースケース:**
 - マルチリポジトリ: 隔離された GSD 状態で一部のリポジトリに取り組む
-- 機能の隔離: `--repos .` で現在のリポジトリのワークツリーを作成
+- 機能の隔離: `--repos .` で現在のリポジトリの追加の Fossil チェックアウトを作成
 
-**生成物:** `WORKSPACE.md`、`.planning/`、リポジトリコピー（ワークツリーまたはクローン）
+**生成物:** `WORKSPACE.md`、`.planning/`、リポジトリコピー（Fossil チェックアウトまたはクローン）
 
 ```bash
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
@@ -260,7 +260,7 @@ WebSearch から取得したパッケージは `[ASSUMED]`（`[VERIFIED]` では
 | `--force-mvp-gate "<reason>"` | No | フェーズのTDDレビュー違反に対する帰属付き許容記録を書き込み（理由必須）、レビューを再実行 |
 
 **前提条件:** フェーズに PLAN.md ファイルがあること
-**生成物:** 計画ごとの `{phase}-{N}-SUMMARY.md`、git コミット、フェーズが完全に完了すると `{phase}-VERIFICATION.md`
+**生成物:** 計画ごとの `{phase}-{N}-SUMMARY.md`、Fossil チェックイン、フェーズが完全に完了すると `{phase}-VERIFICATION.md`
 
 **パッケージインストール失敗（v1.42.1）:** 計画のインストールステップが失敗した場合、エグゼキューターは `checkpoint:human-verify` を表示して停止します。類似した名前の代替パッケージを自動インストールすることはありません。これは意図的なものです — パッケージ名を暗黙的に置き換えることは、スロップスクワッティングが広がる経路だからです。レジストリページでパッケージを確認した後にチェックポイントに応答してください。
 
@@ -295,22 +295,22 @@ WebSearch から取得したパッケージは `[ASSUMED]`（`[VERIFIED]` では
 
 ### `/gsd-ship`
 
-完了したフェーズ作業から自動生成された本文付きの PR を作成します。
+検証済みのフェーズ作業を Fossil リポジトリに出荷します。残りのファイルを明示的なファイルリストでコミットし、オプションでレビューを行い、作業ブランチをデフォルトブランチ（`trunk`）にマージして `fossil sync` を実行し、フェーズチケットに出荷を記録します。
 
 | 引数 | 必須 | 説明 |
 |----------|----------|-------------|
 | `N` | No | フェーズ番号またはマイルストーンバージョン（例: `4` または `v1.0`） |
-| `--draft` | No | ドラフト PR として作成 |
 
-**前提条件:** フェーズが検証済み（`/gsd-verify-work` が合格）、`gh` CLI がインストールされ認証済みであること
-**生成物:** 計画アーティファクトから豊富な本文を持つ GitHub PR、STATE.md が更新される
+**前提条件:** フェーズが検証済み（`/gsd-verify-work` が合格）、ROADMAP.md でフェーズが完了として記録されていること
+**生成物:** 出荷ノートをコメントとする `trunk` 上のマージチェックイン、リモートが設定されている場合は `fossil sync`、フェーズチケットの更新（チケット使用時）、STATE.md の更新
+
+`branching_strategy: none` の場合、作業はすでに `trunk` 上にあるため、出荷はコミット + sync になります。Fossil にはプルリクエストがないため、レビューはマージ前にブランチ上で行います。
 
 ```bash
 /gsd-ship 4                         # フェーズ4を ship
-/gsd-ship 4 --draft                 # ドラフト PR として ship
 ```
 
-**PR 本文の内容:**
+**出荷ノートの内容:**
 - ROADMAP.md からのフェーズ目標
 - SUMMARY.md ファイルからの変更サマリー
 - 対応した要件（REQ-ID）
@@ -318,7 +318,55 @@ WebSearch から取得したパッケージは `[ASSUMED]`（`[VERIFIED]` では
 - 主要な決定事項
 - `ship.pr_body_sections` から設定されたオプションの PRD スタイルセクション
 
-カスタム PR 本文セクションについては、[カスタム PR 本文セクション](../ship-pr-body-sections.md)（オンボーディング、例、検証ルールを含む）を参照してください。
+カスタムセクションについては、[カスタム PR 本文セクション](../ship-pr-body-sections.md)（オンボーディング、例、検証ルールを含む）を参照してください（設定キー名 `ship.pr_body_sections` は歴史的な名前のままで、出荷ノートに適用されます）。
+
+> **`gsd-pr-branch` は廃止されました。** Fossil にはプルリクエストがなく、wiki ストア（`planning.store: "wiki"`）では計画ドキュメントがチェックアウトに含まれないため、`.planning/` のコミットを除外したブランチを作る必要がなくなりました。`planning.pr_strict` も一緒に削除されています。
+
+---
+
+### `/gsd-inbox`
+
+プロジェクトの Fossil チケットの受信箱をトリアージします。対象は `unassigned` に割り当てられたすべてのオープンチケット、すべての外部スコープのチケット、GSD フィールドなしで登録されたすべてのチケット（例: Web UI から登録されたもの）です。各チケットを分類して完全性をスコアリングし、種類・スコープ・カテゴリ・担当者（エージェントが担当できる作業には `clanker`）・リンクを、すぐに実行できる `gsd-tools tickets set` コマンドとして提案します。
+
+| フラグ | 説明 |
+|------|-------------|
+| `--external` | 外部スコープのチケットのみトリアージ |
+| `--gsd` | GSD スコープのチケットのみトリアージ |
+| `--apply` | 確認後に提案されたフィールド変更を適用（すべて適用 / 選択 / スキップ） |
+| `--close-incomplete` | 完全性が 50% 未満のチケットと指名された重複を、説明付きのコメントとともにクローズ。事前に確認を求めます |
+| `--limit N` | リストごとに取得するチケットの最大数（デフォルト 100） |
+
+フラグなしでは受信箱のすべてのチケットをトリアージし、何も変更しません。すべての変更は `--as-agent` で行われます。
+
+**前提条件:** GSD チケットスキーマを持つ Fossil チェックアウト（`/gsd-tickets`）
+**生成物:** トリアージレポート。`.planning/` があれば `.planning/INBOX-TRIAGE.md` に書き込み、なければコンソールに出力
+
+```bash
+/gsd-inbox                                  # トリアージ（レポートのみ）
+/gsd-inbox --external                       # 外部チケットのみ
+/gsd-inbox --apply                          # トリアージして提案された変更を適用
+```
+
+---
+
+### `/gsd-tickets`
+
+リポジトリの Fossil チケットを、バージョン管理された標準の GSD チケットスキーマに揃えます。対象は追加のチケット列、ステータスセット、担当者リスト（エージェントの作業キューである `clanker` を含む）、チケットページスクリプト、`GSD:` レポートです。まずチェックしてドリフトを説明し、確認後にのみ適用または移行します。ガイドラインは `gsd-core/references/ticketing.md` にあります。
+
+| 引数 | 説明 |
+|----------|-------------|
+| `check` | ドリフトの報告のみ（デフォルト） |
+| `apply` | 現在のスキーマをインストールし、担当者リストを更新して `clanker` ユーザーを作成 |
+| `migrate` | インストール済みの古いスキーマをアップグレードし、既存のチケットを変換 |
+
+**前提条件:** Fossil チェックアウト
+**生成物:** リポジトリ内のチケット設定と、`.planning/config.json` の `tickets.schema_version`
+
+```bash
+/gsd-tickets            # チェック
+/gsd-tickets apply      # スキーマをインストールまたは修復
+/gsd-tickets migrate    # 最新のスキーマバージョンにアップグレード
+```
 
 ---
 
@@ -373,7 +421,7 @@ WebSearch から取得したパッケージは `[ASSUMED]`（`[VERIFIED]` では
 マイルストーンをアーカイブし、リリースにタグを付けます。
 
 **前提条件:** マイルストーン監査が完了していること（推奨）
-**生成物:** `MILESTONES.md` エントリ、git タグ
+**生成物:** `MILESTONES.md` エントリ、Fossil タグ（`fossil tag add`）
 
 ```bash
 /gsd-complete-milestone
@@ -627,7 +675,7 @@ Nyquist 検証ギャップを事後的に監査して埋めます。
 
 ### `/gsd-undo`
 
-安全な git リバート — フェーズマニフェストを使用して依存関係チェックと確認ゲートで GSD フェーズまたは計画コミットをロールバックします。
+安全な Fossil リバート — フェーズマニフェストを使用して依存関係チェックと確認ゲートで GSD フェーズまたは計画のチェックインをロールバックします。
 
 | フラグ | 必須 | 説明 |
 |------|----------|-------------|
@@ -818,9 +866,9 @@ GSD の保証付きでアドホックタスクを実行します。
 
 ### `/gsd-cleanup`
 
-完了したマイルストーンからの累積フェーズディレクトリをアーカイブし、アップストリームが削除されたローカルブランチを削除します。
+完了したマイルストーンからの累積フェーズディレクトリをアーカイブし、マージ済みのエグゼキューターブランチ（`gsd/*`）をクローズします。
 
-**動作:** アーカイブするフェーズディレクトリ（`.planning/phases/` から `.planning/milestones/v{X.Y}-phases/` に移動）とアップストリームが消えたローカルブランチ（`git fetch --prune` で削除）のドライランサマリーを表示します。変更を書き込む前に確認が必要です。現在チェックアウトされているブランチは削除されません。
+**動作:** アーカイブするフェーズディレクトリ（`.planning/phases/` から `.planning/milestones/v{X.Y}-phases/` に移動）と、デフォルトブランチに完全にマージ済みのオープンな `gsd/*` ブランチのドライランサマリーを表示します。変更を書き込む前に確認が必要です。ブランチは削除されずに**クローズ**されます（Fossil はブランチを削除せず、チェックインはリポジトリに残ります）。デフォルトブランチと現在のブランチは対象外です。
 
 ```bash
 /gsd-cleanup
@@ -890,12 +938,12 @@ GSD の保証付きでアドホックタスクを実行します。
 **生成物:** `.planning/forensics/report-{timestamp}.md`
 
 **調査対象:**
-- Git 履歴分析（最近のコミット、スタックパターン、時間的ギャップ）
+- Fossil 履歴分析（最近のチェックイン、スタックパターン、時間的ギャップ）
 - アーティファクトの整合性（完了済みフェーズに期待されるファイル）
 - STATE.md の異常とセッション履歴
 - コミットされていない作業、競合、放棄された変更
 - 少なくとも4種類の異常をチェック（スタックループ、欠落アーティファクト、放棄された作業、クラッシュ/中断）
-- アクション可能な発見があれば GitHub Issue の作成を提案
+- アクション可能な発見があれば GSD Core への GitHub Issue の作成を提案
 
 ```bash
 /gsd-forensics                              # インタラクティブ — 問題のプロンプト
@@ -975,7 +1023,7 @@ GSD の保証付きでアドホックタスクを実行します。
 
 - **計画** — リサーチ、プランチェッカー、パターンマッパー、Nyquist、UI フェーズ、UI ゲート、AI フェーズ
 - **実行** — 検証者、TDD モード、コードレビュー、コードレビューの深さ _（条件付き — コードレビューがオンの場合のみ）_、UI レビュー
-- **ドキュメントと出力** — コミットドキュメント、議論スキップ、ワークツリー
+- **ドキュメントと出力** — コミットドキュメント、議論スキップ、チェックイン分離（`workflow.use_worktrees`）
 - **機能** — インテル、Graphify
 - **モデルとパイプライン** — モデルプロファイル、自動進行、ブランチング
 - **その他** — コンテキスト警告、リサーチ Q
@@ -1005,7 +1053,7 @@ GSD の保証付きでアドホックタスクを実行します。
 | 実行チューニング | `workflow.node_repair`、`workflow.node_repair_budget`、`workflow.auto_prune_state` |
 | 議論チューニング | `workflow.max_discuss_passes` |
 | クロス AI 実行 | `workflow.cross_ai_execution`、`workflow.cross_ai_command`、`workflow.cross_ai_timeout` |
-| Git カスタマイズ | `git.base_branch`、`git.phase_branch_template`、`git.milestone_branch_template` |
+| VCS カスタマイズ | `vcs.base_branch`、`vcs.phase_branch_template`、`vcs.milestone_branch_template` |
 | ランタイム / 出力 | `response_language`、`context_window`、`search_gitignored`、`graphify.build_timeout` |
 
 すべての回答は `gsd-tools query config-set` を介してマージされ、関係のないキーを保持します。API キーはすべての出力でマスクされます（`****<last-4>`）。
@@ -1164,12 +1212,12 @@ AI システムの構築を含むフェーズの AI-SPEC.md デザインコン�
 |----------|----------|-------------|
 | `N` | **Yes** | レビューする変更のフェーズ番号（例: `2` または `02`） |
 | `--depth=quick\|standard\|deep` | No | レビューの深さレベル。`workflow.code_review_depth` と、一致する `workflow.code_review_depth_overrides` のパスルールの両方を上書きします — フラグが常に優先します。`quick`: パターンマッチングのみ（約2分）。`standard`: 言語固有のチェックを含むファイルごとの分析（約5〜15分、デフォルト）。`deep`: インポートグラフとコールチェーンを含むクロスファイル分析（約15〜30分） |
-| `--files file1,file2,...` | No | 明示的なカンマ区切りのファイルリスト; SUMMARY/git スコーピングを完全にスキップ |
+| `--files file1,file2,...` | No | 明示的なカンマ区切りのファイルリスト; SUMMARY/Fossil 履歴によるスコーピングを完全にスキップ |
 | `--fix` | No | レビュー後に問題を自動修正 — REVIEW.md を読み込み、修正エージェントを起動し、各修正をアトミックにコミット |
 | `--fix --all` | No | 修正スコープに Info の発見事項を含める（デフォルト: Critical + Warning のみ） |
 | `--fix --auto` | No | 修正 + 再レビューの繰り返しループ、最大3回の繰り返しで上限 |
 
-**前提条件:** フェーズが実行済みで SUMMARY.md または git 履歴があること
+**前提条件:** フェーズが実行済みで SUMMARY.md または Fossil 履歴があること
 **生成物:** 重大度分類された発見事項を含む `{phase}-REVIEW.md`; `--fix` 使用時は `{phase}-REVIEW-FIX.md`
 **起動:** `gsd-code-reviewer` エージェント; `--fix` 使用時は `gsd-code-fixer` エージェント
 
@@ -1223,7 +1271,7 @@ AI システムの構築を含むフェーズの AI-SPEC.md デザインコン�
 
 ```bash
 /gsd-fast "fix typo in README"
-/gsd-fast "add .env to gitignore"
+/gsd-fast "add .env to ignore-glob"
 ```
 
 ---
@@ -1267,23 +1315,6 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 /gsd-review --phase 3 --all
 /gsd-review --phase 2 --codex
 /gsd-review --phase 2 --cursor    # ワンオフの上書き
-```
-
----
-
-### `/gsd-pr-branch`
-
-`.planning/` コミットをフィルタリングしてクリーンな PR ブランチを作成します。
-
-| 引数 | 必須 | 説明 |
-|----------|----------|-------------|
-| `target branch` | No | ベースブランチ（デフォルト: `main`） |
-
-**目的:** レビュアーにはコード変更のみが表示され、GSD 計画アーティファクトは表示されません。
-
-```bash
-/gsd-pr-branch                     # main に対してフィルタリング
-/gsd-pr-branch develop             # develop に対してフィルタリング
 ```
 
 ---
@@ -1495,11 +1526,11 @@ node gsd-tools.cjs state planned-phase --phase 3 --plans 2
 
 ### コミュニティフック
 
-`.planning/config.json` の `hooks.community: true` でゲートされたオプションの git およびセッションフック。明示的に有効にしない限りすべてノーオプです。
+`.planning/config.json` の `hooks.community: true` でゲートされたオプションの Fossil およびセッションフック。明示的に有効にしない限りすべてノーオプです。
 
 | フック | 目的 |
 |------|---------|
-| `gsd-validate-commit.sh` | git コミットメッセージに Conventional Commits フォーマットを適用 |
+| `gsd-validate-commit.sh` | `fossil commit` のメッセージに Conventional Commits フォーマットを適用 |
 | `gsd-session-state.sh` | セッション状態の遷移を追跡 |
 | `gsd-phase-boundary.sh` | フェーズ境界チェックを適用 |
 

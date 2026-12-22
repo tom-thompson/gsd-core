@@ -16,22 +16,26 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
 const { runTools } = require('./helpers/gsd-tools-cli.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
-const dirs = [];
-afterEach(() => { while (dirs.length > 0) cleanup(dirs.pop()); });
+// `verify commits` and `verify codebase-drift` read the checkout: the project is a real Fossil checkout.
+const skip = skipUnless('fossil');
+const fixtures = [];
+afterEach(() => { while (fixtures.length > 0) cleanupFossilProject(fixtures.pop()); });
 
 function fixture() {
-  const dir = createTempGitProject('gsd-query-parity-');
-  dirs.push(dir);
+  const repo = createFossilProject({ prefix: 'gsd-query-parity-' });
+  fixtures.push(repo);
+  const dir = repo.dir;
   const w = (rel, content) => {
     fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
     fs.writeFileSync(path.join(dir, rel), content);
   };
   w('.planning/phases/01-x/01-01-PLAN.md', '---\nphase: 1\nplan: 1\nwave: 1\nmust_haves:\n  artifacts:\n    - path: nope.txt\n      provides: x\n---\n# p\n');
   w('.planning/phases/01-x/01-CONTEXT.md', '# c\n');
-  return dir;
+  return repo;
 }
 
 const PLAN = '.planning/phases/01-x/01-01-PLAN.md';
@@ -53,12 +57,12 @@ const TABLE = [
   [['phase', 'uat-passed', '1'], ['query', 'phase.uat-passed', '1'], 1],
 ];
 
-describe('the query form of a gate verb declares the same exit and prints the same verdict as the direct form', () => {
+describe('the query form of a gate verb declares the same exit and prints the same verdict as the direct form', { skip }, () => {
   for (const [direct, query, expected] of TABLE) {
     test(`${direct.join(' ')} <-> ${query.join(' ')}: exit ${expected}`, () => {
-      const dir = fixture();
-      const a = runTools(direct, dir);
-      const b = runTools(query, dir);
+      const repo = fixture();
+      const a = withFossilEnv(repo, () => runTools(direct, repo.dir));
+      const b = withFossilEnv(repo, () => runTools(query, repo.dir));
       assert.equal(a.exitCode, expected, `direct form: ${a.stdout} ${a.stderr}`);
       assert.equal(b.exitCode, expected, `query form: ${b.stdout} ${b.stderr}`);
       assert.deepEqual(JSON.parse(b.stdout), JSON.parse(a.stdout), 'the verdict JSON is the same');

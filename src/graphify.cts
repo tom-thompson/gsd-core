@@ -9,7 +9,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execTool, execGit, platformWriteSync } from './shell-command-projection.cjs';
+import { execTool, platformWriteSync } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
 import { runtimeCommand } from './runtime-slash.cjs';
 import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- config-file-read.cjs is an export= CommonJS module
@@ -504,32 +505,29 @@ function applyBudget(
 // ─── Public API ──────────────────────────────────────────────────────────────
 
 /**
- * Strict 4-40 hex fence for graph.built_at_commit values (#3170). Anything
- * else (dashed, prose, empty) is treated as absent so a hostile graph.json
- * cannot smuggle a `--upload-pack=…` option into a `git` argv.
+ * Strict 4-64 hex fence for graph.built_at_commit values (#3170). Fossil mixes
+ * SHA1 (40) and SHA3 (64) hashes. Anything else (dashed, prose, empty) is
+ * treated as absent so a hostile graph.json cannot smuggle an option into a
+ * `fossil` argv.
  */
-const COMMIT_HASH_RE = /^[0-9a-f]{4,40}$/i;
+const COMMIT_HASH_RE = /^[0-9a-f]{4,64}$/i;
 
 /**
- * Read git HEAD for the project at `cwd`. Returns the full commit hash on
- * success, or null when cwd is not a git repo / `git` is not on PATH.
+ * The check-in the checkout at `cwd` is on, as a full hash, or null when cwd
+ * is not a Fossil checkout / `fossil` is not on PATH.
  */
-function readGitHead(cwd: string): string | null {
-  const r = execGit(['rev-parse', 'HEAD'], { cwd });
-  if (r.exitCode !== 0) return null;
-  return r.stdout.trim() || null;
+function readHeadId(cwd: string): string | null {
+  const r = vcs.headId(cwd);
+  return r.ok ? r.value : null;
 }
 
 /**
- * Count commits between `from` and `to` (exclusive..inclusive, like
- * `git rev-list --count A..B`). Returns null when either ref is unreachable
- * or the cwd is not a git repo.
+ * Count check-ins reachable from `to` but not from `from` (exclusive..inclusive).
+ * Returns null when either name does not resolve or cwd is not a checkout.
  */
 function countCommitsBetween(cwd: string, from: string, to: string): number | null {
-  const r = execGit(['rev-list', '--count', `${from}..${to}`], { cwd });
-  if (r.exitCode !== 0) return null;
-  const n = parseInt(r.stdout.trim(), 10);
-  return Number.isFinite(n) ? n : null;
+  const r = vcs.checkinCount(cwd, from, to);
+  return r.ok ? r.value : null;
 }
 
 // ─── Graph location resolution (#1825) ───────────────────────────────────────
@@ -612,7 +610,7 @@ function graphifyQuery(ctx: ProjectContext, term: string, options: { budget?: nu
  * Surfaces the graphify v0.7+ commit-staleness signal as four optional
  * fields when graph.built_at_commit is present and validly formatted
  * (#3170). Tri-state on commit_stale: null means "we don't know" (pre-v0.7
- * graph, no git, or unreachable commit), distinct from false ("known
+ * graph, no checkout, or unreachable check-in), distinct from false ("known
  * fresh").
  */
 function graphifyStatus(ctx: ProjectContext): unknown {
@@ -620,7 +618,7 @@ function graphifyStatus(ctx: ProjectContext): unknown {
   // #6879 (ADR-4908 §3): the graph and `.planning` belong to the project root; the HEAD the graph is
   // compared against belongs to the checkout the process runs in.
   const cwd = ctx.projectRoot;
-  const gitCwd = ctx.worktreeRoot;
+  const vcsCwd = ctx.worktreeRoot;
   const planningDir = path.join(cwd, '.planning');
   if (!isCapabilityActive('graphify', ctx)) return disabledResponse();
 
@@ -643,15 +641,15 @@ function graphifyStatus(ctx: ProjectContext): unknown {
   const STALE_MS = 24 * 60 * 60 * 1000; // 24 hours
   const age = Date.now() - stat.mtimeMs;
 
-  // Commit-staleness signal (#3170). Validate before passing to git.
+  // Commit-staleness signal (#3170). Validate before passing to fossil.
   const builtAtCommit = graph.built_at_commit;
   const rawBuilt = (typeof builtAtCommit === 'string' ? builtAtCommit : '').trim();
   const builtAt = COMMIT_HASH_RE.test(rawBuilt) ? rawBuilt : null;
-  const head = readGitHead(gitCwd);
+  const head = readHeadId(vcsCwd);
   let commitsBehind: number | null = null;
   let commitStale: boolean | null = null;
   if (builtAt && head) {
-    commitsBehind = countCommitsBetween(gitCwd, builtAt, head);
+    commitsBehind = countCommitsBetween(vcsCwd, builtAt, head);
     if (commitsBehind !== null) commitStale = commitsBehind > 0;
   }
 

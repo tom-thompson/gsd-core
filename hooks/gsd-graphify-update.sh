@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gsd-hook-version: {{GSD_VERSION}}
 # gsd-graphify-update.sh — PostToolUse hook (Bash matcher) that auto-rebuilds
-# the project knowledge graph after main HEAD advances on the default branch.
+# the project knowledge graph after the checkout advances on the default branch.
 #
 # OPT-IN (issue #3347 AC): no-op unless .planning/config.json has BOTH
 #   graphify.enabled: true
@@ -14,14 +14,15 @@
 #      non-GSD repositories and CI off the spawn path entirely, which on
 #      Windows otherwise flashes a console window per Bash call)
 #   1. Stdin payload present and tool_name == "Bash"
-#   2. tool_input.command matches a HEAD-advancing git op (shell-direct or
+#   2. tool_input.command matches a checkout-advancing fossil op (shell-direct or
 #      `query commit` via gsd_run, gsd-tools, or gsd-tools.cjs, including a
 #      quoted Node entrypoint after the launcher preamble — see #3653/#5332).
 #      Global-flag forms are intentionally excluded because this hook cannot
 #      resolve their target checkout; the onboarding workflow therefore commits
 #      through the unflagged form from the onboarding root instead (#5935).
-#   3. Inside a git repo
-#   4. Current branch == default branch (git.base_branch override, else main/master/trunk)
+#   3. Inside a Fossil checkout (nearest _FOSSIL_ / .fslckout, no process started)
+#   4. Current branch == default branch (vcs.base_branch override, else the
+#      repository's main-branch setting, else trunk)
 #   5. .planning/config.json sets graphify.enabled=true AND graphify.auto_update=true
 #   6. graphify binary on PATH
 #   7. No rebuild already in flight (PID lock — kill -0 check, stale-tolerant)
@@ -58,8 +59,8 @@ process.stdin.on("end", () => {
 ' 2>/dev/null || printf '\n')
 TOOL_NAME=$(printf '%s\n' "$TOOL_INFO" | sed -n '1p')
 # Capture the FULL command (line 2 through EOF). Agent runtimes routinely emit
-# HEAD-advancing commits as multi-line scripts (`cd /path` then `git add` then
-# `git commit …`); reading only line 2 (`sed -n '2p'`) missed a `git commit`
+# checkout-advancing commits as multi-line scripts (`cd /path` then `fossil add`
+# then `fossil commit …`); reading only line 2 (`sed -n '2p'`) missed a commit
 # that was not on the first command line and silently no-op'd the rebuild
 # (#1772). Line 2..EOF preserves embedded newlines for Gate 2 matching.
 COMMAND=$(printf '%s\n' "$TOOL_INFO" | sed -n '2,$p')
@@ -75,44 +76,46 @@ if [ "$TOOL_NAME" = "Shell" ]; then TOOL_NAME="Bash"; fi
 
 [ "$TOOL_NAME" = "Bash" ] || exit 0
 
-# Gate 2 — shell-direct git op or the runtime's exact `query commit` verb.
+# Gate 2 — shell-direct fossil op or the runtime's exact `query commit` verb.
+# A fossil op moves the checkout only when it commits (`commit`, its alias
+# `ci`) or updates (`update`/`up`, `checkout`/`co`); `merge` and `pull`
+# change nothing until the commit or update that follows.
 # Match quoted .cjs paths as well as the launcher, anywhere in a multiline
 # payload. Blank separators keep tokens on one command line; the verb boundary
 # excludes commit-to-subrepo and other suffixes.
 QUERY_COMMIT_PATTERN="(^|[^[:alnum:]_.-])(gsd_run|gsd-tools(\.cjs)?)[\"']?[[:blank:]]+query[[:blank:]]+commit([[:space:];&|)}><\"'\`]|$)"
-case "$COMMAND" in
-  *"git commit"*|*"git merge"*|*"git pull"*|*"git rebase --continue"*|*"git cherry-pick"*) ;;
-  *) [[ "$COMMAND" =~ $QUERY_COMMIT_PATTERN ]] || exit 0 ;;
-esac
+FOSSIL_OP_PATTERN="(^|[^[:alnum:]_.-])fossil(\.exe)?[\"']?[[:blank:]]+(commit|ci|update|up|checkout|co)([[:space:];&|)}><\"'\`]|$)"
+if ! [[ "$COMMAND" =~ $FOSSIL_OP_PATTERN ]]; then
+  [[ "$COMMAND" =~ $QUERY_COMMIT_PATTERN ]] || exit 0
+fi
 
-# #5548: inherited repo-location vars (GIT_DIR, GIT_INDEX_FILE, ...) would override
-# cwd for every git call below. Drop git's own list minus the config-injection vars.
-for v in $(git rev-parse --local-env-vars 2>/dev/null); do
-  case "$v" in GIT_CONFIG|GIT_CONFIG_PARAMETERS|GIT_CONFIG_COUNT) ;; *) unset "$v" ;; esac
+# Gate 3 — inside a Fossil checkout. Walk up for the checkout database (no
+# process): fossil finds its repository through that file, never an env var,
+# so there is no repo-location env to scrub (the git-era #5548 step).
+CHECKOUT_DIR="$PWD"
+while :; do
+  if [ -f "$CHECKOUT_DIR/_FOSSIL_" ] || [ -f "$CHECKOUT_DIR/.fslckout" ]; then break; fi
+  PARENT_DIR=$(dirname "$CHECKOUT_DIR")
+  [ "$PARENT_DIR" != "$CHECKOUT_DIR" ] || exit 0
+  CHECKOUT_DIR="$PARENT_DIR"
 done
-
-# Gate 3 — inside git repo
-git rev-parse --git-dir >/dev/null 2>&1 || exit 0
+command -v fossil >/dev/null 2>&1 || exit 0
 
 # Gate 4 — current branch == default branch (config guaranteed by Gate 0)
 DEFAULT_BRANCH=""
 DEFAULT_BRANCH=$(node -e '
 try {
   const c = require("./.planning/config.json");
-  process.stdout.write(c.git?.base_branch || "");
+  process.stdout.write(c.vcs?.base_branch || "");
 } catch { process.stdout.write(""); }
 ' 2>/dev/null || echo "")
 if [ -z "$DEFAULT_BRANCH" ]; then
-  for cand in main master trunk; do
-    if git rev-parse --verify "$cand" >/dev/null 2>&1; then
-      DEFAULT_BRANCH="$cand"
-      break
-    fi
-  done
+  # Set:   "main-branch   (local)  develop"   Unset: "main-branch" -> trunk
+  DEFAULT_BRANCH=$(fossil settings main-branch 2>/dev/null </dev/null | sed -n 's/^main-branch[[:space:]]*([a-z]*)[[:space:]]*//p' | head -n 1)
+  [ -n "$DEFAULT_BRANCH" ] || DEFAULT_BRANCH="trunk"
 fi
-[ -n "$DEFAULT_BRANCH" ] || exit 0
 
-CURRENT_BRANCH=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "")
+CURRENT_BRANCH=$(fossil branch current 2>/dev/null </dev/null || echo "")
 [ "$CURRENT_BRANCH" = "$DEFAULT_BRANCH" ] || exit 0
 
 # Gate 5 — both graphify gates true in config (file existence checked at Gate 0)
@@ -141,7 +144,8 @@ fi
 
 # All gates passed. Write initial running status synchronously so observers
 # (the next planner load_graph_context step) see the in-flight signal.
-HEAD_SHA=$(git rev-parse HEAD 2>/dev/null || echo "")
+# Full check-in hash: `fossil info` truncates SHA3 ids, `whatis` does not.
+HEAD_SHA=$(fossil whatis current 2>/dev/null </dev/null | sed -n 's/^artifact:[[:space:]]*//p' | head -n 1)
 STATUS_FILE=".planning/graphs/.last-build-status.json"
 TS_START=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
 MS_START=$(node -e 'process.stdout.write(String(Date.now()))' 2>/dev/null || echo "0")

@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "description": "GSD Fossil ticket schema v1: assignment, scope, kind, milestone/phase/plan links and the standard status set.",
+  "columns": [
+    "assigned_to",
+    "opened_by",
+    "gsd_scope",
+    "gsd_kind",
+    "gsd_category",
+    "gsd_milestone",
+    "gsd_phase",
+    "gsd_plan",
+    "gsd_parent",
+    "gsd_wiki",
+    "gsd_branch",
+    "gsd_checkin"
+  ],
+  "statuses": ["Open", "Planned", "In Progress", "Blocked", "Review", "Verified", "Closed", "Deferred"],
+  "active_statuses": ["Open", "Planned", "In Progress", "Blocked", "Review"],
+  "scopes": ["gsd", "external"],
+  "kinds": ["milestone", "phase", "plan", "task", "todo", "backlog", "seed", "uat-gap", "debug", "review-finding", "external"],
+  "default_categories": ["bug", "chore", "ops", "support", "research"],
+  "unassigned": "unassigned",
+  "agent_caps": "cijknortw",
+  "builtin_users": ["anonymous", "nobody", "developer", "reader"],
+  "config": {
+    "ticket-table": "table.sql",
+    "ticket-common": "common.th1",
+    "ticket-newpage": "newpage.th1",
+    "ticket-viewpage": "viewpage.th1",
+    "ticket-editpage": "editpage.th1"
+  },
+  "reports": [
+    { "title": "All Tickets", "file": "reports/all-tickets.sql" },
+    { "title": "GSD: All open", "file": "reports/open.sql" },
+    { "title": "GSD: @GSD_AGENT@ queue", "file": "reports/agent-queue.sql" },
+    { "title": "GSD: Assigned to me", "file": "reports/assigned-to-me.sql" },
+    { "title": "GSD: By milestone/phase", "file": "reports/by-milestone.sql" },
+    { "title": "GSD: External work", "file": "reports/external.sql" },
+    { "title": "GSD: Blocked", "file": "reports/blocked.sql" },
+    { "title": "GSD: Unassigned", "file": "reports/unassigned.sql" }
+  ]
+}

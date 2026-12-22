@@ -692,8 +692,9 @@ const EXPECTED_REASON_OUTCOME_3912 = {
   hooks_opt_out: 'FAIL',
   commit_docs_guard_not_a_repo: 'UNAVAILABLE',
   commit_docs_guard_foreign_hook: 'UNAVAILABLE',
-  commit_docs_guard_hooks_path_set: 'UNAVAILABLE',
-  not_git_repo: 'UNAVAILABLE',
+  // The Fossil port drops commit_docs_guard_hooks_path_set (git's core.hooksPath has no Fossil
+  // counterpart) and renames not_git_repo to not_checkout: 42 -> 41.
+  not_checkout: 'UNAVAILABLE',
   outside_worktree: 'FAIL',
   plans_no_line: 'FAIL',
   quick_resume_not_found: 'NO_INPUT',
@@ -723,7 +724,7 @@ function expectedErrorCode3912(reasonValue, version) {
   return CODE_FOR_3912.get(outcome);
 }
 
-describe('#3912 A1/B1: error() declares from ERROR_REASON, exhaustive over the 42-member enum', () => {
+describe('#3912 A1/B1: error() declares from ERROR_REASON, exhaustive over the 41-member enum', () => {
   afterEach(() => {
     resolveContractVersion({ argv: ['node', 'x'], env: {} }); // restore v1 default
   });
@@ -944,7 +945,9 @@ describe('#3912 A3-A5: output({error}) records DEGRADED — shape-exhaustive plu
     assert.deepStrictEqual(
       perFile,
       {
-        'commands.cts': 5, 'frontmatter.cts': 12, 'gsd2-import.cts': 2, 'phase.cts': 4,
+        // commands.cts +4 (Fossil port): the commit verb's staging/commit timeout and commit_failed
+        // (--amend and plain) reports carry an `error` key — 5 -> 9.
+        'commands.cts': 9, 'frontmatter.cts': 12, 'gsd2-import.cts': 2, 'phase.cts': 4,
         // frontmatter.cts +2 #5105: spliceOrReportRefusal's write-refusal report (shared by
         // set/merge) and cmdFrontmatterMerge's #1660 lossy-object-list-field refusal (parity
         // with cmdFrontmatterSet's existing site) — 8 -> 10.
@@ -963,7 +966,7 @@ describe('#3912 A3-A5: output({error}) records DEGRADED — shape-exhaustive plu
       },
       `per-file output({error}) census drifted: ${JSON.stringify(perFile)}`,
     );
-    assert.strictEqual(total, 57, `enumerated output({error}) population drifted from the measured 57 (69 - verify.cts's 8 sites that #5170 converted to typed verdicts - #4926's 6 refusals moved to error() + #6278's 2 dotted-field refusals): got ${total}`);
+    assert.strictEqual(total, 61, `enumerated output({error}) population drifted from the measured 61 (69 - verify.cts's 8 sites that #5170 converted to typed verdicts - #4926's 6 refusals moved to error() + #6278's 2 dotted-field refusals + the Fossil port's 4 commit-verb reports): got ${total}`);
   });
 });
 

@@ -14,12 +14,8 @@ if (require.main === module && !process.env.NODE_V8_COVERAGE) {
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-// Namespace (not destructured) so tests can inject spawn failures by
-// monkeypatching childProcess.execFileSync.
-const childProcess = require('child_process');
 const { HOOK_ON_CRASH, allow, crash } = require('./lib/hook-exit.js');
 const { readConfigFileBounded, projectConfigPath } = require('./lib/config-read.js');
-const { gitEnv } = require('./lib/git-probe.js');
 
 // This hook's build-seam outer catch (require.main guard just below) has
 // always exited 0 (fail open — the statusline renders on EVERY prompt, so a
@@ -1085,111 +1081,98 @@ function compactModelName(name) {
   return name.replace(/\s*\(([^)]+?)\s+(?:context|ctx)\)$/i, ' ($1)');
 }
 
-// --- Git segment (opt-in) ------------------------------------------------------
+// --- VCS segment (opt-in) ------------------------------------------------------
 //
-// Opt-in via `statusline.show_git: true` in .planning/config.json. Renders the
-// current branch plus compact work-state markers after the directory segment:
-//   " │ main+2~1?3↑1"  (staged / unstaged / untracked / ahead / behind)
-//   " │ main✓"         (clean, in sync)
-// One `git status --porcelain=v2 --branch` spawn per render — no shell, args
-// are a fixed array, and the workspace dir is passed via -C. Fails silently
-// (segment absent) outside a repo, without git, or on timeout.
+// Opt-in via `statusline.show_git: true` in .planning/config.json (the key
+// predates the Fossil port; it governs the checkout segment). Renders the
+// checkout's branch plus compact work-state markers after the directory segment:
+//   " │ trunk+2~1?3"  (scheduled adds/removes/renames / edited / unmanaged)
+//   " │ trunk✓"       (clean)
+// Fossil has no staging area and no upstream-tracking branch, so `+` counts
+// the changes `fossil add`/`rm`/`mv` scheduled for the next check-in and there
+// are no ahead/behind markers.
+//
+// Cost per render: the branch is read from the checkout and repository
+// databases with no process started (vcs.checkoutBranch), and the changes
+// come from ONE bounded `fossil changes --differ` spawn (vcs.quickStatus — no
+// `--hash`, so it stats rather than hashes every file). Fails silently
+// (segment absent) outside a checkout, without fossil, or on timeout. Fossil
+// reads take no lock a concurrent commit needs (SQLite readers), so the
+// git-era optional-locks env (#5048) has no counterpart.
 
-// #5048: bound for the `git status` spawn below. With GIT_OPTIONAL_LOCKS=0 the
-// spawn no longer writes the refreshed index back, so what is left is reading
-// the index and stat-ing the tracked paths. The bound keeps a hung network
-// filesystem from stalling a render for long while leaving room for a cold stat
-// cache on a large repo. The figure was chosen, not measured: time
-// `git status --porcelain=v2 --branch` on a large tree with a cold cache before
-// changing it. Exported so the test can pin the bound instead of restating the
-// literal (which is how the constant and its assertion drifted before).
-const GIT_STATUS_TIMEOUT_MS = 1500;
+// Bound for the `fossil changes` spawn below: keeps a hung network filesystem
+// from stalling a render while leaving room for a cold stat cache on a large
+// checkout. Chosen, not measured. Exported so the test pins the bound instead
+// of restating the literal.
+const VCS_STATUS_TIMEOUT_MS = 1500;
 
-/**
- * #5048: env for the read-only git spawn in this file.
- *
- * By default `git status` refreshes the index and takes an *optional*
- * `.git/index.lock` to write the refreshed copy back. That is a write the
- * caller never asked for, and it turns a pure read into a contender for the
- * lock a real `git add` / `git commit` needs — a read-only statusline render
- * can then make a concurrent commit fail with
- * `Unable to create '.git/index.lock': File exists`. The statusline spawns
- * git on every render, so the lock is re-created continuously.
- *
- * The env block itself is owned by src/read-only-git-env.cts and shared with
- * every other read-only seam (`execGit` in src/shell-command-projection.cts,
- * `readGitSignals` in src/smart-entry.cts, `gitExec` in
- * src/pristine-baseline.cts, the two blocking guards). This hook reads it per
- * call rather than snapshotting at load, so a later `process.env` mutation is
- * visible and the seams behave identically.
- *
- * Deliberately NOT applied to the `git rev-list` spawn in
- * readStateHeadCommits(): that walks the commit graph and never opens the
- * index, so the variable would be a no-op there.
- */
-const { readOnlyGitEnv } = require('../gsd-core/bin/lib/read-only-git-env.cjs');
-
-/**
- * Run `git status --porcelain=v2 --branch` in dir.
- * Returns raw stdout, or null when git is missing, dir isn't a repo, or the
- * call times out. Never throws.
- */
-function readGitStatus(dir) {
+// gsd-core/bin/lib/vcs.cjs, loaded on first use (only when a VCS-reading
+// segment is enabled) so the default render pays nothing for it. Null when the
+// build artifact is absent: the segment is then simply not rendered.
+let vcsModule;
+function loadVcs() {
+  if (vcsModule !== undefined) return vcsModule;
   try {
-    // 8 MiB maxBuffer (default 1 MiB) headroom for repos with very many changed
-    // or untracked files; overflow still degrades safely to segment-absent via
-    // the catch below.
-    return childProcess.execFileSync('git', ['-C', dir, 'status', '--porcelain=v2', '--branch'],
-      { encoding: 'utf8', timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env: readOnlyGitEnv(gitEnv()) });
+    vcsModule = require('../gsd-core/bin/lib/vcs.cjs');
+  } catch (e) {
+    vcsModule = null;
+  }
+  return vcsModule;
+}
+
+/**
+ * Read the checkout state for `dir`: `{ branch, files }` where `files` is the
+ * `{ status, path }` list fossil's `changes --differ --classify` reports.
+ * Returns null when dir is not inside a checkout, fossil is missing, or the
+ * call fails or times out. Never throws.
+ */
+function readVcsStatus(dir, deps = {}) {
+  try {
+    const vcs = deps.vcs || loadVcs();
+    if (!vcs) return null;
+    const root = vcs.findCheckoutRoot(dir);
+    if (root === null) return null;
+    const files = vcs.quickStatus(dir, { timeout: VCS_STATUS_TIMEOUT_MS });
+    if (!files.ok) return null;
+    return { branch: vcs.checkoutBranch(root), files: files.value };
   } catch (e) {
     return null;
   }
 }
 
+// Fossil classifications that are scheduled for the next check-in (the closest
+// thing fossil has to "staged"); EXTRA is unmanaged; everything else
+// (EDITED, MISSING, CONFLICT, UPDATED_BY_MERGE, ...) is pending working-file work.
+const SCHEDULED_CHANGES = new Set(['ADDED', 'ADDED_BY_MERGE', 'ADDED_BY_INTEGRATE', 'DELETED', 'RENAMED']);
+
 /**
- * Pure function: parse `git status --porcelain=v2 --branch` output.
- *
- * Returns { branch, ahead, behind, staged, unstaged, untracked } or null when
- * the text carries no branch header (not a repo / unparseable). Detached HEAD
- * reports branch "(detached)" — porcelain v2's literal spelling, shown as-is.
- * Unmerged (conflict) entries count as unstaged: they're pending work either way.
+ * Pure function: reduce a readVcsStatus() result to the segment IR
+ * `{ branch, scheduled, edited, unmanaged }`, or null when there is no
+ * branch to show (not a checkout / unreadable).
  */
-function parseGitStatus(text) {
-  if (typeof text !== 'string') return null;
-  const info = { branch: null, ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0 };
-  for (const line of text.split('\n')) {
-    if (line.startsWith('# branch.head ')) {
-      info.branch = line.slice('# branch.head '.length).trim() || null;
-    } else if (line.startsWith('# branch.ab ')) {
-      const m = line.match(/\+(\d+) -(\d+)/);
-      if (m) { info.ahead = parseInt(m[1], 10); info.behind = parseInt(m[2], 10); }
-    } else if (line.startsWith('1 ') || line.startsWith('2 ')) {
-      // Changed / renamed entries: XY pair at cols 2-3, '.' = unmodified side
-      const xy = line.slice(2, 4);
-      if (xy[0] !== '.') info.staged++;
-      if (xy[1] !== '.') info.unstaged++;
-    } else if (line.startsWith('u ')) {
-      info.unstaged++;
-    } else if (line.startsWith('? ')) {
-      info.untracked++;
-    }
+function parseVcsStatus(raw) {
+  if (!raw || typeof raw !== 'object' || typeof raw.branch !== 'string' || raw.branch === '') return null;
+  const info = { branch: raw.branch, scheduled: 0, edited: 0, unmanaged: 0 };
+  for (const f of Array.isArray(raw.files) ? raw.files : []) {
+    const status = f && typeof f.status === 'string' ? f.status : '';
+    if (status === 'EXTRA') info.unmanaged++;
+    else if (SCHEDULED_CHANGES.has(status)) info.scheduled++;
+    else if (status) info.edited++;
   }
-  return info.branch ? info : null;
+  return info;
 }
 
 /**
- * Pure function: format parsed git info into the statusline segment, divider
- * included (mirrors lastCmdSuffix). Branch is dimmed to match the directory
- * segment; markers keep their own colors. Returns '' when info is absent.
+ * Pure function: format parsed checkout info into the statusline segment,
+ * divider included (mirrors lastCmdSuffix). Branch is dimmed to match the
+ * directory segment; markers keep their own colors. Returns '' when info is absent.
  */
-function buildGitSegment(info) {
+function buildVcsSegment(info) {
   if (!info || !info.branch) return '';
   const markers = [];
-  if (info.staged) markers.push(`\x1b[32m+${info.staged}\x1b[0m`);
-  if (info.unstaged) markers.push(`\x1b[33m~${info.unstaged}\x1b[0m`);
-  if (info.untracked) markers.push(`\x1b[31m?${info.untracked}\x1b[0m`);
-  if (info.ahead) markers.push(`\x1b[32m↑${info.ahead}\x1b[0m`);
-  if (info.behind) markers.push(`\x1b[31m↓${info.behind}\x1b[0m`);
+  if (info.scheduled) markers.push(`\x1b[32m+${info.scheduled}\x1b[0m`);
+  if (info.edited) markers.push(`\x1b[33m~${info.edited}\x1b[0m`);
+  if (info.unmanaged) markers.push(`\x1b[31m?${info.unmanaged}\x1b[0m`);
   const state = markers.length ? markers.join('') : '\x1b[32m✓\x1b[0m';
   return ` │ \x1b[2m${info.branch}\x1b[0m${state}`;
 }
@@ -1198,57 +1181,65 @@ function buildGitSegment(info) {
 //
 // Opt-in via `statusline.show_state_freshness: true`. Renders `state ~N
 // commits back` inside the GSD-state segment when STATE.md's `state_head`
-// stamp (#2573) is at least STATE_HEAD_ADVISORY_COMMITS commits behind HEAD.
-// Same impure-reader -> pure-IR -> pure-formatter shape as the git segment
-// above. See .gsd/phase/feat-2734-statusline-state-freshness/40-design.md.
+// stamp (#2573) is at least STATE_HEAD_ADVISORY_COMMITS check-ins behind the
+// checkout. Same impure-reader -> pure-IR -> pure-formatter shape as the VCS
+// segment above. See .gsd/phase/feat-2734-statusline-state-freshness/40-design.md.
 
 // Deliberate mirror of the fence in src/state.cts (STATE_HEAD_HASH_RE) — kept
 // hook-side rather than requiring state.cjs on the per-render path (measured
-// ~20ms; see design doc "Laws that apply"). tests/gsd-statusline.test.cjs
-// asserts behavioral parity against readStateHeadFreshness rather than
-// comparing source (local/no-source-grep forbids the latter anyway).
-const STATE_HEAD_HASH_RE = /^[0-9a-f]{4,40}$/i;
+// ~20ms; see design doc "Laws that apply"). Fossil mixes SHA1 (40) and
+// SHA3-256 (64) hashes, so the fence admits up to 64 hex digits.
+// tests/gsd-statusline.test.cjs asserts behavioral parity against
+// readStateHeadFreshness rather than comparing source.
+const STATE_HEAD_HASH_RE = /^[0-9a-f]{4,64}$/i;
 
 // Mirror of the constant verify.cts's W024 health check thresholds on
 // (STATE_HEAD_ADVISORY_COMMITS). A test asserts equality with verify.cjs's
 // export so the two copies can't drift.
 const STATE_HEAD_ADVISORY_COMMITS = 20;
 
-// Same bound class as GIT_STATUS_TIMEOUT_MS above.
-const STATE_FRESHNESS_GIT_TIMEOUT_MS = 1500;
+// Same bound class as VCS_STATUS_TIMEOUT_MS above.
+const STATE_FRESHNESS_VCS_TIMEOUT_MS = 1500;
+
+// Mirror of CHECKOUT_DB_NAMES in src/vcs.cts (the checkout database is
+// `_FOSSIL_` on Windows builds, `.fslckout` elsewhere), kept here so the
+// repo-pinning check below costs no require; tests assert the two agree.
+const CHECKOUT_DB_NAMES = ['.fslckout', '_FOSSIL_'];
 
 /**
  * Pure function: does raw pass the state_head hash fence? Must run BEFORE any
- * value from STATE.md reaches a git argv slot.
+ * value from STATE.md reaches a fossil argument.
  */
 function isValidStateHeadStamp(raw) {
   return typeof raw === 'string' && STATE_HEAD_HASH_RE.test(raw.trim());
 }
 
 /**
- * Run `git rev-list --left-right --count <stamp>...HEAD` in root. Returns raw
- * stdout, or null when git is missing, root isn't a repo, the stamp is
- * unknown, or the call times out. Never throws. Only call with a stamp that
- * already passed isValidStateHeadStamp/the hash fence above.
+ * Compare `stamp` with the check-in the checkout at `root` is on, in one
+ * bounded `fossil sql` spawn (vcs.stampDivergence: git's `rev-list
+ * --left-right --count <stamp>...HEAD`). Returns "<left>\t<right>", or null
+ * when fossil is missing, root isn't a checkout, the stamp names no single
+ * check-in, or the call times out. Never throws. Only call with a stamp that
+ * already passed the hash fence above.
  */
-function readStateHeadCommits(root, stamp) {
+function readStateHeadDivergence(root, stamp, deps = {}) {
   try {
-    return childProcess.execFileSync('git', // allow-index-refresh: rev-list walks the commit graph and never opens the index
-      ['-C', root, 'rev-list', '--left-right', '--count', `${stamp}...HEAD`],
-      { env: gitEnv(), encoding: 'utf8', timeout: STATE_FRESHNESS_GIT_TIMEOUT_MS,
-        stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
+    const vcs = deps.vcs || loadVcs();
+    if (!vcs) return null;
+    const r = vcs.stampDivergence(root, stamp, { timeout: STATE_FRESHNESS_VCS_TIMEOUT_MS });
+    return r.ok ? `${r.value.left}\t${r.value.right}` : null;
   } catch (e) {
     return null;
   }
 }
 
 /**
- * Pure function: parse `git rev-list --left-right --count A...B` output
- * ("<left>\t<right>"). Returns { left, right } as non-negative integers, or
- * null when text isn't a matching string (covers null, '', 'garbage', '1',
- * 'a\tb', '\t', and any other unparseable shape).
+ * Pure function: parse readStateHeadDivergence() output ("<left>\t<right>").
+ * Returns { left, right } as non-negative integers, or null when text isn't a
+ * matching string (covers null, '', 'garbage', '1', 'a\tb', '\t', and any
+ * other unparseable shape).
  */
-function parseRevListCounts(text) {
+function parseDivergenceCounts(text) {
   if (typeof text !== 'string') return null;
   const m = text.match(/^(\d+)\s+(\d+)\s*$/);
   if (!m) return null;
@@ -1262,19 +1253,18 @@ function parseRevListCounts(text) {
  *
  * Order (each failure returns immediately, no further work):
  *   a. hash fence — malformed/absent stamp never reaches a spawn
- *   b. repo pinning — root must own its own .git (mirrors projectOwnsItsRepo
- *      in src/state.cts: a filesystem-identity check, not a --show-toplevel
- *      string compare, which is unreliable on macOS /private/var and Windows
- *      8.3 paths). Costs no subprocess.
- *   c. sub_repos guard — a planning.sub_repos workspace's outer HEAD never
+ *   b. checkout pinning — root must hold its own checkout database (mirrors
+ *      the project-owns-its-checkout check in src/state.cts: a filesystem
+ *      check, not a `fossil info` string compare). Costs no subprocess.
+ *   c. sub_repos guard — a planning.sub_repos workspace's outer checkout never
  *      advances when code lands in nested children, so a "fresh" answer here
  *      would be a confident lie. Costs no subprocess.
- *   d. one bounded git spawn: rev-list --left-right --count answers ancestry
- *      and distance together. left > 0 means the stamp is not an ancestor of
- *      HEAD (reset/rebase/force-push) -> unknown, never "fresh".
+ *   d. one bounded fossil spawn answers ancestry and distance together.
+ *      left > 0 means the stamp is not an ancestor of the checkout's version
+ *      -> unknown, never "fresh".
  */
 function deriveStateFreshness(root, stamp, deps = {}) {
-  const { existsSync = fs.existsSync, readConfig = readGsdConfig, readCounts = readStateHeadCommits } = deps;
+  const { existsSync = fs.existsSync, readConfig = readGsdConfig, readCounts = readStateHeadDivergence } = deps;
 
   const raw = typeof stamp === 'string' ? stamp.trim() : '';
   const valid = STATE_HEAD_HASH_RE.test(raw);
@@ -1283,7 +1273,7 @@ function deriveStateFreshness(root, stamp, deps = {}) {
   if (!valid || !root) return nullResult;
 
   try {
-    if (!existsSync(path.join(root, '.git'))) return nullResult;
+    if (!CHECKOUT_DB_NAMES.some((name) => existsSync(path.join(root, name)))) return nullResult;
   } catch (e) {
     return nullResult;
   }
@@ -1296,7 +1286,7 @@ function deriveStateFreshness(root, stamp, deps = {}) {
     return nullResult;
   }
 
-  const counts = parseRevListCounts(readCounts(root, raw));
+  const counts = parseDivergenceCounts(readCounts(root, raw));
   if (!counts || counts.left > 0) return nullResult;
 
   return { state_head, commits_behind: counts.right, commit_stale: counts.right > 0 };
@@ -1498,7 +1488,7 @@ function runStatusline() {
     // points duplicated this resolution byte-for-byte; one copy is what keeps
     // a new key from reaching only one of them.
     let lastCmdSuffix = '';
-    let gitSuffix = '';
+    let vcsSuffix = '';
     const options = resolveStatuslineOptions(cfg);
     try {
       if (options.showLastCommand) {
@@ -1509,15 +1499,15 @@ function runStatusline() {
         }
       }
       if (options.showGit) {
-        gitSuffix = buildGitSegment(parseGitStatus(readGitStatus(dir)));
+        vcsSuffix = buildVcsSegment(parseVcsStatus(readVcsStatus(dir)));
       }
     } catch (e) {
-      // Never break the statusline on config/transcript/git errors
+      // Never break the statusline on config/transcript/fossil errors
     }
 
     // #2734: readGsdState is inside `if (!task)` deliberately — when a todo
     // task is in flight the GSD-state segment is not rendered, so spending a
-    // freshness git spawn here would spend a subprocess on discarded output.
+    // freshness fossil spawn here would spend a subprocess on discarded output.
     if (!task) {
       const state = readGsdState(dir, { stateFreshness: options.showStateFreshness, sessionId: session }) || {};
       gsdStateStr = options.stateFormat === 'compact'
@@ -1533,7 +1523,7 @@ function runStatusline() {
         ? `\x1b[2m${gsdStateStr}\x1b[0m`
         : null;
 
-    process.stdout.write(composeStatusline({ gsdUpdate, model, ctx, middle, dirname, lastCmdSuffix, gitSuffix, position: options.position }));
+    process.stdout.write(composeStatusline({ gsdUpdate, model, ctx, middle, dirname, lastCmdSuffix, vcsSuffix, position: options.position }));
   } catch (e) {
     // Silent fail - don't break statusline on parse errors
   }
@@ -1552,7 +1542,7 @@ function runStatusline() {
  * @param {string|null} [opts.middle=null]  - middle segment (todo task or GSD state), null = absent
  * @param {string} opts.dirname             - project directory basename (dim styling applied here)
  * @param {string} [opts.lastCmdSuffix='']  - last-command suffix, e.g. ' │ last: /foo'
- * @param {string} [opts.gitSuffix='']      - git branch/status segment, e.g. ' │ main✓' (after dirname)
+ * @param {string} [opts.vcsSuffix='']      - checkout branch/status segment, e.g. ' │ trunk✓' (after dirname)
  * @param {'end'|'front'} [opts.position='end']
  *   - 'end'   (default): ctx appended after dirname — preserved byte-for-byte
  *   - 'front': ctx immediately after model name so the meter stays visible in narrow terminals
@@ -1568,7 +1558,7 @@ function composeStatusline({
   middle = null,
   dirname,
   lastCmdSuffix = '',
-  gitSuffix = '',
+  vcsSuffix = '',
   position = 'end',
 } = {}) {
   const modelSeg = `\x1b[2m${model}\x1b[0m`;
@@ -1577,12 +1567,12 @@ function composeStatusline({
   const pos = position === 'front' ? 'front' : 'end';
 
   if (pos === 'front') {
-    if (middle) return `${gsdUpdate}${modelSeg}${ctx} │ ${middle} │ ${dirSeg}${gitSuffix}${lastCmdSuffix}`;
-    return `${gsdUpdate}${modelSeg}${ctx} │ ${dirSeg}${gitSuffix}${lastCmdSuffix}`;
+    if (middle) return `${gsdUpdate}${modelSeg}${ctx} │ ${middle} │ ${dirSeg}${vcsSuffix}${lastCmdSuffix}`;
+    return `${gsdUpdate}${modelSeg}${ctx} │ ${dirSeg}${vcsSuffix}${lastCmdSuffix}`;
   }
   // 'end' — preserved byte-for-byte relative to original inline templates
-  if (middle) return `${gsdUpdate}${modelSeg} │ ${middle} │ ${dirSeg}${gitSuffix}${ctx}${lastCmdSuffix}`;
-  return `${gsdUpdate}${modelSeg} │ ${dirSeg}${gitSuffix}${ctx}${lastCmdSuffix}`;
+  if (middle) return `${gsdUpdate}${modelSeg} │ ${middle} │ ${dirSeg}${vcsSuffix}${ctx}${lastCmdSuffix}`;
+  return `${gsdUpdate}${modelSeg} │ ${dirSeg}${vcsSuffix}${ctx}${lastCmdSuffix}`;
 }
 
 function isInstalledAheadOfLatest(installed, latest) {
@@ -1626,15 +1616,15 @@ module.exports = {
   contextTokenSuffix,
   shortGsdStatus, formatGsdStateCompact,
   compactModelName,
-  readGitStatus, parseGitStatus, buildGitSegment,
+  readVcsStatus, parseVcsStatus, buildVcsSegment,
   STATE_HEAD_ADVISORY_COMMITS, isValidStateHeadStamp,
-  readStateHeadCommits, parseRevListCounts, deriveStateFreshness,
+  readStateHeadDivergence, parseDivergenceCounts, deriveStateFreshness,
   formatStateFreshness, resolveStatuslineOptions,
   renderBracketPhaseDisplay, renderBracketMilestoneDisplay,
   isAutoCompactDisabled, AUTO_COMPACT_DISABLE_ENV_KEYS, AUTO_COMPACT_ENV_TRUTHY,
   resolveAutoCompactThreshold, contextMeter, SETTINGS_FILE_MAX_BYTES,
   parseAutoCompactWindowEnv, canonicalModelKey, isAutoCompactWindowValue,
-  GIT_STATUS_TIMEOUT_MS,
+  VCS_STATUS_TIMEOUT_MS, CHECKOUT_DB_NAMES,
   // #6797: the inline follower of the store's handoff grammar (registered for the parity guard).
   readHandoffs, classifyHandoffName, isOwnHandoff, sanitizeSessionId, resolveSessionId,
   SESSION_ENV_KEYS, HANDOFF_MAX_BYTES, HANDOFF_ENTRY_CAP,
@@ -1654,7 +1644,7 @@ function renderStatusline(data) {
   // duplicated this resolution byte-for-byte; one copy is what keeps a new
   // key from reaching only one of them.
   let lastCmdSuffix = '';
-  let gitSuffix = '';
+  let vcsSuffix = '';
   let options = {
     showLastCommand: false,
     position: 'end',
@@ -1674,7 +1664,7 @@ function renderStatusline(data) {
       }
     }
     if (options.showGit) {
-      gitSuffix = buildGitSegment(parseGitStatus(readGitStatus(dir)));
+      vcsSuffix = buildVcsSegment(parseVcsStatus(readVcsStatus(dir)));
     }
   } catch (e) { /* swallow */ }
 
@@ -1683,7 +1673,7 @@ function renderStatusline(data) {
     ? formatGsdStateCompact(state, options)
     : formatGsdState(state, options);
   const middle = gsdStateStr ? `\x1b[2m${gsdStateStr}\x1b[0m` : null;
-  return composeStatusline({ model, ctx: '', middle, dirname, lastCmdSuffix, gitSuffix, position: options.position });
+  return composeStatusline({ model, ctx: '', middle, dirname, lastCmdSuffix, vcsSuffix, position: options.position });
 }
 
 module.exports.renderStatusline = renderStatusline;

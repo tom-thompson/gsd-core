@@ -8,7 +8,7 @@
 
 ## What workstreams are
 
-A workstream is an isolated planning context within a single codebase. Each workstream gets its own `.planning/workstreams/<name>/` subtree containing independent `STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md`, and `phases/` directories. The codebase itself — source code, git history, and branches — is shared across all workstreams.
+A workstream is an isolated planning context within a single codebase. Each workstream gets its own `.planning/workstreams/<name>/` subtree containing independent `STATE.md`, `ROADMAP.md`, `REQUIREMENTS.md`, and `phases/` directories. The codebase itself — source code, Fossil history, and branches — is shared across all workstreams.
 
 ```
 .planning/
@@ -140,15 +140,15 @@ If you need to run one command against a specific workstream without changing yo
 
 Choose workstreams when:
 
-- All the work lives in the **same repository** and shares the same git history
+- All the work lives in the **same repository** and shares the same Fossil history
 - You want to plan or discuss different concern areas (API, UI, infra) **concurrently** without one workstream's `STATE.md` overwriting another's
 - You do not need a separate branch per workstream at creation time (though you can branch as normal within each workstream's execution)
-- The overhead of creating full git worktrees is not justified by the isolation you need
+- The overhead of opening separate Fossil checkouts is not justified by the isolation you need
 
 Choose [workspaces](isolate-work-with-workspaces.md) instead when:
 
 - You are working across **multiple repositories** (e.g., `hr-ui` and `ZeymoAPI`)
-- You need the isolation of a **separate git worktree** or clone per feature — fully independent branches, lock files, and build artefacts
+- You need the isolation of a **separate Fossil checkout** or clone per feature — fully independent branches, lock files, and build artefacts
 - You want to run `/gsd-new-project` independently in each workspace with a wholly separate `.planning/` root, not a subdirectory of the main repo's `.planning/`
 
 ---

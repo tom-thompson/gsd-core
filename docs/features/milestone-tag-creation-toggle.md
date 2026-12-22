@@ -6,11 +6,11 @@ group: v1.42.1 Features
 
 **Command:** `/gsd-complete-milestone`
 
-**Config key:** `git.create_tag`
+**Config key:** `vcs.create_tag`
 
-**Purpose:** Let projects with external release automation complete milestones without creating local git tags.
+**Purpose:** Let projects with external release automation complete milestones without creating Fossil tags.
 
-**Behavior:** `git.create_tag: false` skips milestone tag creation. The workflow still updates milestone artifacts and state.
+**Behavior:** `vcs.create_tag: false` skips milestone tag creation (otherwise the milestone tag is added to the current check-in with `gsd-tools vcs tag`, i.e. `fossil tag add`). The workflow still updates milestone artifacts and state.
 
 **Requirements:**
 - REQ-MILESTONE-TAG-01: Missing config MUST preserve automatic tag creation.

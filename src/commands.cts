@@ -9,10 +9,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { normalizeEol } from './text-lines.cjs';
-import { execGit, GIT_LOCATION_ENV_VARS, platformWriteSync, platformReadSync, platformEnsureDir, isSpawnTimeout, retryRenameSync } from './shell-command-projection.cjs';
+import { platformWriteSync, platformReadSync, platformEnsureDir, retryRenameSync } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
+import { resolveBaseBranch } from './vcs-default-branch.cjs';
 import { escapeRegex } from './pattern.cjs';
 import { advisorHostModifiers } from './session-advisor.cjs';
-import { commitTimeoutMs } from './git-commit-timeout.cjs';
+import { commitTimeoutMs } from './vcs-commit-timeout.cjs';
 import { stripInsertedMarker } from './phase-entry-grammar.cjs';
 import { recordManifestFileHashes, tryFileHash, type RewrittenFile } from './install-manifest-record.cjs';
 import { locateFrontmatterFence, type LocateFrontmatterFenceOptions } from './frontmatter-fence.cjs';
@@ -27,7 +29,7 @@ const { output, ERROR_REASON } = ioMod;
 const error: typeof ioMod.error = ioMod.error;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import configLoaderMod = require('./config-loader.cjs');
-const { loadConfig, isGitIgnored } = configLoaderMod;
+const { loadConfig, isVcsIgnored } = configLoaderMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import coreUtilsMod = require('./core-utils.cjs');
 const { toPosixPath, generateSlugInternal, extractOneLinerFromBody } = coreUtilsMod;
@@ -200,7 +202,7 @@ interface CommitToSubrepoRepoResult {
   files: string[];
   reason?: string;
   error?: string;
-  /** #3886: true when the repo's git commit was timeout-killed (reason commit_timeout). */
+  /** #3886: true when the repo's fossil commit was timeout-killed (reason commit_timeout). */
   timed_out?: boolean;
 }
 
@@ -1597,7 +1599,7 @@ function detectPhaseNumberFromFiles(files: string[] | undefined): string | null 
   // name. extractPhaseToken owns the project-code-aware token read.
   for (const file of files) {
     const norm = String(file).replace(/\\/g, '/').replace(/^\.\//, '');
-    // #6912: git reads `phases//01-x`, `phases/./01-x` and `phases/../phases/01-x` as `phases/01-x`, so the
+    // #6912: a VCS reads `phases//01-x`, `phases/./01-x` and `phases/../phases/01-x` as `phases/01-x`, so the
     // path is collapsed here, once; the loop bound below still leaves a trailing `phases/` with no phase
     // directory to resolve.
     const segments = path.posix.normalize(norm).split('/').filter(Boolean);
@@ -1675,19 +1677,19 @@ function resolvePhaseCommitDocsOverride(config: Record<string, unknown>, phaseNu
  * `phase_commit_docs.<phase-id>` (tier 1, resolved HERE because this call site
  * is the one place that knows the phase — see 40-design.md "Rejected" §1: NOT
  * inside `loadConfig`, which has no phase context and is called by nearly every
- * command), then the pre-existing explicit `commit_docs` (tier 2), `.gitignore`
- * auto-detect (tier 3), and manifest default (tier 4). Tiers 2-4 are byte-for-
+ * command), then the pre-existing explicit `commit_docs` (tier 2), Fossil
+ * ignore-glob auto-detect (tier 3; source and reason keep their `gitignore` names), and manifest default (tier 4). Tiers 2-4 are byte-for-
  * behaviour identical to the pre-#3587 inline checks (epic #2292 AC4): when no
  * phase override applies, `resolved` matches exactly what those checks computed
  * and `source` merely labels which of the three decided it.
  *
  * `isPlanningGitIgnored` is a thunk, not a plain boolean, so the pre-existing
  * short-circuit is preserved byte-for-behaviour: the original inline checks
- * only ever ran `isGitIgnored` (a real `git check-ignore` subprocess) when
+ * only ever ran `isVcsIgnored` (a fossil ignore-glob read) when
  * `commit_docs` was truthy, and a phase override or an explicit `commit_docs:
  * false` must keep skipping that call entirely, not just its result. Passing
  * a thunk also keeps this function pure and directly property-testable
- * (test matrix F1) without spawning git.
+ * (test matrix F1) without spawning fossil.
  */
 function resolveCommitDocsPolicy(
   config: Record<string, unknown>,
@@ -1713,346 +1715,95 @@ const COMMIT_DOCS_SKIP_REASON: Record<Exclude<CommitDocsSource, 'default'>, stri
   gitignore: 'skipped_gitignored',
 };
 
-type DeclaredRemoval = { path: string; mode: string; sha: string };
 type StagingFailure = { file: string; error: string; timed_out: boolean };
 
-// #4208 review: the declared-removal staging lifted out of cmdCommit, which was
-// already a critical-risk hotspot before this flag existed. Pure motion -- the
-// classification, canonicalisation and entry recording below are unchanged; only
-// the two accumulators are local names that the caller merges. `removedPathspec`
-// is what joins the commit's pathspec; `removedEntries` is what the caller's
-// rollback and its no-change exits restore from.
-function stageDeclaredRemovals(cwd: string, removedDeclared: string[]): {
-  removedEntries: DeclaredRemoval[];
-  removedPathspec: string[];
-  failures: StagingFailure[];
-} {
-  const failures: StagingFailure[] = [];
-  const removedPathspec: string[] = [];
-  // #4208: caller-declared removals. The #2014 guard above skips a missing
-  // `--files` entry because the filesystem cannot tell "moved away" from "not
-  // written yet" — only the caller can. `--files-removed` is where the caller
-  // says it: every tracked path it names that is absent from disk is staged as
-  // a deletion and joins the commit pathspec, so a move is recorded at file
-  // granularity without a directory entry that also sweeps in whatever else
-  // happens to sit in that directory (a concurrent session's uncommitted todo,
-  // in the motivating execute-phase sweep). `--files` keeps its skip-if-missing
-  // contract untouched: the two lists are disjoint by construction and only the
-  // caller populates the second.
-  //
-  // An entry may name a file or a directory. `git ls-files` resolves both the
-  // same way — a file matches itself, a directory its tracked descendants —
-  // and the subsequent absent-from-disk filter is what makes the directory
-  // form precise: a tracked file that is still present is NOT a removal and is
-  // never touched, and an untracked file under the directory is invisible to
-  // `ls-files` in the first place. So `--files-removed .planning/phases/`
-  // after an archival `mv` stages exactly the moved-away tracked files.
-  //
-  // A FILE entry that is still present on disk contradicts the declaration
-  // and fails closed as a staging failure rather than being reinterpreted:
-  // staging a deletion of a present file would commit a removal git then
-  // reports as untracked — #2014's failure from the other side. A path that
-  // was never tracked is a no-op (a todo created and moved within the same
-  // phase has nothing to remove) rather than an error.
-  //
-  // `-z` keeps `core.quotePath` from octal-escaping non-ASCII names — the
-  // same trap the assume-unchanged probe below documents for `ls-files -v`.
-  //
-  // Presence is `lstat`, never `stat` / `existsSync`: both of those FOLLOW a
-  // symlink, so a tracked link whose target is gone reads as absent, gets its
-  // index entry removed, and the worktree still holds the link — the commit
-  // then finds no difference against HEAD, reports `nothing_to_commit`, and
-  // leaves the deletion staged (driven at review). To git a symlink is a
-  // tracked path in its own right; presence means the link, not its target.
-  //
-  // "Tracked" is the index UNION HEAD. The index alone misses a deletion the
-  // caller already staged (`git rm` before this call): the entry is gone from
-  // the index, so `ls-files` never lists it, it never reaches the pathspec,
-  // and a removal-only call reports `nothing_to_commit` with the deletion
-  // still staged (driven at review). HEAD still has it, and `rm --cached
-  // --ignore-unmatch` on an already-removed entry is a no-op, so the union
-  // costs nothing on the ordinary path. On an unborn HEAD the union is
-  // index-only, and an absent index-only path is unstaged but never joins the
-  // pathspec: a root commit has no parent to delete it from, and naming it
-  // makes `git commit` refuse with "pathspec did not match" (driven).
-  //
-  // Only ENOENT / ENOTDIR establish absence. Any other `lstat` error (EPERM,
-  // EIO) is not "the caller removed this" and fails closed as a staging
-  // failure rather than staging a deletion of a path that may well exist.
-  //
-  // And absence alone does not establish REMOVAL (#4208 review). Some index
-  // entries are absent from the worktree BY DESIGN, and `lstat` cannot tell
-  // them from a path the caller moved away: a submodule gitlink (mode
-  // `160000`) whose directory was deleted by hand — `git ls-files` lists it
-  // like any file, and `rm --cached` would detach the submodule with no
-  // `.gitmodules` cleanup; a `--skip-worktree` path, which a cone-mode sparse
-  // checkout never materialises at all, so a directory entry over a
-  // sparse-excluded tree would drop that whole tree from the index; an
-  // `--assume-unchanged` path, whose worktree state git itself does not
-  // consult; an unmerged entry. So the index listing carries each entry's
-  // `ls-files -v` tag, mode and stage alongside the path, and only a plain
-  // cached (`H`), stage-0, non-gitlink entry is a removal candidate. Every
-  // other state is "not this call's removal to make": under a directory
-  // entry it is left alone, exactly like a present file; named directly it
-  // contradicts the declaration and fails closed, naming the state. The
-  // domain this enumeration covers is what `ls-files -v -s` can emit for an
-  // index entry — tags `H`/`S`/`M`/`h` (the `R`/`C`/`K`/`?` letters belong to
-  // the `-d`/`-m`/`-k`/`-o` listing modes, never a bare `-s`), modes
-  // `100644`/`100755`/`120000` (a symlink is a candidate; presence is the
-  // link) /`160000`, and `040000` only under `--sparse`, which is not passed.
-  // The same `-v` read the assume-unchanged probe below performs for the
-  // ADDITION side, applied here to the removal side.
-  type IndexEntry = { tag: string; mode: string; sha: string; stage: string };
-  // The empty blob under SHA-1 and SHA-256 object formats — intent-to-add's tell.
-  const EMPTY_BLOBS = new Set(['e69de29bb2d1d6434b8b29ae775ad8c2e48c5391', '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813']);
-  // A PATH FROM THE INDEX IS NOT A PATHSPEC. `git rm`, `ls-files` and friends
-  // parse their operands as pathspecs, so a tracked file literally named
-  // `.planning/*.md` GLOBS when handed back to git: driven, `rm --cached` on it
-  // also removed `peer.md` and `stays.md`, and only the declared entry was
-  // recorded — so the rollback restored one of three and the other two rode out
-  // as undisclosed staged deletions. The magic-prefix twin is quieter still: a
-  // file named `:(literal)mine` has its prefix PARSED, so the rm matches nothing,
-  // exits 0, and the entry silently survives a removal this call then claims.
-  // `:(literal)` disables every other magic, including globbing, so the operand
-  // means the file it names.
-  const lit = (p: string): string => `:(literal)${p}`;
-  const notARemoval = (e: IndexEntry): string | null => {
-    if (e.mode === '160000') return 'a submodule gitlink, not a file';
-    if (e.tag === 'S') return 'skip-worktree (sparse-checkout): absent by checkout, not removed';
-    if (e.tag === 'h') return 'assume-unchanged: git does not consult its worktree state';
-    if (e.stage !== '0') return 'an unmerged index entry';
-    if (e.tag !== 'H') return `index state '${e.tag}'`;
-    return null;
-  };
-  const lstatState = (p: string): 'present' | 'absent' | NodeJS.ErrnoException => {
-    try {
-      fs.lstatSync(p);
-      return 'present';
-    } catch (e) {
-      const err = e as NodeJS.ErrnoException;
-      return err.code === 'ENOENT' || err.code === 'ENOTDIR' ? 'absent' : err;
+/** A failed VcsResult as a staging failure for `file`. */
+function vcsStagingFailure(file: string, r: { ok: false; reason: string; indeterminate: boolean }): StagingFailure {
+  return { file, error: r.reason, timed_out: vcs.isTimeout(r) };
+}
+
+/**
+ * `p` (absolute, `./x`, trailing slash, symlinked spelling) as a forward-slash
+ * path relative to the checkout root `root`. Canonical form: realpath of the
+ * longest existing prefix with the absent tail re-appended, since a declared
+ * removal is usually absent and macOS `/var` is `/private/var`.
+ */
+function checkoutRelative(root: string, p: string): string {
+  const canon = (q: string): string => {
+    let cur = path.resolve(root, q); const tail: string[] = [];
+    for (;;) {
+      try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { /* absent: climb */ }
+      const parent = path.dirname(cur);
+      if (parent === cur) return path.join(cur, ...tail);
+      tail.unshift(path.basename(cur)); cur = parent;
     }
   };
-  // `rev-parse -q --verify HEAD` exits 1 both for an unborn HEAD and for a
-  // spawn timeout (`execGit` collapses one to `exitCode: 1`). Only a probe that
-  // actually answered may downgrade the union to index-only; an unanswered one
-  // fails closed, because silently dropping the HEAD half re-opens the
-  // pre-staged-deletion omission this union exists to close.
-  let headExists = false;
-  let headProbeFailure: { error: string; timed_out: boolean } | null = null;
-  if (removedDeclared.length > 0) {
-    const headProbe = execGit(['rev-parse', '-q', '--verify', 'HEAD'], { cwd });
-    if (headProbe.exitCode === 0) {
-      headExists = true;
-    } else if (isSpawnTimeout(headProbe) || headProbe.error !== null) {
-      headProbeFailure = { error: headProbe.stderr || headProbe.stdout || 'HEAD probe failed', timed_out: isSpawnTimeout(headProbe) };
-    }
+  return path.relative(canon('.'), canon(p)).split(path.sep).join('/');
+}
+
+function lstatState(p: string): 'present' | 'absent' | NodeJS.ErrnoException {
+  try {
+    fs.lstatSync(p);
+    return 'present';
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException;
+    return err.code === 'ENOENT' || err.code === 'ENOTDIR' ? 'absent' : err;
   }
-  // Every index entry this call removes, recorded BEFORE the `rm --cached`
-  // so the rollback below can put it back exactly — mode and blob — with
-  // `update-index --cacheinfo`. `git reset -- <path>` cannot do that: it
-  // restores from HEAD, which does not exist on an unborn branch (so a root
-  // commit's failed call used to leave every earlier removal unstaged, in
-  // violation of the only-what-THIS-call-staged invariant above) and which
-  // is not what the index held when the caller had pre-staged a modified
-  // blob at that path. Recording the entry answers both without putting the
-  // path on the commit pathspec, where an unborn HEAD makes `git commit`
-  // refuse it (driven; see the union note above).
-  const removedEntries: Array<{ path: string; mode: string; sha: string }> = [];
+}
+
+/**
+ * #4208 (Fossil): plan the caller-declared removals without mutating anything.
+ * `--files` skips a missing path (#2014: the filesystem cannot tell "moved away"
+ * from "not written yet"); `--files-removed` is where the caller says it. An
+ * entry names a file or a directory: every managed path at or under it that is
+ * absent from disk (lstat, so a dangling symlink is present) is forgotten and
+ * joins the commit; a present path is left alone; a never-managed path is a
+ * no-op. A present FILE entry contradicts the declaration and fails closed.
+ * A path added but never committed is only forgotten: history has nothing to
+ * delete, and naming it would make the commit refuse an unknown file.
+ */
+function planDeclaredRemovals(
+  root: string,
+  removedDeclared: string[],
+  managed: vcs.VcsResult<string[]> | null,
+  pending: Map<string, string>,
+): { toForget: string[]; toCommit: string[]; failures: StagingFailure[] } {
+  const toForget: string[] = [];
+  const toCommit: string[] = [];
+  const failures: StagingFailure[] = [];
   for (const entry of removedDeclared) {
-    if (headProbeFailure !== null) {
-      failures.push({ file: entry, ...headProbeFailure });
+    if (managed === null || !managed.ok) {
+      failures.push(managed && !managed.ok ? vcsStagingFailure(entry, managed) : { file: entry, error: 'managed-file listing unavailable', timed_out: false });
       continue;
     }
-    // `-v -s`: tag, mode, blob, stage and path per record — see notARemoval.
-    // `lit` here too: the caller's declared entry is a PATH, not a glob —
-    // that is `--files-removed`'s whole contract — and :(literal) still
-    // resolves a directory to its descendants (driven), so the directory form
-    // is unaffected while a file literally named `*.md` or `:(literal)x` means
-    // itself.
-    const listed = execGit(['ls-files', '-v', '-s', '-z', '--', lit(entry)], { cwd });
-    if (listed.exitCode !== 0) {
-      failures.push({
-        file: entry,
-        error: listed.stderr || listed.stdout,
-        timed_out: isSpawnTimeout(listed),
-      });
-      continue;
-    }
-    const indexed = new Map<string, IndexEntry>();
-    let unparseable: string | null = null;
-    for (const rec of listed.stdout.split('\0').filter(Boolean)) {
-      const m = /^(\S) (\d{6}) ([0-9a-f]+) ([0-3])\t([\s\S]+)$/.exec(rec);
-      if (m === null) { unparseable = rec; break; }
-      indexed.set(m[5], { tag: m[1], mode: m[2], sha: m[3], stage: m[4] });
-    }
-    if (unparseable !== null) {
-      // A record this code cannot read is not a path it may remove.
-      failures.push({ file: entry, error: `unparseable ls-files record: ${unparseable}`, timed_out: false });
-      continue;
-    }
-    const tracked = new Set(indexed.keys());
-    // Does the entry name THIS tracked path itself (the caller declared a
-    // FILE removed) or a directory above it? Decided on RESOLVED paths, never
-    // on the strings: `ls-files` prints cwd-relative paths, and a caller may
-    // pass an absolute path, `./x`, a trailing slash, or run under `--cwd`,
-    // any of which fails a string compare and would silently take the
-    // directory polarity — a directly named gitlink then SKIPS instead of
-    // refusing (found by the round's review, driven with an absolute path).
-    const entryAbs = path.resolve(cwd, entry);
-    const entryRel = path.relative(cwd, entryAbs).split(path.sep).join('/');
-    // Canonical form: realpath of the longest EXISTING prefix, with the absent
-    // tail re-appended. The declared path is usually absent (that is the
-    // point), and `process.cwd()` returns the real path where the caller may
-    // hold a symlinked spelling — macOS `/var` → `/private/var` is the live
-    // instance (CI, this PR's own test) — so a resolve-only compare still
-    // took the directory polarity there.
-    const canon = (p: string): string => {
-      let cur = path.resolve(cwd, p); const tail: string[] = [];
-      for (;;) {
-        try { return path.join(fs.realpathSync.native(cur), ...tail); } catch { /* absent: climb */ }
-        const parent = path.dirname(cur);
-        if (parent === cur) return path.join(cur, ...tail);
-        tail.unshift(path.basename(cur)); cur = parent;
-      }
-    };
-    const namesItself = (p: string): boolean => p === entryRel || path.resolve(cwd, p) === entryAbs || canon(p) === canon(entry);
-    const inHeadPaths = new Set<string>();
-    if (headExists) {
-      const inHead = execGit(['ls-tree', '-r', '-z', '--name-only', 'HEAD', '--', lit(entry)], { cwd });
-      if (inHead.exitCode !== 0) {
-        failures.push({
-          file: entry,
-          error: inHead.stderr || inHead.stdout,
-          timed_out: isSpawnTimeout(inHead),
-        });
-        continue;
-      }
-      for (const p of inHead.stdout.split('\0').filter(Boolean)) { tracked.add(p); inHeadPaths.add(p); }
-    }
-    if (tracked.size === 0) continue;
-    const entryState = lstatState(path.resolve(cwd, entry));
+    const rel = checkoutRelative(root, entry);
+    const entryState = lstatState(path.resolve(root, rel));
     if (entryState !== 'present' && entryState !== 'absent') {
       failures.push({ file: entry, error: `lstat ${entryState.code ?? ''}: ${entryState.message}`, timed_out: false });
       continue;
     }
-    let entryIsDirectory = false;
     if (entryState === 'present') {
-      try { entryIsDirectory = fs.lstatSync(path.resolve(cwd, entry)).isDirectory(); } catch { /* raced away: treat as a present non-directory below */ }
-    }
-    if (entryState === 'present' && !entryIsDirectory) {
-      // A present non-directory entry (a file, or ANY symlink — a link to a
-      // directory is still one tracked path) contradicts the declaration.
-      failures.push({
-        file: entry,
-        error: `declared in --files-removed but still present on disk: ${entry}`,
-        timed_out: false,
-      });
-      continue;
-    }
-    for (const trackedPath of tracked) {
-      const indexEntry = indexed.get(trackedPath);
-      let reason = indexEntry === undefined ? null : notARemoval(indexEntry);
-      // Intent-to-add (`git add -N`) renders as a plain `H 100644 <empty
-      // blob> 0` — the flag is not in the listing — yet nothing tracked exists
-      // to remove, and a rollback via `--cacheinfo` cannot restore the flag.
-      // It is the one state whose blob is the empty blob, whose path is not in
-      // HEAD, and which `diff --cached` treats as absent from the index; an
-      // ordinary staged empty file shows there as added. Three probes, on the
-      // rare empty-blob path only.
-      if (reason === null && indexEntry !== undefined && EMPTY_BLOBS.has(indexEntry.sha) && !inHeadPaths.has(trackedPath)) {
-        const cached = execGit(['diff', '--cached', '--name-only', '-z', '--', lit(trackedPath)], { cwd });
-        if (cached.exitCode === 0 && cached.stdout.split('\0').filter(Boolean).length === 0) reason = 'an intent-to-add entry (git add -N), not tracked content';
-      }
-      if (reason !== null) {
-        if (namesItself(trackedPath)) {
-          failures.push({
-            file: entry,
-            error: `declared in --files-removed but is ${reason}: ${trackedPath}`,
-            timed_out: false,
-          });
-        }
+      let isDir = false;
+      try { isDir = fs.lstatSync(path.resolve(root, rel)).isDirectory(); } catch { /* raced away */ }
+      if (!isDir) {
+        failures.push({ file: entry, error: `declared in --files-removed but still present on disk: ${entry}`, timed_out: false });
         continue;
       }
-      const state = lstatState(path.resolve(cwd, trackedPath));
+    }
+    const under = managed.value.filter(p => rel === '' || p === rel || p.startsWith(`${rel}/`)); // allow-handrolled-containment: selecting fossil-listed checkout paths under a declared entry, not a safety decision
+    for (const p of under) {
+      const state = lstatState(path.resolve(root, p));
       if (state === 'present') continue;
       if (state !== 'absent') {
-        failures.push({ file: trackedPath, error: `lstat ${state.code ?? ''}: ${state.message}`, timed_out: false });
+        failures.push({ file: p, error: `lstat ${state.code ?? ''}: ${state.message}`, timed_out: false });
         continue;
       }
-      // A HEAD-only path (the caller already `git rm`'d it) has no index entry
-      // to record or restore; the `rm` below is then a no-op.
-      // READ the entry before the mutation, RECORD it only after the mutation
-      // SUCCEEDS. The read must precede (the rm is what destroys the mode/blob
-      // the restore needs); the record must not, because `removedEntries` is
-      // the set this call claims to have staged. Recording ahead of the rm made
-      // a FAILED rm — a stale `index.lock` is the driven case — contribute an
-      // entry the rollback then reported as "still staged in the index" when
-      // nothing had been staged at all: a false disclosure, the mirror of the
-      // silent one the disclosure was added to fix.
-      const recordable = indexEntry !== undefined
-        ? { path: trackedPath, mode: indexEntry.mode, sha: indexEntry.sha }
-        : null;
-      // `--ignore-unmatch` makes "no such index entry" a success, so a non-zero
-      // exit is a real I/O failure — same reading as the default-mode branch.
-      const rmResult = execGit(['rm', '--cached', '--ignore-unmatch', '--', lit(trackedPath)], { cwd });
-      if (rmResult.exitCode === 0) {
-        if (recordable !== null) removedEntries.push(recordable);
-        // Re-check AFTER the index mutation. The absence test and the `rm` are
-        // not atomic, and the scoped `git commit -- <paths>` below reads the
-        // WORKTREE, so a path recreated in between would be committed as its
-        // new content under a message that declared it removed. A reappearance
-        // is a contradiction like any other: staging failure, and the rollback
-        // restores the recorded entry. Narrows the window; does not close it.
-        if (lstatState(path.resolve(cwd, trackedPath)) !== 'absent') {
-          failures.push({
-            file: trackedPath,
-            error: `declared in --files-removed but reappeared on disk: ${trackedPath}`,
-            timed_out: false,
-          });
-          continue;
-        }
-        // Unborn HEAD: nothing to delete FROM, so the path is unstaged only and
-        // never joins the pathspec; its rollback is the recorded entry above.
-        if (headExists) removedPathspec.push(trackedPath);
-      } else {
-        // A NON-ZERO rm is NOT proof the index is untouched. `execGit` collapses
-        // a spawn timeout to a non-zero exit, and a killed `git rm` can already
-        // have written the index — so keying the record on the exit code alone
-        // drops a real mutation on the timeout path (driven: a post-index-change
-        // hook that outlives the timeout leaves `D <path>` staged and reported
-        // nowhere). The exit code answers "did the command succeed", never "did
-        // the index change". ASK THE INDEX instead — three honest arms, and no
-        // arm asserts a state it did not observe.
-        // THE ORIGINAL FAILURE IS PUSHED FIRST. `failures[0]` sets the result's
-        // `reason`, `file`, `error` and timeout classification, so appending the
-        // probe's diagnostic ahead of it renamed the cause: a timed-out rm was
-        // reported as a permission error and lost its `timed_out: true`.
-        failures.push({
-          file: trackedPath,
-          error: rmResult.stderr || rmResult.stdout,
-          timed_out: isSpawnTimeout(rmResult),
-        });
-        if (recordable !== null) {
-          const after = execGit(['ls-files', '-s', '-z', '--', lit(trackedPath)], { cwd });
-          if (after.exitCode !== 0) {
-            // Could not determine. Say so; never silently assume either way.
-            failures.push({
-              file: trackedPath,
-              error: `removal failed and the index state for this path could NOT be determined: ${after.stderr || after.stdout}`,
-              timed_out: isSpawnTimeout(after),
-            });
-          } else if (after.stdout.replace(/\0/g, '').trim() === '') {
-            // The entry is gone: the rm mutated the index before it failed, so
-            // this call owns the removal and must restore/disclose it.
-            removedEntries.push(recordable);
-          }
-          // else: the entry is still there — nothing was staged, nothing to undo.
-        }
-      }
+      if (toForget.includes(p)) continue;
+      toForget.push(p);
+      if (pending.get(p) !== 'ADDED') toCommit.push(p);
     }
   }
-  return { removedEntries, removedPathspec, failures };
+  return { toForget, toCommit, failures };
 }
 
 // The one owner of which paths a commit declares: --files plus --files-removed.
@@ -2062,24 +1813,24 @@ function declaredPaths(files: string[] | undefined, filesRemoved: string[] | und
 
 /**
  * #6043 (ADR-4908 §3): a committing verb commits in the checkout the process
- * runs in. Returns the typed refusal when it cannot: not a git repository, or
+ * runs in. Returns the typed refusal when it cannot: not a Fossil checkout, or
  * `cwd` / a path to commit resolves outside `ctx.worktreeRoot`.
  * `cwd` and the worktree root are compared by realpath; a relative path is
  * resolved lexically against the canonical `cwd`, so a `.planning` symlink
  * inside the worktree stays inside; an absolute path is canonicalized through
  * its nearest existing ancestor directory.
- * A degraded context (git timed out or could not run) makes no claim about the
+ * A degraded context (fossil timed out or could not run) makes no claim about the
  * worktree, so it never refuses.
  */
 function commitRefusal(
   ctx: ProjectContext,
   files: string[] | undefined,
   filesRemoved: string[] | undefined,
-): { reason: 'not_git_repo' | 'outside_worktree'; message: string; skipped?: false } | null {
+): { reason: 'not_checkout' | 'outside_worktree'; message: string; skipped?: false } | null {
   requireProjectContext(ctx, 'commitRefusal');
   const cwd = ctx.projectRoot;
-  if (ctx.provenance.reason === 'not_git_repo') {
-    return { reason: 'not_git_repo', message: `commit refused: ${cwd} is not inside a git repository` };
+  if (ctx.provenance.reason === 'not_checkout') {
+    return { reason: 'not_checkout', message: `commit refused: ${cwd} is not inside a Fossil checkout` };
   }
   if (ctx.provenance.degraded) return null;
   const realOrSelf = (p: string): string => {
@@ -2131,9 +1882,9 @@ function commitRefusal(
 }
 
 /**
- * Declared paths are relative to the project root (where `.planning` lives); git runs in the
+ * Declared paths are relative to the project root (where `.planning` lives); fossil runs in the
  * worktree root. Equal roots (the common layout) leave every path as the caller wrote it; a
- * project nested inside the worktree gets its paths re-based so git sees the same files.
+ * project nested inside the worktree gets its paths re-based so fossil sees the same files.
  */
 function rebaseToWorktree(ctx: ProjectContext, declared: string[] | undefined): string[] | undefined {
   if (!declared) return declared;
@@ -2158,19 +1909,19 @@ function rebaseToWorktree(ctx: ProjectContext, declared: string[] | undefined): 
 /**
  * The one evaluation of "would a commit of these files proceed under commit_docs": shared by
  * cmdCommit and `uat complete-session`'s pre-check so the two cannot diverge. Config and the
- * gitignore probe read the project root (ADR-4908 section 3).
+ * ignore-glob probe read the project root (ADR-4908 section 3).
  */
 function commitDocsPolicyFor(ctx: ProjectContext, config: Record<string, unknown>, files: string[] | undefined): ReturnType<typeof resolveCommitDocsPolicy> {
   return resolveCommitDocsPolicy(
     config,
     detectPhaseNumberFromFiles(files),
-    () => isGitIgnored(ctx, '.planning'),
+    () => isVcsIgnored(ctx, '.planning'),
   );
 }
 
 function cmdCommit(ctx: ProjectContext, message: string | undefined, files: string[] | undefined, raw: boolean, amend: boolean, noVerify: boolean, filesRemoved?: string[]): void {
   requireProjectContext(ctx, 'cmdCommit');
-  // ADR-4908 §3: git and the commit run in worktreeRoot; `.planning` content and config
+  // ADR-4908 §3: fossil and the commit run in worktreeRoot; `.planning` content and config
   // resolve against projectRoot.
   const cwd = ctx.worktreeRoot;
   if (!message && !amend) {
@@ -2189,11 +1940,11 @@ function cmdCommit(ctx: ProjectContext, message: string | undefined, files: stri
   const config = loadConfig(ctx);
 
   // Check commit_docs config — #3587: resolved through the tier 1
-  // (phase_commit_docs.<phase-id>) → tier 2 (commit_docs) → tier 3 (.gitignore)
+  // (phase_commit_docs.<phase-id>) → tier 2 (commit_docs) → tier 3 (ignore-glob)
   // → tier 4 (default) precedence chain; see resolveCommitDocsPolicy above.
   // `skipped: true` is explicit so agent prompts can match on a first-class
   // success signal rather than inferring "skip" from "committed is missing"
-  // and improvising raw git fallbacks (#3678).
+  // and improvising raw VCS fallbacks (#3678).
   // A removal-only commit (--files-removed) still names its phase dir: resolve the tier from
   // both lists.
   const commitDocsPolicy = commitDocsPolicyFor(ctx, config, declaredPaths(files, filesRemoved));
@@ -2212,13 +1963,13 @@ function cmdCommit(ctx: ProjectContext, message: string | undefined, files: stri
   // skip above, so a benign skip is never turned into an error.
   const refusal = commitRefusal(ctx, files, filesRemoved);
   if (refusal) {
-    error(refusal.message, refusal.reason === 'not_git_repo' ? ERROR_REASON.COMMIT_NOT_GIT_REPO : ERROR_REASON.COMMIT_OUTSIDE_WORKTREE, {
+    error(refusal.message, refusal.reason === 'not_checkout' ? ERROR_REASON.COMMIT_NOT_CHECKOUT : ERROR_REASON.COMMIT_OUTSIDE_WORKTREE, {
       committed: false,
       ...(refusal.skipped === false ? { skipped: false } : {}),
       hash: null,
     });
   }
-  // Past the refusal, git sees the declared paths relative to the worktree it runs in.
+  // Past the refusal, fossil sees the declared paths relative to the checkout it runs in.
   files = rebaseToWorktree(ctx, files);
   filesRemoved = rebaseToWorktree(ctx, filesRemoved);
 
@@ -2226,6 +1977,8 @@ function cmdCommit(ctx: ProjectContext, message: string | undefined, files: stri
   // Pre-execution workflows (discuss, plan, research) commit artifacts but the branch
   // was previously only created during execute-phase — too late.
   const branchingStrategy = config['branching_strategy'] as string | undefined;
+  // Set when this commit should create the phase/milestone branch (#1278).
+  let commitBranch: string | null = null;
   if (branchingStrategy && branchingStrategy !== 'none') {
     let branchName: string | null = null;
     // #4055: the phase directory (cwd-relative POSIX path from
@@ -2289,701 +2042,224 @@ function cmdCommit(ctx: ProjectContext, message: string | undefined, files: stri
       }
     }
     if (branchName) {
-      // #4055: state-3 discriminator for the create arm. `rev-parse --verify`
-      // alone cannot distinguish "branch never existed" (create is the #1278
-      // intent) from "branch existed, was merged, then deleted" (the phase is
-      // over — recreating it hijacks the close-out commit onto a resurrected
-      // ref, the #3079 bug #3363 reopened). Both extra conditions come from
-      // the confirmed issue: the create arm may fire only for a phase whose
-      // directory has NO committed history on the current line (a genuinely
-      // new phase) while the caller sits on the resolved base branch.
-      const currentBranch = execGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd });
-      if (currentBranch.exitCode === 0 && currentBranch.stdout.trim() !== branchName) {
-        // #2539/#3079/#3207: two cases the prior (#3079) code collapsed into one.
-        // #1278 intent: CREATE the phase/milestone branch before the FIRST commit
-        // on it so the phase's work accumulates there. #3079/#2539 hazard: never
-        // silently switch an already-checked-out working branch onto a DIFFERENT
-        // EXISTING branch — that resurrects merged-and-deleted phase branches and
-        // silently moves HEAD onto a stale ref (#2539 AC2: an auto-checkout
-        // mid-commit must never happen silently).
-        // Reconciliation (#3207): a brand-new branch has no resurrection target,
-        // so create-and-switch is safe here and is exactly the #1278 intent; an
-        // EXISTING branch is never switched to (the else arm logs + commits in
-        // place). The fresh create is logged so the first phase-scoped commit is
-        // not silent about where the work is landing (#3207 AC3).
-        // #4055: "brand-new" is now VERIFIED, not assumed — see the state-3
-        // guard between the verify and the create below.
-        const verify = execGit(['rev-parse', '--verify', `refs/heads/${branchName}`], { cwd });
-        if (verify.exitCode !== 0) {
-          // Branch does not exist — but absence alone cannot distinguish a
-          // genuinely new phase from a merged-and-deleted one (#4055).
+      // #4055 / #2539 / #3207: create the phase/milestone branch only for a
+      // genuinely new phase committed from the resolved base branch; never
+      // switch onto an EXISTING branch. Fossil never deletes a branch (a merged
+      // one is closed), so "merged and deleted" (#3079) reads as "exists" here.
+      // A probe fossil could not answer creates nothing (#3911). The branch is
+      // created by the commit itself (`commit --branch`), so a commit that
+      // records nothing creates no branch either.
+      const current = vcs.currentBranch(cwd);
+      if (current.ok && current.value !== branchName) {
+        const onBranch = current.value;
+        const exists = vcs.branchExists(cwd, branchName);
+        if (!exists.ok) {
+          process.stderr.write(
+            `Warning: could not tell whether ${branchingStrategy} branch "${branchName}" exists ` +
+            `(${exists.reason}); committing on the current branch "${onBranch}".\n`
+          );
+        } else if (!exists.value) {
           let createBlockReason: string | null = null;
           if (branchingStrategy === 'phase' && phaseDirRelative) {
-            // #4055 residual: searchPhaseInDir's #2237 fail-safe can return an
-            // empty `directory` for ambiguous phase names (leaving
-            // phaseDirRelative null) — there the history half is skipped and
-            // only the base check below guards; shallow clones can also show
-            // an empty probe for old merged phases (depth-sensitive).
-            const history = execGit(
-              ['log', 'HEAD', '--oneline', '--', phaseDirRelative],
-              { cwd },
-            );
-            if (history.exitCode === 0 && history.stdout.trim() !== '') {
-              createBlockReason =
-                'its phase directory already has committed history (the phase is resolved)';
+            const history = vcs.pathHasHistory(cwd, phaseDirRelative);
+            if (!history.ok) {
+              createBlockReason = `the phase directory's history could not be read (${history.reason})`;
+            } else if (history.value) {
+              createBlockReason = 'its phase directory already has committed history (the phase is resolved)';
             }
           }
           if (!createBlockReason) {
-            // The base half of the guard applies to BOTH strategies (it does
-            // not need a directory): a phase/milestone branch is created only
-            // from the resolved base branch. NOTE the milestone arm keeps its
-            // existence-only guard for the HISTORY half — a merged-and-deleted
-            // milestone branch remains resurrectable by an on-base caller
-            // until a milestone-directory derivation exists here (#4055
-            // follow-up candidate).
-            /* eslint-disable @typescript-eslint/no-require-imports */
-            const gitBaseBranch = require('./git-base-branch.cjs') as {
-              resolveBaseBranch: (ctx: ProjectContext) => string;
-            };
-            /* eslint-enable @typescript-eslint/no-require-imports */
-            // git and the base-branch config read run in the worktree root here, as before this took a context.
-            const resolvedBase = gitBaseBranch.resolveBaseBranch(resolveProjectContext(cwd, { explicit: cwd }));
-            if (resolvedBase && resolvedBase !== currentBranch.stdout.trim()) {
+            // The base-branch config read runs in the worktree root here, as before this took a context.
+            const resolvedBase = resolveBaseBranch(resolveProjectContext(cwd, { explicit: cwd }));
+            if (resolvedBase && resolvedBase !== onBranch) {
               createBlockReason =
-                `the current branch "${currentBranch.stdout.trim()}" is not the ` +
+                `the current branch "${onBranch}" is not the ` +
                 `resolved base branch "${resolvedBase}"`;
             }
           }
           if (createBlockReason === null) {
-            // State 1 confirmed: brand-new phase, first phase-scoped commit
-            // from the base branch. CREATE AND SWITCH (the #1278 first-commit
-            // case). checkout -b cannot resurrect anything: the branch was
-            // just verified absent, so it is created fresh at HEAD.
-            const create = execGit(['checkout', '-b', branchName], { cwd });
-            if (create.exitCode === 0) {
-              process.stderr.write(
-                `${branchingStrategy} branch "${branchName}" created; switched to it for this commit.\n`
-              );
-            } else {
-              process.stderr.write(
-                `Warning: could not create ${branchingStrategy} branch "${branchName}" ` +
-                `(${create.stderr.trim()}); committing on the current branch "${currentBranch.stdout.trim()}".\n`
-              );
-            }
+            commitBranch = branchName;
           } else {
-            // State 3 (or a non-base caller): the phase is resolved — commit
-            // in place, disclosed (#2539 AC2), never recreate the branch.
             process.stderr.write(
               `Warning: resolved ${branchingStrategy} branch "${branchName}" is absent and ` +
-              `will not be recreated (${createBlockReason}); committing on the current ` +
-              `branch "${currentBranch.stdout.trim()}" instead of recreating it.\n`
+              `will not be created (${createBlockReason}); committing on the current ` +
+              `branch "${onBranch}" instead.\n`
             );
           }
         } else {
-          // Branch already exists — do NOT switch, commit on current branch.
           process.stderr.write(
             `Warning: resolved ${branchingStrategy} branch "${branchName}" already exists; ` +
-            `committing on the current branch "${currentBranch.stdout.trim()}" instead of switching.\n`
+            `committing on the current branch "${onBranch}" instead of switching.\n`
           );
         }
       }
     }
   }
 
-  // Stage files
+  // Stage files. Fossil has no index: "staging" is `fossil add` for new files
+  // and `fossil forget` for declared removals, and the commit names its paths,
+  // so nothing outside the declared scope can ride along (#2112).
   // #4208: `--files-removed` is a declared scope in its own right — a caller
-  // that names only removals must not fall through to the unscoped
-  // `.planning/` sweep, which would commit everything under it.
+  // that names only removals must not fall through to the `.planning/` sweep.
   const removedDeclared = filesRemoved ?? [];
   const explicitFiles = (files && files.length > 0) || removedDeclared.length > 0;
   // The default scope is a project-relative path too: rebase it like the declared ones.
   const filesToStage = explicitFiles ? (files ?? []) : (rebaseToWorktree(ctx, ['.planning/']) ?? ['.planning/']);
-  const stagedPaths: string[] = [];
-  // #2608: a `git add` that fails must abort the commit, not be skipped.
-  // #2523 stopped a failed path entering the commit pathspec, but skipping it
-  // silently left two bad outcomes: a PARTIAL commit when only some requested
-  // paths failed, and a misleading `nothing_to_commit` when all of them did —
-  // in both cases the original staging error (permissions, unwritable index in
-  // a linked worktree, timeout) was discarded and the operator saw a downstream
-  // pathspec error pointing at an innocent file.
-  const stagingFailures: Array<{ file: string; error: string; timed_out: boolean }> = [];
-  // #4454: explicit --files paths skipped because they were missing from disk
-  // (the #2014 guard below). Tracked so the caller can tell a partial commit
-  // from a complete one instead of an unqualified `committed: true`.
+  // #2608: a staging step that fails aborts the commit with its own cause.
+  const stagingFailures: StagingFailure[] = [];
+  // #4454: explicit --files paths skipped because they were missing from disk (#2014).
   const skippedFiles: string[] = [];
-  // Paths already in the index BEFORE this call. On a staging failure the
-  // rollback below unstages only what THIS call added — unstaging a path the
-  // caller had staged themselves would destroy their work.
-  // `-z`: without it `core.quotePath` renders a non-ASCII name as
-  // `"caf\303\251.md"`, which never equals the raw path in `stagedPaths`, so
-  // the rollback below would treat a caller-pre-staged `café.md` as this
-  // call's own and unstage it (#4208 review, driven).
-  // `--relative`: `diff --cached` prints REPO-relative paths whatever the cwd,
-  // while `stagedPaths` holds the caller's own cwd-relative names. In a project
-  // nested inside its repo (`<repo>/sub/.planning/...`) the two name spaces
-  // never intersect, so `preStaged` matched NOTHING and the rollback unstaged
-  // every path including the caller's own pre-staged work. Driven on a nested
-  // fixture: a caller-staged deletion vanished from `diff --cached` after an
-  // unrelated declaration failed. Pre-existing -- it governs the `--files` side
-  // too -- and a no-op when the project IS the repo root.
-  const preStaged = new Set(
-    execGit(['diff', '--cached', '--name-only', '-z', '--relative'], { cwd })
-      .stdout.split('\0').filter(Boolean),
-  );
+  const pathsToCommit: string[] = [];
+  const before = vcs.status(cwd);
+  const pendingBefore = new Map<string, string>(before.ok ? before.value.map(f => [f.path, f.status]) : []);
+  const underPath = (p: string, scope: string): boolean => scope === '' || p === scope || p.startsWith(`${scope.replace(/\/+$/, '')}/`); // allow-handrolled-containment: matching fossil status paths to a commit scope, not a safety decision
+  const defaultForgets: string[] = [];
   for (const file of filesToStage) {
-    const fullPath = path.resolve(cwd, file);
-    if (!fs.existsSync(fullPath)) {
+    if (!fs.existsSync(path.resolve(cwd, file))) {
       if (explicitFiles) {
-        // Caller passed an explicit --files list: missing files are skipped.
-        // Staging a deletion here would silently remove tracked planning files
-        // (e.g. STATE.md, ROADMAP.md) when they are temporarily absent (#2014).
-        // #4454: record what was skipped so the caller can tell a partial
-        // commit from a complete one, instead of an unqualified success.
         skippedFiles.push(file);
         continue;
       }
-      // Default mode (staging all of .planning/): stage the deletion so
-      // removed planning files are not left dangling in the index.
-      // This mutates the index exactly like `git add` does, so it fails closed
-      // the same way — an unwritable index must not be swallowed here either.
-      // `--ignore-unmatch` already makes "no such path" a success, so a non-zero
-      // exit is a real I/O failure, not a missing file.
-      const rmResult = execGit(['rm', '--cached', '--ignore-unmatch', '--', file], { cwd });
-      if (rmResult.exitCode !== 0) {
-        stagingFailures.push({
-          file,
-          error: rmResult.stderr || rmResult.stdout,
-          timed_out: isSpawnTimeout(rmResult),
-        });
-      }
-    } else {
-      const addResult = execGit(['add', '--', file], { cwd }); // #6256: `--` so a dash-leading path is never an option
-      // Only record paths that actually staged — a failed `git add` (permissions,
-      // out-of-repo edge) must not enter the commit pathspec (#2523). Mirrors
-      // cmdCommitToSubrepo's exitCode-gated push.
-      if (addResult.exitCode === 0) {
-        stagedPaths.push(file);
-      } else {
-        stagingFailures.push({
-          file,
-          error: addResult.stderr || addResult.stdout,
-          // The projection exposes a timeout distinctly (#2608 AC5); this uses
-          // the shared isSpawnTimeout predicate (shell-command-projection.cts)
-          // also used by worktree-safety.cts and worktree-base-ref.cts (#3050).
-          timed_out: isSpawnTimeout(addResult),
-        });
-      }
+      // Default sweep of an absent `.planning/`: record the deletion of every managed path under it.
+      const managed = vcs.trackedFiles(cwd);
+      if (!managed.ok) { stagingFailures.push(vcsStagingFailure(file, managed)); continue; }
+      const scope = checkoutRelative(cwd, file);
+      defaultForgets.push(...managed.value.filter(p => underPath(p, scope)));
+      continue;
     }
+    if (!explicitFiles && before.ok) {
+      // Default sweep: files deleted under `.planning/` are committed as deletions too.
+      const scope = checkoutRelative(cwd, file);
+      defaultForgets.push(...before.value.filter(f => f.status === 'MISSING' && underPath(f.path, scope)).map(f => f.path));
+    } else if (!explicitFiles) {
+      stagingFailures.push(vcsStagingFailure(file, before as { ok: false; reason: string; indeterminate: boolean }));
+      continue;
+    }
+    const added = vcs.addFiles(cwd, [file]); // `--` inside: a dash-leading path is never an option (#6256)
+    if (added.ok) pathsToCommit.push(file);
+    else stagingFailures.push(vcsStagingFailure(file, added));
   }
 
-  // #4208: caller-declared removals -- see stageDeclaredRemovals.
-  const declaredRemovals = stageDeclaredRemovals(cwd, removedDeclared);
-  const removedEntries = declaredRemovals.removedEntries;
-  stagingFailures.push(...declaredRemovals.failures);
-  stagedPaths.push(...declaredRemovals.removedPathspec);
-  // A REMOVAL'S PATH IS A PATH DOWNSTREAM TOO. Literalising the staging alone
-  // does not protect the COMMIT's own pathspec: with a tracked file literally
-  // named `.planning/*.md` declared removed beside a MODIFIED `peer.md`, the
-  // `git commit -- <paths>` below globs and commits `M peer.md` the caller
-  // never declared — the sweep this flag exists to remove, arriving one step
-  // later. Driven. Only the removal-derived entries are literalised: `--files`
-  // entries keep whatever pathspec behaviour they have today, which is not this
-  // change's to alter.
-  const removalPathspecs = new Set(declaredRemovals.removedPathspec);
-  const asPathspec = (p: string): string => (removalPathspecs.has(p) ? `:(literal)${p}` : p);
+  // #4208: caller-declared removals, planned with no mutation; see planDeclaredRemovals.
+  const removals = removedDeclared.length > 0
+    ? planDeclaredRemovals(cwd, removedDeclared, vcs.trackedFiles(cwd), pendingBefore)
+    : { toForget: [] as string[], toCommit: [] as string[], failures: [] as StagingFailure[] };
+  stagingFailures.push(...removals.failures);
+  const toForget = [...new Set([...defaultForgets, ...removals.toForget])];
+  const forgetCommits = [...new Set([...defaultForgets.filter(p => pendingBefore.get(p) !== 'ADDED'), ...removals.toCommit])];
 
-  // Put every entry this call removed back, exactly — mode and blob. Called
-  // from EVERY exit that mutated the index and then records nothing, not just
-  // the staging-failure rollback: a `git rm --cached` that SUCCEEDS is still an
-  // index mutation this call owns, and an exit reporting `nothing_to_commit`
-  // tells the caller no state changed. Leaving the removal staged there makes
-  // that report false and hands the removal to the caller's NEXT commit.
-  // Returns FALSE when the restore itself failed. The rollback path below may
-  // ignore that (it is already reporting a failure, and an unwritable index is
-  // usually the failure being reported); the no-change exits may NOT. Reporting
-  // `nothing_to_commit` over a removal we tried and FAILED to put back is the
-  // same false "no state changed" this helper exists to prevent, surviving one
-  // level down on the restore-failure path.
-  // THREE outcomes, never two. `restored` and `not-restored` are observations;
-  // `unverified` is the absence of one, and collapsing it into `not-restored`
-  // asserts a failure that was never seen — the same conflation the removal
-  // side's own probe already refuses one screen up.
-  type RestoreVerdict = 'restored' | 'not-restored' | 'unverified';
-  const restoreRemovedEntries = (): RestoreVerdict => {
-    if (removedEntries.length === 0) return 'restored';
-    execGit(['update-index', '--add', ...removedEntries.flatMap(e => ['--cacheinfo', `${e.mode},${e.sha},${e.path}`])], { cwd });
-    // VERIFY BY READING THE INDEX BACK, never by the exit code. `execGit`
-    // collapses a spawn timeout to a non-zero exit, and a killed `update-index`
-    // can already have written the index — so an exit code answers "did the
-    // command succeed", never "is the entry back". Driven: a post-index-change
-    // hook outliving the timeout made the restore report failure over an index
-    // it had in fact restored, publishing a disclosure that was simply false.
-    //
-    // `-z` IS LOAD-BEARING, and its absence is the #2014-era defect this PR
-    // already fixed once for `preStaged`: without it `core.quotePath` renders a
-    // non-ASCII name as `"caf\303\251.md"`, which never equals the raw path, so
-    // an exactly-restored `café.md` (and any name carrying a tab or a newline)
-    // read as NOT restored. Driven on all three shapes.
-    const back = execGit(['ls-files', '-s', '-z', '--', ...removedEntries.map(e => `:(literal)${e.path}`)], { cwd });
-    if (back.exitCode !== 0) return 'unverified';   // no observation — never an assertion of failure
-    // COMPARE THE WHOLE ENTRY, not just the path. `--cacheinfo` restores mode,
-    // blob and stage; a path present at a DIFFERENT mode or blob is not the
-    // entry this call removed. Driven: a hook that rewrote the restored entry
-    // 100644 -> 100755 was reported as restored by a path-only test.
-    const present = new Map<string, string>();
-    for (const rec of back.stdout.split('\0')) {
-      if (rec === '') continue;
-      const tab = rec.indexOf('\t');
-      if (tab === -1) continue;
-      present.set(rec.slice(tab + 1), rec.slice(0, tab));
-    }
-    const ok = removedEntries.every(e => present.get(e.path) === `${e.mode} ${e.sha} 0`);
-    return ok ? 'restored' : 'not-restored';
+  // Paths this call put under management (EXTRA before, ADDED now): the only
+  // adds a rollback may undo. `forget` never touches the disk. Unknowable when
+  // the first status failed, and then nothing is undone.
+  const rollbackAdds = (): void => {
+    if (!before.ok) return;
+    const now = vcs.status(cwd);
+    if (!now.ok) return;
+    const ours = now.value
+      .filter(f => f.status === 'ADDED' && pendingBefore.get(f.path) !== 'ADDED')
+      .filter(f => pathsToCommit.some(p => underPath(f.path, checkoutRelative(cwd, p))))
+      .map(f => f.path);
+    vcs.forgetFiles(cwd, ours);
   };
-  // The no-change exits' shared arm: restore, and if the restore failed, say so
-  // instead of claiming nothing changed. `staging_failed` is the honest reason —
-  // the index carries a mutation this call made and could not undo.
-  const removalsLeftStaged = (verdict: 'not-restored' | 'unverified') => ({
-    committed: false,
-    hash: null,
-    reason: 'staging_failed',
-    file: removedEntries[0]?.path ?? null,
-    error: verdict === 'not-restored'
-      ? `declared removal(s) staged but could not be restored after the commit recorded nothing: ${removedEntries.map(e => e.path).join(', ')}`
-      : `declared removal(s) staged and the restore could NOT be VERIFIED after the commit recorded nothing: ${removedEntries.map(e => e.path).join(', ')}`,
-    failures: removedEntries.map(e => ({
-      file: e.path,
-      error: verdict === 'not-restored'
-        ? 'update-index --cacheinfo restore failed'
-        : 'update-index --cacheinfo restore could not be verified — the index was not readable',
-      timed_out: false,
-    })),
-  });
 
-  // #2608: fail closed before `git commit` runs. Checked ahead of the
-  // nothing_to_commit branch below so a run where EVERY path failed to stage
-  // reports the staging cause rather than "nothing to commit", and ahead of the
-  // commit itself so a multi-file scope never partially commits the subset that
-  // happened to stage.
+  if (stagingFailures.length === 0 && toForget.length > 0) {
+    const forgot = vcs.forgetFiles(cwd, toForget);
+    if (!forgot.ok) stagingFailures.push(vcsStagingFailure(toForget[0], forgot));
+  }
   if (stagingFailures.length > 0) {
-    // Fail closed AND clean. Without this the paths that DID stage stay in the
-    // index with no commit made, so the next bare `git commit` sweeps them up —
-    // the same silent partial commit this fix exists to prevent, deferred one
-    // step. Mirrors cmdPrSubrepo's rollback-then-error convention. Only paths
-    // this call staged are unstaged (preStaged is excluded), and the reset is
-    // best-effort: if the index is unwritable — the very failure being reported
-    // — the reset cannot succeed either, and the staging error is still what
-    // gets returned.
-    const removedPaths = new Set(removedEntries.map(e => e.path));
-    const toUnstage = stagedPaths.filter(p => !preStaged.has(p) && !removedPaths.has(p));
-    if (toUnstage.length > 0) {
-      // `asPathspec` here too. This reset is the LAST place a removal-derived
-      // name reaches git as a pathspec, and it is the most damaging: driven,
-      // a wildcard-named entry that slipped into `toUnstage` globbed and
-      // unstaged the CALLER'S OWN pre-staged deletion and modification, then
-      // reported only the contradiction that triggered the rollback.
-      execGit(['reset', '-q', '--', ...toUnstage.map(asPathspec)], { cwd });
-    }
-    // Removals are restored from the recorded entries, never via `reset`
-    // (no HEAD to reset to on an unborn branch; not the pre-staged blob when
-    // the caller had one) — and unconditionally, since a removal this call
-    // performed is this call's to undo whether or not the path was pre-staged.
-    // DISCLOSE a failed restore here too. The earlier reading -- that this exit
-    // is already reporting a failure, so the restore's result adds nothing --
-    // is wrong, and the counterexample is the ordinary one: the reported
-    // failure is usually a DIFFERENT cause (a contradictory declaration, a
-    // reappeared path), so a caller reading `failures` sees only that cause
-    // and learns nothing about the removal still sitting in its index. Append
-    // rather than replace: the original failure is still the reason.
-    const restoreVerdict = restoreRemovedEntries();
-    const failures = restoreVerdict === 'restored'
-      ? stagingFailures
-      : [...stagingFailures, ...removedEntries.map(e => ({
-          file: e.path,
-          error: restoreVerdict === 'not-restored'
-            ? 'staged removal could NOT be restored during rollback — it is still staged in the index'
-            : 'staged removal was rolled back but the result could NOT be VERIFIED — the index was not readable',
-          timed_out: false,
-        }))];
+    rollbackAdds();
     const first = stagingFailures[0];
-    const result = {
+    output({
       committed: false,
       hash: null,
       reason: first.timed_out ? 'staging_timeout' : 'staging_failed',
       file: first.file,
       error: first.error,
-      failures,
-    };
-    output(result, raw, 'failed');
+      failures: stagingFailures,
+    }, raw, 'failed');
+    return;
+  }
+  pathsToCommit.push(...forgetCommits);
+
+  // #3776: decide "nothing to commit" before fossil runs, so a before-commit
+  // hook never fires (and never fails) for a commit with nothing to record.
+  // Only a status that answered may decide; otherwise fossil speaks for itself.
+  const guardApplies = explicitFiles && !amend;
+  let nothingToCommit = guardApplies && pathsToCommit.length === 0;
+  if (guardApplies && !nothingToCommit) {
+    const after = vcs.status(cwd);
+    if (after.ok) {
+      const scopes = pathsToCommit.map(p => checkoutRelative(cwd, p));
+      nothingToCommit = !after.value.some(f => f.status !== 'EXTRA' && scopes.some(s => underPath(f.path, s)));
+    }
+  }
+  const nothingResult = {
+    committed: false,
+    hash: null,
+    reason: 'nothing_to_commit',
+    ...(skippedFiles.length > 0 ? { skipped_files: skippedFiles } : {}),
+  };
+  if (nothingToCommit || pathsToCommit.length === 0) {
+    output(nothingResult, raw, 'nothing');
     return;
   }
 
-  // Commit — when the caller declared a scope (--files), append a pathspec so
-  // only the declared files land in the commit, not the entire index (#2112).
-  // The pathspec uses stagedPaths (not filesToStage) so skipped missing files
-  // are excluded — otherwise git would record them as deletions (#2014).
-  // During a merge, git refuses partial commits — fall back to a bare commit.
-  // --amend is left without a pathspec: amending with -- <paths> is a different
-  // operation that rewrites the tip with only those paths.
-  const mergeHeadProbe = execGit(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd });
-  const isMergeInProgress = mergeHeadProbe.exitCode === 0;
-  // PROVENANCE FOR THIS WHOLE BLOCK: every behavioural claim below was DRIVEN
-  // against git 2.54, not reasoned by analogy. Individual claims state what was
-  // observed and omit the version; where a claim is version-SENSITIVE rather
-  // than merely version-observed, it says so at the claim.
-  //
-  // #3776: git refuses a PARTIAL commit (`git commit -- <paths>`) while a merge
-  // or a cherry-pick is in progress, so in those states the pathspec describes
-  // nothing about what would actually land and the empty-diff decision below
-  // must not be made from it. The three sequencer states do NOT agree:
-  //   MERGE_HEAD        -> `fatal: cannot do a partial commit during a merge.`
-  //   CHERRY_PICK_HEAD  -> `fatal: cannot do a partial commit during a cherry-pick.`
-  //   REVERT_HEAD       -> permitted; behaves like an ordinary commit.
-  // REVERT_HEAD is therefore deliberately absent: including it would suppress
-  // this fix during a revert, reintroducing the very misreport it removes.
-  // `canScope` below keeps its narrower merge-only test on purpose — widening it
-  // would change pre-existing cherry-pick behaviour, which is outside this fix.
-  // Only the scoped, non-amend call can return through the guard below, so the
-  // cherry-pick probe and the guard's own probes are gated on that — an
-  // unscoped commit or an --amend would otherwise pay for git invocations whose
-  // answer it can never use. The MERGE_HEAD probe above predates this fix and
-  // stays unconditional: `canScope` needs it on every path.
-  // A non-zero exit from either sequencer probe means "not in that state" AND
-  // "the probe never answered" — `execGit` surfaces a spawn timeout as
-  // `exitCode: 1` (`_spawnResult`: `result.status ?? 1`), which is the exact
-  // code `rev-parse --verify` returns for a ref that does not exist. Conflating
-  // them is the one path in this fix that does NOT fail toward the old
-  // behaviour: a timeout during a real merge would leave `partialCommitRefused`
-  // false, the guard would decide `nothing_to_commit` from a pathspec git will
-  // not honour, and the merge would be silently abandoned where it previously
-  // reported a loud `commit_failed`. So an unanswered probe is treated as
-  // "assume the partial commit would be refused" — the conservative reading,
-  // which falls through to `git commit` and lets git speak for itself.
-  //
-  // This is deliberately routed into `partialCommitRefused` ONLY, never into
-  // `isMergeInProgress`: that flag also feeds the pre-existing `canScope` below,
-  // where a spurious timeout would convert a scoped commit into a bare one and
-  // record the whole index instead of the named paths. Suppressing a misreport
-  // must not be paid for by committing content the caller never named.
-  const guardApplies = explicitFiles && !amend;
-  const cherryPickProbe = guardApplies
-    ? execGit(['rev-parse', '-q', '--verify', 'CHERRY_PICK_HEAD'], { cwd })
-    : null;
-  const partialCommitRefused = isMergeInProgress
-    || isSpawnTimeout(mergeHeadProbe)
-    || (cherryPickProbe !== null
-      && (cherryPickProbe.exitCode === 0 || isSpawnTimeout(cherryPickProbe)));
-  // `stagedPaths` records paths whose `git add` exited 0 — that is "did
-  // staging succeed", not "is there anything to commit". Staging an
-  // already-committed, unmodified file succeeds while contributing no diff, so
-  // `length === 0` is reachable only when EVERY named path was missing from
-  // disk. For the ordinary empty-diff case control fell through to `git commit`,
-  // and the only thing converting that back to `nothing_to_commit` was the
-  // string match on git's output below — which a rejecting pre-commit hook
-  // pre-empts, because git runs the hook before it decides there is nothing to
-  // commit. The caller was then handed `commit_failed` carrying a gate message
-  // about a commit that had nothing to gate. Ask git whether the named paths
-  // actually differ instead. Three things about that probe are load-bearing:
-  //  - it compares the WORKING TREE to HEAD (`diff HEAD`), not the index
-  //    (`diff --cached`). `git commit -- <paths>` is a partial commit: it takes
-  //    the working-tree content of those paths and ignores what is staged. A
-  //    probe against the index therefore answers a different question than the
-  //    commit asks, and a working-tree write landing between the `git add`
-  //    above and this line — another process in a shared checkout — would make
-  //    the index say "empty" while the commit would still have recorded the new
-  //    content. Driven: `diff --cached` rc 0 and `diff HEAD` rc 1 on the same
-  //    path, with `git commit -- <path>` then committing it.
-  //  - the `length === 0` short-circuit keeps the all-missing-paths case exact.
-  //    Spreading an empty array yields a pathspec-less `diff`, which tests the
-  //    WHOLE tree — unrelated work elsewhere would then suppress the guard and
-  //    regress the skip-missing contract (#2014).
-  //    It is deliberately NOT gated on `partialCommitRefused`, and gating it
-  //    would be a REGRESSION rather than a hardening. With every named path
-  //    missing, `stagedPaths` is empty, so `canScope` is false and the
-  //    fall-through reaches a BARE `git commit` — which git PERMITS during a
-  //    merge, and which then CONCLUDES that merge: rc 0, a two-parent merge
-  //    commit recording the entire index, under a message naming a path that
-  //    does not exist, reported to the caller as `committed: true` (driven).
-  //    Today's answer writes nothing at all. That is the same trade the timeout
-  //    routing above already refuses — a misreport must not be paid for by
-  //    committing content the caller never named — which is why the sequencer
-  //    states gate the DIFF branch only. The behaviour is also PRE-EXISTING and
-  //    unchanged by this fix: before it the identical short-circuit ran ABOVE
-  //    the MERGE_HEAD probe, so it never consulted the sequencer either. The
-  //    residual it leaves — a merge held open behind a `nothing_to_commit`
-  //    report — is offered as a separate issue with the other three, not folded
-  //    in here. Both sequencer shapes are pinned in
-  //    tests/commit-files-pathspec.test.cjs.
-  //  - `!partialCommitRefused`: see above — deciding "nothing to commit" from a
-  //    pathspec git will not honour would abandon an in-progress merge, so those
-  //    states keep their pre-existing behaviour untouched.
-  //  - the probe is pinned against user configuration that would make `git diff`
-  //    answer a DIFFERENT question than `git commit -- <paths>` asks. `git diff`
-  //    is porcelain and honours settings the commit does not, so without these
-  //    flags a caller's config decides whether the guard fires. Each vector
-  //    below was driven with the paired `git commit -- <path>` confirmed to
-  //    record the change the probe reported as absent:
-  //      `diff.ignoreSubmodules=all`   -> a gitlink bump is invisible to the probe
-  //      `.gitmodules` `ignore = all`  -> the same, and it needs NO local config:
-  //                                       it is checked in, so it arrives with a
-  //                                       clone
-  //      `diff=<driver>` + `textconv`  -> two different blobs converge to one
-  //                                       text, so the probe sees no change at
-  //                                       all; no submodule involved
-  //    `--ignore-submodules=dirty` rather than `=none`, because `dirty` is what
-  //    a partial commit of a submodule path actually means: it records the
-  //    GITLINK, and the gitlink moves only when the submodule's HEAD does. Under
-  //    `=none` a merely dirty submodule WORKTREE reports a difference the commit
-  //    would not record, sending an empty call back to `git commit` — the #3776
-  //    misreport, re-entered from the other side. `dirty` still overrides both
-  //    `diff.ignoreSubmodules` and a checked-in `.gitmodules` `ignore`, so the
-  //    gitlink vectors above stay closed (driven: rc 1 under every one of them).
-  //    `--no-ext-diff` is deliberately absent: `--quiet` short-circuits ahead of
-  //    an external diff driver, so an external `diff.<driver>.command` cannot
-  //    invert the probe (driven: rc 1 with and without the flag).
-  // Any other non-zero exit from the probe (a genuine git error, or an unborn
-  // HEAD) leaves the guard shut and falls through to the commit — failing toward
-  // today's path rather than manufacturing a no-op.
-  // THE ONE STATE WHERE `git diff` AND `git commit -- <paths>` GENUINELY DISAGREE.
-  // `--assume-unchanged` tells git to skip the worktree stat for a path, so
-  // `git add` stages nothing and BOTH diff forms report no difference — while
-  // `git commit -- <path>` reads the working tree directly and records it
-  // (driven: probe rc 0, commit rc 0, new content in the tree). Left
-  // to the diff probe alone the guard reports `nothing_to_commit` about content
-  // the caller explicitly named in `--files` and git would have written. #3776
-  // is a purely diagnostic bug — nothing is corrupted and no wrong commit is
-  // made — so suppressing its misreport must not be paid for by dropping named
-  // content. The same rule the timeout routing already follows one block up.
-  //
-  // `git ls-files -v` is the discriminator for the STATE: it tags an
-  // assume-unchanged path with a LOWERCASE letter (`h`), where
-  // `--skip-worktree` is an uppercase `S` and never reaches THIS branch:
-  // `git add` exits 1 under it, so a present-but-modified skip-worktree path
-  // fails closed as `staging_failed` above the guard. (An ABSENT one is skipped
-  // before `git add` runs at all per #2014, and is answered by the
-  // `stagedPaths.length === 0` arm above — correctly, and exactly as it was
-  // pre-fix. Both shapes are pinned.)
-  //
-  // Then ASK GIT, rather than reconstructing its answer. `git commit --dry-run`
-  // is the same decision the real commit makes, and `--no-verify` is what keeps
-  // it a DECISION rather than an execution. git 2.54 already declines to run
-  // `pre-commit` on a dry run (driven: a rejecting one neither fires nor writes
-  // its marker), which is the property that matters here, because a firing
-  // `pre-commit` is the whole of #3776 — but that is an observed behaviour of
-  // one version, and the failure it would produce on a version that differs is
-  // SILENT. A `pre-commit` that fires and rejects exits 1, the same code git
-  // returns for `nothing to record`, so the closure below would read it as a
-  // CONFIRMED empty answer, drop the content the caller named, and report
-  // `nothing_to_commit` — #3776's exact shape, in #3776's exact configuration.
-  // `--no-verify` forecloses that structurally instead of resting on the
-  // version, and is behaviour-neutral where the version already agrees (driven:
-  // rc 0 would-record / rc 1 nothing, identical with and without it). This is
-  // VERSION-SENSITIVE reasoning, hence stated at the claim per the provenance
-  // note above.
-  //
-  // It is still NOT hook-free in general, and `--no-verify` does not widen that
-  // claim: `post-index-change` fires on this call with or without the flag
-  // (driven both ways), so a repo using that hook sees TWO extra invocations
-  // for the probe — git fires it twice per `commit --dry-run`, and twice again
-  // for the real commit (driven: 2/2/2 across flagged probe, unflagged probe
-  // and real commit). Stated rather than claimed away; the narrower
-  // claim is the true one. `--porcelain` keeps the output to a couple
-  // of machine-readable lines instead of a full status listing — the rc is
-  // identical either way (driven: 0 would-record / 1 nothing), but the plain
-  // form prints every untracked path, which on a large tree is output this
-  // probe has no use for and `execGit` would have to buffer. rc 0 means the
-  // commit would record something, so the guard must stand aside.
-  //
-  // Reconstructing it was tried and is WRONG in three measured ways, all of
-  // them silent drops of named content. Comparing `git hash-object` against
-  // `HEAD:<path>` misses a mode-only change (`chmod +x` leaves the blob
-  // identical while `git commit -- <path>` records `100755`); it cannot hash a
-  // submodule path at all (`fatal: Unable to hash sub`, while the commit
-  // advances the gitlink); and the path it needs must be parsed out of
-  // `ls-files` output, which `core.quotePath` renders as `"caf\303\251.md"`
-  // by default, so the probe reads a filename that does not exist. Asking git
-  // needs no path parsed and no case enumerated.
-  //
-  // Scoped to this branch on purpose. The diff probe above answers the ordinary
-  // case cheaply and is pinned against the configuration vectors below; the
-  // dry run is the heavier, exact answer, and it runs only when an
-  // assume-unchanged path is actually present.
-  //
-  // The `ls-files` read is an OPTIMISATION, never a gate — so an unreadable one
-  // must not decide anything. It exists only to keep the dry run off the hot
-  // path when no assume-unchanged entry is present; when it cannot answer, the
-  // dry run simply runs, because the dry run needs nothing from it. Both
-  // failing-closed (drop the content) and failing-open (re-enter #3776) are
-  // wrong answers to a question we can just ask directly.
-  const assumeUnchangedWouldRecord = (): boolean => {
-    const listed = execGit(['ls-files', '-v', '--', ...stagedPaths.map(asPathspec)], { cwd });
-    // Only the TAG is read; the path is deliberately never parsed out — see the
-    // `core.quotePath` note above, and the dry run below needs no path anyway.
-    if (listed.exitCode === 0
-      && !listed.stdout.split('\n').some((line) => /^[a-z] /.test(line))) return false;
-    const dryRun = execGit(
-      ['commit', '--dry-run', '--porcelain', '--no-verify', '-m', sanitizedMessage as string, '--', ...stagedPaths.map(asPathspec)],
-      { cwd },
-    );
-    // Only a CONFIRMED "nothing to record" closes the path: rc 1 from a git
-    // that actually answered. This is the one probe in the guard whose rc 0
-    // is the REASSURING answer, so it inverts the diff probe's safety: there
-    // a timeout can only yield non-zero and reads as "not clean"; here
-    // `execGit` collapses a spawn timeout (or any spawn error) to
-    // `exitCode: 1` (`_spawnResult`: `result.status ?? 1`), byte-identical to
-    // git's own "nothing to record" — and the guard then reports
-    // `nothing_to_commit` about content it never asked git to write. Same
-    // conflation the sequencer probes above defend against, same remedy: an
-    // unanswered probe falls toward the commit, where git speaks for itself
-    // (and a genuine error there is reported loudly, as it always was). rc 128
-    // is likewise not an answer. Timeout kill of a dry run CAN leave a stale
-    // `index.lock` behind (it refreshes the index); the real commit then
-    // fails on it, loudly — never silently.
-    if (isSpawnTimeout(dryRun) || dryRun.error !== null) return true;
-    return dryRun.exitCode !== 1;
-  };
-  const nothingToCommit = guardApplies
-    && (stagedPaths.length === 0
-      || (!partialCommitRefused
-        && execGit(
-          ['diff', '--quiet', '--ignore-submodules=dirty', '--no-textconv', 'HEAD', '--', ...stagedPaths.map(asPathspec)],
-          { cwd },
-        ).exitCode === 0
-        && !assumeUnchangedWouldRecord()));
-  if (nothingToCommit) {
-    // Nothing is being recorded, so any removal this call staged has no commit
-    // to land in. Put it back before reporting no state change. Reachable on
-    // two shapes, and keying on either one alone leaves the other broken:
-    // an unborn HEAD (a removal never joins `stagedPaths`, so the pathspec is
-    // empty), and a HEAD that simply does not carry the removed path -- an
-    // index-only entry the caller `git add`ed but never committed, where the
-    // `diff HEAD` probe reads clean because the path is absent on both sides.
-    const rv = restoreRemovedEntries();
-    if (rv !== 'restored') { output(removalsLeftStaged(rv), raw, 'failed'); return; }
-    // #4454: an explicit --files list where every named path was missing
-    // reaches this branch via `stagedPaths.length === 0` above — surface
-    // which path(s) were the reason, same as the success result below.
-    const result = {
-      committed: false,
-      hash: null,
-      reason: 'nothing_to_commit',
-      ...(skippedFiles.length > 0 ? { skipped_files: skippedFiles } : {}),
-    };
-    output(result, raw, 'nothing');
-    return;
+  // Fossil history is immutable: --amend records a NEW check-in of the named
+  // paths, reusing the checked-out version's comment when no message is given.
+  let commitMessage = sanitizedMessage ?? '';
+  if (amend) {
+    process.stderr.write('Note: Fossil cannot rewrite a check-in; --amend records a new check-in.\n');
+    if (!commitMessage.trim()) {
+      const previous = vcs.checkinComment(cwd);
+      if (!previous.ok) {
+        output({ committed: false, hash: null, reason: 'commit_failed', error: `--amend: ${previous.reason}` }, raw, 'failed');
+        return;
+      }
+      commitMessage = previous.value;
+    }
   }
-  const canScope = explicitFiles && stagedPaths.length > 0 && !amend
-    && !isMergeInProgress;
-  const commitArgs = amend
-    ? ['commit', '--amend', '--no-edit']
-    : ['commit', '-m', sanitizedMessage as string];
-  if (noVerify) commitArgs.push('--no-verify');
-  if (canScope) {
-    commitArgs.push('--', ...stagedPaths.map(asPathspec));
-  }
-  // #3859 follow-up: on git 2.39.5 (confirmed on the CI Linux bench image,
-  // ghcr.io/open-gsd/gsd-tester-linux:v1.8.0-node24; NOT reproducible on git
-  // 2.50.1) `git commit` itself — not just `git diff` — consults
-  // `diff.ignoreSubmodules` when deciding whether there is anything to
-  // record. With a local `diff.ignoreSubmodules=all` and a submodule gitlink
-  // genuinely bumped, that git version silently REFUSES the commit (prints a
-  // `git status`-style "Changes to be committed" dump and exits 1, having
-  // written nothing) even though the diff probe above (already pinned with
-  // its own `--ignore-submodules=dirty`) correctly reported the change as
-  // present. The result was misclassified as generic `commit_failed` because
-  // git's refusal text does not contain "nothing to commit".
-  // Originally scoped to `canScope` on the assumption that only a
-  // PATHSPEC-LIMITED `git commit -- <paths>` exercises this git internal
-  // path. That assumption was wrong: reproduced directly against the pinned
-  // v1.8.0-node24 tester image, a bare WHOLE-INDEX `git commit -m ...` (no
-  // pathspec at all) is refused identically when the only staged change is a
-  // submodule gitlink and `diff.ignoreSubmodules=all` — git's "nothing to
-  // commit" check is a real diff (HEAD vs. index) honouring
-  // `diff.ignoreSubmodules` regardless of whether a pathspec narrows it.
-  // `--amend` is the one shape confirmed NOT to hit this: it always
-  // recreates the commit from the current index and never runs the
-  // empty-diff refusal a plain `git commit` does, override or not. The
-  // override is therefore applied unconditionally here (not gated on
-  // `canScope`) — it is a documented no-op everywhere it is not needed
-  // (dry-run, git 2.50.1, and `--amend` already behave this way with or
-  // without it; see `#3859 follow-up (canScope gap)` regression tests).
-  // The override rides in via `GIT_CONFIG_*` env vars rather than a `-c`
-  // argv flag so `commitArgs[0]` stays `'commit'` — several #3859 regression
-  // tests assert on the raw argv captured at the `execGit` seam (e.g.
-  // `gitCalls.some((a) => a[0] === 'commit')`), and a leading `-c` would shift
-  // every element and break that pinning. Same override the probe already
-  // carries, so the two can never disagree again.
-  const commitEnv: Record<string, string> = {
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_0: 'dirty',
-  };
-  // #3886: `git commit` runs pre-commit hooks (husky/lint-staged routinely
-  // idles ~4s on Windows before any task) — 10s is too tight, and a timeout
-  // kill is NOT an ordinary failure. Bound comes from `git.commit_timeout_ms`
-  // (default 30 s, #5231).
+  // #3886: before-commit hooks can be slow; the bound is `vcs.commit_timeout_ms` (default 30 s, #5231).
   const commitTimeout = commitTimeoutMs(config.commit_timeout_ms);
-  const commitResult = execGit(commitArgs, { cwd, env: commitEnv, timeout: commitTimeout });
-  if (commitResult.exitCode !== 0) {
-    // #3886: a SIGTERM'd git commit is a timeout, not commit_failed — the
-    // partial stderr it flushed (often incidental CRLF warnings) is noise,
-    // and the kill can leave a stale index.lock that blocks the next
-    // attempt. Report the distinct reason and surface the lock path.
-    if (isSpawnTimeout(commitResult)) {
-      const result = {
+  const committed = vcs.commitPaths(cwd, {
+    message: commitMessage,
+    files: pathsToCommit,
+    ...(commitBranch ? { branch: commitBranch } : {}),
+    noVerify,
+  }, { timeout: commitTimeout });
+  // Removals forgotten above stay pending on a failed commit; they are named so the caller knows.
+  const pendingRemovals = toForget.length > 0 ? { removals_pending: toForget } : {};
+  if (!committed.ok) {
+    if (vcs.isTimeout(committed)) {
+      output({
         committed: false,
         hash: null,
         reason: 'commit_timeout',
         timed_out: true,
-        error: commitTimeoutMessage(cwd, commitTimeout, commitResult.stderr, commitResult.stdout),
-      };
-      output(result, raw, 'failed');
+        error: commitTimeoutMessage(commitTimeout, committed.reason),
+        ...pendingRemovals,
+      }, raw, 'failed');
       return;
     }
-    if (commitResult.stdout.includes('nothing to commit') || commitResult.stderr.includes('nothing to commit')) {
-      // Same reading as the guard above: git recorded nothing, so a removal
-      // this call staged must not be left behind under a `nothing_to_commit`
-      // report. The failure exits below are deliberately NOT restored -- they
-      // report a failure rather than "no state changed", and the addition side
-      // leaves its own staged paths in place there too.
-      const rv = restoreRemovedEntries();
-      if (rv !== 'restored') { output(removalsLeftStaged(rv), raw, 'failed'); return; }
-      // #4454: this is the residual window the surrounding comments already
-      // document (a partial skip + partialCommitRefused bypassing the diff
-      // probe + git's own empty-commit refusal) — skippedFiles can be
-      // non-empty here too, and omitting it would be the same misreport
-      // this fix exists to close, just on the other branch that reaches
-      // "nothing to commit".
-      const result = {
-        committed: false,
-        hash: null,
-        reason: 'nothing_to_commit',
-        ...(skippedFiles.length > 0 ? { skipped_files: skippedFiles } : {}),
-      };
-      output(result, raw, 'nothing');
-      return;
-    }
-    const result = {
-      committed: false,
-      hash: null,
-      reason: 'commit_failed',
-      error: commitResult.stderr || commitResult.stdout,
-    };
-    output(result, raw, 'failed');
+    output({ committed: false, hash: null, reason: 'commit_failed', error: committed.reason, ...pendingRemovals }, raw, 'failed');
     return;
   }
-
-  // Get short hash
-  const hashResult = execGit(['rev-parse', '--short', 'HEAD'], { cwd });
-  const hash = hashResult.exitCode === 0 ? hashResult.stdout : null;
-  // #4454: report explicit --files paths that were skipped as missing (the
-  // #2014 guard above) so a caller can tell a partial commit from a complete
-  // one, without changing the payload shape when nothing was skipped.
+  if (committed.value.id === null) {
+    output(nothingResult, raw, 'nothing');
+    return;
+  }
+  if (commitBranch) {
+    process.stderr.write(`${branchingStrategy} branch "${commitBranch}" created; switched to it for this commit.\n`);
+  }
+  const hash = committed.value.id;
+  // #4454: report explicit --files paths that were skipped as missing.
   const result = {
     committed: true,
     hash,
     reason: 'committed',
+    ...(amend ? { amend: 'new_checkin' } : {}),
     ...(skippedFiles.length > 0 ? { skipped_files: skippedFiles } : {}),
   };
-  output(result, raw, hash || 'committed');
+  output(result, raw, hash);
 }
 
 /**
@@ -3068,35 +2344,25 @@ function cmdCommitToSubrepo(ctx: ProjectContext, message: string | undefined, fi
   for (const [repo, repoFiles] of Object.entries(grouped)) {
     const repoCwd = path.join(cwd, repo);
 
-    // Stage files (strip sub-repo prefix for paths relative to that repo)
-    // #2608: this is the sub-repo twin of cmdCommit's staging loop and carried
-    // the identical defect — a failed `git add` was dropped silently and the
-    // function went straight on to commit the subset that happened to stage,
-    // discarding git's stderr. Fails closed per-repo, with the same rollback of
-    // only what this call staged.
-    const preStagedSub = new Set(
-      execGit(['diff', '--cached', '--name-only'], { cwd: repoCwd })
-        .stdout.split('\n').map(s => s.trim()).filter(Boolean),
-    );
+    // Stage files (strip the sub-repo prefix: paths are relative to that checkout).
+    // #2608: a failed add/forget fails closed per repo, undoing only the adds
+    // this call made (paths that were unmanaged before it).
+    const extraBefore = vcs.untrackedFiles(repoCwd);
     const stagedRelPaths: string[] = [];
-    const subStagingFailures: Array<{ file: string; error: string; timed_out: boolean }> = [];
+    const subStagingFailures: StagingFailure[] = [];
     for (const file of repoFiles) {
       const relativePath = file.slice(repo.length + 1);
-      const addResult = execGit(['add', '--', relativePath], { cwd: repoCwd }); // #6256
-      if (addResult.exitCode === 0) {
-        stagedRelPaths.push(relativePath);
-      } else {
-        subStagingFailures.push({
-          file,
-          error: addResult.stderr || addResult.stdout,
-          timed_out: isSpawnTimeout(addResult),
-        });
-      }
+      // A missing managed file is a deletion (git's `add` of a removed path); `forget` keeps the disk untouched.
+      const staged = fs.existsSync(path.join(repoCwd, relativePath))
+        ? vcs.addFiles(repoCwd, [relativePath])
+        : vcs.forgetFiles(repoCwd, [relativePath]);
+      if (staged.ok) stagedRelPaths.push(relativePath);
+      else subStagingFailures.push(vcsStagingFailure(file, staged));
     }
     if (subStagingFailures.length > 0) {
-      const toUnstageSub = stagedRelPaths.filter(p => !preStagedSub.has(p));
-      if (toUnstageSub.length > 0) {
-        execGit(['reset', '-q', '--', ...toUnstageSub], { cwd: repoCwd });
+      if (extraBefore.ok) {
+        const wasExtra = new Set(extraBefore.value);
+        vcs.forgetFiles(repoCwd, stagedRelPaths.filter(p => wasExtra.has(p.replace(/\\/g, '/'))));
       }
       const firstSub = subStagingFailures[0];
       repos[repo] = {
@@ -3109,44 +2375,29 @@ function cmdCommitToSubrepo(ctx: ProjectContext, message: string | undefined, fi
       continue;
     }
 
-    // Commit — pathspec limits the commit to the staged files only (#2112)
-    const isMergeInProgressSub = execGit(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: repoCwd }).exitCode === 0;
-    const canScopeSub = stagedRelPaths.length > 0 && !isMergeInProgressSub;
-    const commitArgs = canScopeSub
-      ? ['commit', '-m', message, '--', ...stagedRelPaths]
-      : ['commit', '-m', message];
-    // #3859 follow-up fix as cmdCommit above (line ~2081) — git 2.39.5 needs
-    // this override for pathspec-scoped AND whole-index commits alike.
-    const commitEnvSub: Record<string, string> = {
-      GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_0: 'dirty',
-    };
-    const commitResult = execGit(commitArgs, { cwd: repoCwd, timeout: commitTimeout, env: commitEnvSub });
-    if (commitResult.exitCode !== 0) {
-      if (isSpawnTimeout(commitResult)) {
-        // #3886 (subrepo counterpart): timeout ≠ error; surface the stale-lock
-        // path a killed commit can leave in the subrepo.
+    // Commit only the named paths (#2112). During a pending merge fossil refuses a partial commit; that is reported, never widened.
+    const committed = vcs.commitPaths(repoCwd, { message, files: stagedRelPaths }, { timeout: commitTimeout });
+    if (!committed.ok) {
+      if (vcs.isTimeout(committed)) {
+        // #3886 (subrepo counterpart): a timeout is not an ordinary error.
         repos[repo] = {
           committed: false,
           hash: null,
           files: repoFiles,
           reason: 'commit_timeout',
           timed_out: true,
-          error: commitTimeoutMessage(repoCwd, commitTimeout, commitResult.stderr, commitResult.stdout),
+          error: commitTimeoutMessage(commitTimeout, committed.reason),
         };
         continue;
       }
-      if (commitResult.stdout.includes('nothing to commit') || commitResult.stderr.includes('nothing to commit')) {
-        repos[repo] = { committed: false, hash: null, files: repoFiles, reason: 'nothing_to_commit' };
-        continue;
-      }
-      repos[repo] = { committed: false, hash: null, files: repoFiles, reason: 'error', error: commitResult.stderr };
+      repos[repo] = { committed: false, hash: null, files: repoFiles, reason: 'error', error: committed.reason };
       continue;
     }
-
-    // Get hash
-    const hashResult = execGit(['rev-parse', '--short', 'HEAD'], { cwd: repoCwd });
-    const hash = hashResult.exitCode === 0 ? hashResult.stdout : null;
-    repos[repo] = { committed: true, hash, files: repoFiles };
+    if (committed.value.id === null) {
+      repos[repo] = { committed: false, hash: null, files: repoFiles, reason: 'nothing_to_commit' };
+      continue;
+    }
+    repos[repo] = { committed: true, hash: committed.value.id, files: repoFiles };
   }
 
   const result = {
@@ -3160,15 +2411,13 @@ function cmdCommitToSubrepo(ctx: ProjectContext, message: string | undefined, fi
 /**
  * Prepare a sub-repo for a companion PR branch.
  *
- * Detects uncommitted changes, creates a new branch, stages every changed
- * file explicitly (never git add -A per universal-anti-patterns.md:44), commits,
- * and pushes with --set-upstream. Returns a structured result the workflow uses
- * to call `gh pr create`.
- *
- * On a stage/commit failure (nothing committed yet), the branch is deleted and
- * the caller is returned to the original HEAD so the repo is left clean. On a
- * push failure, the commit already exists — the branch is left in place instead
- * so the user's work is not lost; the error includes a retry instruction.
+ * Detects uncommitted changes to managed files, commits exactly those onto a
+ * new branch (`fossil commit --branch`; unmanaged files are never swept in),
+ * and syncs with the default remote. Fossil creates the branch with the
+ * check-in, so a failed commit leaves no branch behind and needs no rollback.
+ * On a sync failure the check-in already exists locally; the error says how
+ * to retry. `remote_slug` is the GitHub `owner/repo` the workflow would hand to
+ * `gh pr create`; a Fossil remote has none, so it is null and the step is skipped.
  */
 function cmdPrSubrepo(
   ctx: ProjectContext,
@@ -3204,51 +2453,22 @@ function cmdPrSubrepo(
   if (!fs.existsSync(repoCwd)) {
     error(`Sub-repo not found: ${repoCwd}`);
   }
-  // #5231: resolved before the branch is created and files are staged, so a config read cannot fail mid-mutation.
+  // #5231: resolved before anything is committed, so a config read cannot fail mid-mutation.
   // persist:false: pr-subrepo read no config before this key, and a read must not rewrite a legacy-shaped config.
   const commitTimeout = commitTimeoutMs(loadConfig(ctx, { persist: false }).commit_timeout_ms);
 
-  // 1. Collect changed files via porcelain status — explicit, never git add -A.
-  //    ?? (untracked) lines are excluded — only stage tracked modifications.
-  // #3859 follow-up: `git status --porcelain` honors `diff.ignoreSubmodules`
-  // the same way the empty-diff probe fixed for cmdCommit did — under a local
-  // `diff.ignoreSubmodules=all`, a genuinely bumped submodule gitlink is
-  // invisible here too, so `changedFiles` comes back empty and the function
-  // reports `nothing_to_commit` before ever reaching the (now-fixed) commit
-  // call. `--ignore-submodules=dirty` pins this the same way, reported
-  // verbatim: `git -C repo status --porcelain` (no flag) shows nothing for a
-  // pure gitlink bump under `diff.ignoreSubmodules=all`, while
-  // `--ignore-submodules=dirty` reports ` M nested` (reproduced directly).
-  const statusResult = execGit(
-    ['-c', 'core.quotePath=false', 'status', '--porcelain', '--ignore-submodules=dirty'],
-    { cwd: repoCwd },
-  );
-  if (statusResult.exitCode !== 0) {
-    error(`git status failed in ${repo}: ${statusResult.stderr}`);
+  // 1. Collect changed managed files — explicit, never an add-everything sweep.
+  //    Status paths are relative to the checkout root, so fossil runs there.
+  const root = vcs.repoRoot(repoCwd);
+  if (!root.ok) {
+    error(`fossil checkout not found in ${repo}: ${root.reason}`);
   }
-
-  // Parse porcelain output into two lists:
-  //   changedFiles — all affected paths (old + new for renames) → goes into result.files
-  //   filesToStage — paths to pass to git add (rename old-paths are already staged by
-  //                  the rename op and no longer exist in the worktree; only add new paths)
-  const changedFiles: string[] = [];
-  const filesToStage: string[] = [];
-  for (const line of statusResult.stdout.split('\n').filter(Boolean).filter(l => !l.startsWith('??'))) {
-    // execGit trims the entire stdout string, which may strip the leading X-status
-    // space from the first output line. Normalize before slicing.
-    const normalized = line.trimStart();
-    const file = normalized.slice(2).trim();
-    const arrowIdx = file.indexOf(' -> ');
-    if (arrowIdx !== -1) {
-      const oldPath = file.slice(0, arrowIdx).trim();
-      const newPath = file.slice(arrowIdx + 4).trim();
-      changedFiles.push(oldPath, newPath);
-      filesToStage.push(newPath); // old path already staged; worktree no longer has it
-    } else {
-      changedFiles.push(file);
-      filesToStage.push(file);
-    }
+  const status = vcs.status(root.value);
+  if (!status.ok) {
+    error(`fossil status failed in ${repo}: ${status.reason}`);
   }
+  const changed = status.value.filter(f => f.status !== 'EXTRA');
+  const changedFiles = changed.map(f => f.path);
 
   if (changedFiles.length === 0) {
     output(
@@ -3259,86 +2479,51 @@ function cmdPrSubrepo(
     return;
   }
 
-  // 2. Guard: refuse if branch already exists — checkout -b is non-idempotent
-  const branchCheck = execGit(['rev-parse', '--verify', branch], { cwd: repoCwd });
-  if (branchCheck.exitCode === 0) {
-    error(`Branch already exists in ${repo}: ${branch}. Delete it first or choose a unique name.`);
+  // 2. Guard: refuse if the branch already exists (open or closed). An unanswered probe refuses too (#3911).
+  const branchCheck = vcs.branchExists(root.value, branch);
+  if (!branchCheck.ok) {
+    error(`Could not check whether branch ${branch} exists in ${repo}: ${branchCheck.reason}`);
+  }
+  if (branchCheck.value) {
+    error(`Branch already exists in ${repo}: ${branch}. Choose a unique name.`);
   }
 
-  // Capture current HEAD before switching so rollback can return explicitly.
-  // git checkout - fails on a fresh single-branch repo with no prior HEAD.
-  const prevBranchResult = execGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repoCwd });
-  const prevBranchName = prevBranchResult.exitCode === 0 ? prevBranchResult.stdout.trim() : null;
-
-  // 3. Create branch
-  const checkoutResult = execGit(['checkout', '-b', branch], { cwd: repoCwd });
-  if (checkoutResult.exitCode !== 0) {
-    error(`Failed to create branch ${branch} in ${repo}: ${checkoutResult.stderr}`);
+  // 3. A deleted managed file is recorded as a removal: forget it (the disk is untouched).
+  const missing = changed.filter(f => f.status === 'MISSING').map(f => f.path);
+  const forgot = vcs.forgetFiles(root.value, missing);
+  if (!forgot.ok) {
+    error(`Failed to stage removals in ${repo}: ${forgot.reason}`);
   }
 
-  // Helper: rollback the created branch and return to the previous HEAD.
-  const rollback = (): void => {
-    if (prevBranchName) {
-      execGit(['checkout', prevBranchName], { cwd: repoCwd });
+  // 4. Commit exactly the changed paths onto the new branch (#2112).
+  const committed = vcs.commitPaths(root.value, { message: commitMessage, files: changedFiles, branch }, { timeout: commitTimeout });
+  if (!committed.ok) {
+    if (vcs.isTimeout(committed)) {
+      // #3886 (PR-subrepo counterpart): name the timeout instead of echoing a killed hook's partial output.
+      error(commitTimeoutHead(commitTimeout, repo));
     }
-    execGit(['branch', '-D', branch], { cwd: repoCwd });
-  };
-
-  // 4. Stage explicit files (never git add -A per universal-anti-patterns.md:44)
-  for (const file of filesToStage) {
-    const addResult = execGit(['add', '--', file], { cwd: repoCwd });
-    if (addResult.exitCode !== 0) {
-      rollback();
-      error(`Failed to stage ${file} in ${repo}: ${addResult.stderr}`);
-    }
+    error(`Failed to commit in ${repo}: ${committed.reason}`);
   }
-
-  // 5. Commit — pathspec limits the commit to the staged files only (#2112).
-  // changedFiles includes both old and new paths for renames so the full
-  // rename is captured atomically (pathspec on newPath alone would leave the
-  // deletion of oldPath stranded in the index).
-  const isMergeInProgressPr = execGit(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: repoCwd }).exitCode === 0;
-  const canScopePr = changedFiles.length > 0 && !isMergeInProgressPr;
-  const commitArgs = canScopePr
-    ? ['commit', '-m', commitMessage, '--', ...changedFiles]
-    : ['commit', '-m', commitMessage];
-  // #3859 follow-up fix as cmdCommit above (line ~2081) — git 2.39.5 needs
-  // this override for pathspec-scoped AND whole-index commits alike.
-  const commitEnvPr: Record<string, string> = {
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'diff.ignoreSubmodules', GIT_CONFIG_VALUE_0: 'dirty',
-  };
-  const commitResult = execGit(commitArgs, { cwd: repoCwd, timeout: commitTimeout, env: commitEnvPr });
-  if (commitResult.exitCode !== 0) {
-    rollback();
-    if (isSpawnTimeout(commitResult)) {
-      // #3886 (PR-subrepo counterpart): name the timeout and the stale lock
-      // instead of echoing the killed hook's partial stderr.
-      error(commitTimeoutHead(repoCwd, commitTimeout, repo));
-    }
-    error(`Failed to commit in ${repo}: ${commitResult.stderr}`);
+  if (committed.value.id === null) {
+    output(
+      { ok: true, repo, branch, committed: false, reason: 'nothing_to_commit', files: [] },
+      raw,
+      'nothing_to_commit',
+    );
+    return;
   }
+  const commitHash = committed.value.id;
 
-  // 6. Capture commit hash
-  const hashResult = execGit(['rev-parse', '--short', 'HEAD'], { cwd: repoCwd });
-  const commitHash = hashResult.exitCode === 0 ? hashResult.stdout.trim() : null;
+  // 5. Remote URL. The GitHub slug only ever matched a git `origin`.
+  const remote = vcs.remoteUrl(root.value);
+  const remoteUrl = remote.ok ? remote.value : null;
+  const remoteSlug: string | null = null;
 
-  // 7. Capture remote URL and derive GitHub owner/repo slug for gh pr create
-  const remoteResult = execGit(['remote', 'get-url', 'origin'], { cwd: repoCwd });
-  const remoteUrl = remoteResult.exitCode === 0 ? remoteResult.stdout.trim() : null;
-  let remoteSlug: string | null = null;
-  if (remoteUrl) {
-    const m = remoteUrl.match(/github\.com[:/](.+?)(?:\.git)?$/);
-    remoteSlug = m ? m[1] : null;
-  }
-
-  // 8. Push with --set-upstream so gh pr create can find the branch.
-  //    Network operation — use a longer timeout than the default 10 s.
-  //    Do NOT rollback on push failure — the commit already exists on the local branch.
-  //    Deleting the branch here would destroy the only ref holding the user's work.
-  //    Leave the branch in place so the user can retry the push.
-  const pushResult = execGit(['push', '--set-upstream', 'origin', branch], { cwd: repoCwd, timeout: 60_000 });
-  if (pushResult.exitCode !== 0) {
-    error(`Failed to push ${branch} in ${repo}: ${pushResult.stderr}\nBranch ${branch} was created locally — retry with: git -C ${repo} push --set-upstream origin ${branch}`);
+  // 6. Sync. Network operation with its own longer timeout. Never undone on
+  //    failure: the check-in on the new branch is the only copy of the work.
+  const synced = vcs.sync(root.value);
+  if (!synced.ok) {
+    error(`Failed to sync ${branch} in ${repo}: ${synced.reason}\nCheck-in ${commitHash} was created locally on branch ${branch} — retry with: fossil sync (in ${repo})`);
   }
 
   const result = {
@@ -3351,7 +2536,7 @@ function cmdPrSubrepo(
     remote_url: remoteUrl,
     remote_slug: remoteSlug,
   };
-  output(result, raw, `${repo}@${commitHash ?? 'unknown'}`);
+  output(result, raw, `${repo}@${commitHash}`);
 }
 
 function cmdSummaryExtract(ctx: ProjectContext, summaryPath: string | undefined, fields: string[] | undefined, raw: boolean): void {
@@ -4057,8 +3242,8 @@ function cmdScaffold(ctx: ProjectContext, type: string, options: ScaffoldOptions
 
 function cmdStats(ctx: ProjectContext, format: string | undefined, raw: boolean): void {
   requireProjectContext(ctx, 'cmdStats');
-  // ADR-4908 §3: `.planning` reads resolve against projectRoot; the commit-history git calls run in worktreeRoot.
-  const gitCwd = ctx.worktreeRoot;
+  // ADR-4908 §3: `.planning` reads resolve against projectRoot; the history queries run in worktreeRoot.
+  const vcsCwd = ctx.worktreeRoot;
   const phasesDir = planningPaths(ctx).phases;
   const roadmapPath = planningPaths(ctx).roadmap;
   const reqPath = planningPaths(ctx).requirements;
@@ -4259,20 +3444,14 @@ function cmdStats(ctx: ProjectContext, format: string | undefined, raw: boolean)
     if (activityMatch) lastActivity = activityMatch[1].trim();
   }
 
-  // Git stats
+  // Check-in history of the checked-out version (fossil's own initial check-in included).
+  // The JSON keys keep their documented git_* names (docs/CLI-TOOLS.md, workflows/stats.md).
   let gitCommits = 0;
   let gitFirstCommitDate: string | null = null;
-  const commitCount = execGit(['rev-list', '--count', 'HEAD'], { cwd: gitCwd });
-  if (commitCount.exitCode === 0) {
-    gitCommits = parseInt(commitCount.stdout, 10) || 0;
-  }
-  const rootHash = execGit(['rev-list', '--max-parents=0', 'HEAD'], { cwd: gitCwd });
-  if (rootHash.exitCode === 0 && rootHash.stdout) {
-    const firstCommit = rootHash.stdout.split('\n')[0].trim();
-    const firstDate = execGit(['show', '-s', '--format=%as', firstCommit], { cwd: gitCwd });
-    if (firstDate.exitCode === 0) {
-      gitFirstCommitDate = firstDate.stdout || null;
-    }
+  const history = vcs.historySummary(vcsCwd);
+  if (history.ok) {
+    gitCommits = history.value.count;
+    gitFirstCommitDate = history.value.firstDate;
   }
 
   const result = {
@@ -4314,7 +3493,7 @@ function cmdStats(ctx: ProjectContext, format: string | undefined, raw: boolean)
       out += `| ${p.display_id ?? p.number} | ${p.name} | ${p.plans} | ${p.summaries} | ${p.status} |\n`;
     }
     if (gitCommits > 0) {
-      out += `\n**Git:** ${gitCommits} commits`;
+      out += `\n**Fossil:** ${gitCommits} check-ins`;
       if (gitFirstCommitDate) out += ` (since ${gitFirstCommitDate})`;
       out += '\n';
     }
@@ -4328,57 +3507,45 @@ function cmdStats(ctx: ProjectContext, format: string | undefined, raw: boolean)
 /**
  * Check whether a commit should be allowed based on the `commit_docs`
  * precedence chain, INCLUDING any `phase_commit_docs.<phase-id>` override
- * (#3587/#3601). Rejects commits that stage `.planning/` files when the
- * resolved policy is false. Intended for use as a pre-commit hook guard —
- * see `commit-docs-guard enable` above.
+ * (#3587/#3601). Rejects a check-in that includes `.planning/` files when the
+ * resolved policy is false. Run by the before-commit hook `commit-docs-guard
+ * enable` registers; phase detection and precedence are the single owners
+ * `cmdCommit` uses, so the two cannot diverge (#3588 Part 1).
  *
- * The phase is derived from the STAGED `.planning/` paths via the single-
- * owner `detectPhaseNumberFromFiles` (the same helper `cmdCommit` uses), and
- * the policy itself is resolved via the single-owner `resolveCommitDocsPolicy`
- * (also shared with `cmdCommit`) — this function never re-derives phase
- * detection or precedence, so it cannot diverge from `cmdCommit`'s decision
- * for the same staged tree (#3588 Part 1: this guard was previously
- * phase-blind, reading only project-level `commit_docs` and directly
- * contradicting `gsd-tools query commit`'s phase-aware resolution).
- *
- * Staged paths are read via `git diff --cached --name-only -z`, NUL-
- * delimited, rather than the LF-delimited default. Without `-z`, git
- * C-style-quotes (wraps in double quotes, octal-escapes) any path containing
- * a non-ASCII byte, a space-adjacent special character, or a literal quote —
- * `.planning/café.md` is reported as `".planning/caf\303\251.md"`, which
- * does not start with `.planning/`, so the old LF-based filter silently
- * missed it and allowed the commit (#3588 F2: a false negative in the harm
- * direction this guard exists to prevent). `-z` disables that quoting
- * entirely and NUL-terminates each path instead, so every staged path is
- * read as literal, unquoted bytes and no unquoting logic is needed.
+ * Fossil has no index. Inside the hook, the files being committed come from
+ * the commit description file fossil hands the hook (`%A`, exported by the
+ * hook script as GSD_COMMIT_MANIFEST): `STATUS path` lines, checkout-relative.
+ * Run by hand, it judges every uncommitted change to a managed file.
  */
 function cmdCheckCommit(ctx: ProjectContext, raw: boolean): void {
   requireProjectContext(ctx, 'cmdCheckCommit');
-  // ADR-4908 §3: the staged-files probe runs git in worktreeRoot; config and the ignore check read the project.
+  // ADR-4908 §3: the changed-files probe runs in worktreeRoot; config and the ignore check read the project.
   const cwd = ctx.worktreeRoot;
   const config = loadConfig(ctx);
 
-  // #5548: execGit scrubs the repo-location vars, but inside the pre-commit hook git sets them
-  // (GIT_DIR/GIT_WORK_TREE of an explicit --git-dir commit, GIT_INDEX_FILE of a `-a` / `<path>`
-  // commit) to name the repo being committed: hand them back or the guard finds no repo and allows.
-  const hookEnv: Record<string, string> = {};
-  for (const k of GIT_LOCATION_ENV_VARS) if (process.env[k] !== undefined) hookEnv[k] = process.env[k]!;
-  const stagedResult = execGit(['diff', '--cached', '--name-only', '-z'], { cwd, env: hookEnv });
-  if (stagedResult.exitCode === 0) {
-    const files = stagedResult.stdout.split('\0').filter(Boolean);
+  let files: string[] | null = null;
+  const manifestPath = process.env['GSD_COMMIT_MANIFEST'];
+  if (manifestPath) {
+    const manifest = platformReadSync(manifestPath);
+    if (manifest !== null) files = parseCommitManifest(manifest);
+  } else {
+    const changed = vcs.changedFiles(cwd);
+    if (changed.ok) files = changed.value;
+  }
+  if (files !== null) {
     const planningFiles = files.filter(f => f.startsWith('.planning/'));
 
     if (planningFiles.length > 0) {
       const policy = resolveCommitDocsPolicy(
         config,
         detectPhaseNumberFromFiles(planningFiles),
-        () => isGitIgnored(ctx, '.planning', hookEnv),
+        () => isVcsIgnored(ctx, '.planning'),
       );
       if (!policy.resolved) {
         error(
-          `commit_docs is false but ${planningFiles.length} .planning/ file(s) are staged:\n` +
+          `commit_docs is false but ${planningFiles.length} .planning/ file(s) are in this check-in:\n` +
           planningFiles.map(f => `  ${f}`).join('\n') +
-          `\n\nTo unstage: git reset HEAD ${planningFiles.join(' ')}`
+          '\n\nTo leave them out, name only the other files: fossil commit -m "<message>" <file>...'
         );
         return;
       }
@@ -4390,21 +3557,36 @@ function cmdCheckCommit(ctx: ProjectContext, raw: boolean): void {
       return;
     }
   }
-  // exitCode !== 0 (no staged files / not a git repo) or no .planning/ files staged — allow
-
+  // Unreadable manifest / not a checkout, or no .planning/ files in the check-in — allow.
   output({ allowed: true, reason: 'no_planning_files_staged' }, raw, 'allowed');
 }
 
-// ─── commit-docs-guard: opt-in pre-commit hook (#3588) ─────────────────────
+/**
+ * The paths in a fossil before-commit description file: header lines are
+ * lowercase `key value`, then one `STATUS path` line per file, then
+ * `checkin-comment` and the comment text (never parsed as paths).
+ */
+function parseCommitManifest(content: string): string[] {
+  const out: string[] = [];
+  for (const line of normalizeEol(content).split('\n')) {
+    if (line === 'checkin-comment') break;
+    const m = /^([A-Z][A-Z_]*)\s+(.+)$/.exec(line);
+    if (m) out.push(m[2].trim().replace(/\\/g, '/'));
+  }
+  return out;
+}
+
+// ─── commit-docs-guard: opt-in before-commit hook (#3588) ──────────────────
 
 /**
- * Stable sentinel line identifying a `.git/hooks/pre-commit` file as ours.
- * Detection is by PRESENCE of this line, not byte-equality (design "Identifying
- * 'our' hook") — a user who appends a line to a GSD-written hook must not make
- * it unrecognizable, and a hook lacking this line must never be overwritten or
- * deleted by `commit-docs-guard enable`/`disable`.
+ * Stable sentinel line identifying the guard script as ours. Detection is by
+ * PRESENCE of this line, not byte-equality: a user who appends a line to a
+ * GSD-written script must not make it unrecognizable.
  */
 const COMMIT_DOCS_GUARD_MARKER = '# gsd-core:commit-docs-guard';
+
+/** Suffix of the guard script, written beside the repository file (hooks are per repository, shared by every checkout). */
+const COMMIT_DOCS_GUARD_SCRIPT_SUFFIX = '.gsd-commit-docs-guard.sh';
 
 /**
  * Locate `gsd-core/workflows/_runtime-launcher.snippet.sh` — the SAME
@@ -4428,15 +3610,12 @@ function findRuntimeLauncherSnippet(): string {
 }
 
 /**
- * Build the literal `.git/hooks/pre-commit` content `commit-docs-guard enable`
- * writes. Reuses the canonical gsd_run resolution preamble byte-for-byte
- * (read from disk, never hand-copied — see findRuntimeLauncherSnippet) so this
- * hook resolves `gsd-tools` exactly the way every other shipped workflow bash
- * block does, and cannot drift from it.
- *
- * LF-only (#3588 A2): the snippet file and every literal line here are joined
- * with `\n`; platformWriteSync additionally normalizes CRLF→LF on write, so a
- * CRLF shebang — which is not executable under Git Bash — cannot reach disk.
+ * Build the guard script `commit-docs-guard enable` writes. Reuses the
+ * canonical gsd_run resolution preamble byte-for-byte (read from disk, never
+ * hand-copied). fossil runs it as `bash <script> %A`; some builds do not quote
+ * %A, so the arguments are rejoined. It cds into the committing checkout (the
+ * description file's `checkout` line) so gsd-tools resolves that project.
+ * LF-only (#3588 A2): a CRLF shebang is not executable under Git Bash.
  */
 function buildCommitDocsGuardHookScript(): string {
   const snippetPath = findRuntimeLauncherSnippet();
@@ -4444,12 +3623,15 @@ function buildCommitDocsGuardHookScript(): string {
   const lines = [
     '#!/usr/bin/env bash',
     COMMIT_DOCS_GUARD_MARKER,
-    '# Refuses a commit that stages .planning/ files when `commit_docs` resolves',
-    '# false (honoring any per-phase override). Installed by',
-    '# `gsd-tools commit-docs-guard enable`; remove with',
+    '# Refuses a check-in that includes .planning/ files when `commit_docs` resolves',
+    '# false (honoring any per-phase override). Registered as a fossil before-commit',
+    '# hook by `gsd-tools commit-docs-guard enable`; remove with',
     '# `gsd-tools commit-docs-guard disable`. See',
     '# docs/how-to/keep-planning-docs-private.md.',
     'set -euo pipefail',
+    'export GSD_COMMIT_MANIFEST="$*"',
+    'checkout="$(sed -n \'s/^checkout //p\' "$GSD_COMMIT_MANIFEST" | head -n 1)"',
+    'if [ -n "$checkout" ]; then cd "$checkout"; fi',
     '',
     preamble,
     '',
@@ -4458,59 +3640,37 @@ function buildCommitDocsGuardHookScript(): string {
   return lines.join('\n') + '\n';
 }
 
-interface HooksDirResolution {
-  ok: boolean;
-  dir?: string;
-  reason?: string;
-}
-
-/**
- * #3886: resolve where a killed `git commit` would leave its stale
- * index.lock — via `git rev-parse --git-path index.lock`, never a literal
- * `.git/index.lock` join (#3588 row 8's class: a linked worktree's `.git` is
- * a FILE pointing at `<gitdir>/worktrees/<name>/`, so the literal path
- * cannot exist there while the real lock blocks the next commit). Best
- * effort: any resolution failure falls back to the literal join, and the
- * message already hedges with "may remain".
- */
-function resolveIndexLockPath(cwd: string): string {
-  const result = execGit(['rev-parse', '--git-path', 'index.lock'], { cwd });
-  if (result.exitCode !== 0) return path.join(cwd, '.git', 'index.lock');
-  const raw = result.stdout.trim();
-  return raw ? (path.isAbsolute(raw) ? raw : path.join(cwd, raw)) : path.join(cwd, '.git', 'index.lock');
-}
-
-/** #3886: the timeout head shared by all three commit sites; pr-subrepo passes `repo` to keep its `after Ns in <repo> (` wording. */
-function commitTimeoutHead(cwd: string, timeoutMs: number, repo?: string): string {
+/** #3886: the timeout head shared by all three commit sites; pr-subrepo passes `repo`. */
+function commitTimeoutHead(timeoutMs: number, repo?: string): string {
   return (
-    `git commit timed out after ${timeoutMs / 1000}s${repo ? ` in ${repo}` : ''} (killed mid-hook; a stale lock may remain at ` +
-    `${resolveIndexLockPath(cwd)} — remove it if no git process is running)`
+    `fossil commit timed out after ${timeoutMs / 1000}s${repo ? ` in ${repo}` : ''} (killed, possibly mid-hook; ` +
+    'check `fossil timeline -n 1` for whether the check-in landed before retrying)'
   );
 }
 
-/** #3886: the head plus the killed hook's partial output (cmdCommit and commit-to-subrepo). */
-function commitTimeoutMessage(cwd: string, timeoutMs: number, stderr: string, stdout: string): string {
-  return `${commitTimeoutHead(cwd, timeoutMs)}. Partial stderr: ${stderr || stdout || '(none)'}`;
+/** #3886: the head plus the failure detail (cmdCommit and commit-to-subrepo). */
+function commitTimeoutMessage(timeoutMs: number, detail: string): string {
+  return `${commitTimeoutHead(timeoutMs)}. Detail: ${detail || '(none)'}`;
 }
 
-/**
- * Resolve the real git hooks directory for `cwd` via `git rev-parse
- * --git-path hooks` — never a literal `.git/hooks` join (#3588 row 8: a
- * linked worktree or submodule's `.git` is a FILE pointing elsewhere, and
- * this is the one git-native call that already resolves that correctly).
- */
-function resolveCommitDocsGuardHooksDir(cwd: string): HooksDirResolution {
-  const gitDirResult = execGit(['rev-parse', '--git-dir'], { cwd });
-  if (gitDirResult.exitCode !== 0) {
-    return { ok: false, reason: 'not_a_git_repo' };
-  }
-  const hooksPathResult = execGit(['rev-parse', '--git-path', 'hooks'], { cwd });
-  if (hooksPathResult.exitCode !== 0) {
-    return { ok: false, reason: 'not_a_git_repo' };
-  }
-  const hooksDirRaw = hooksPathResult.stdout.trim();
-  const hooksDir = path.isAbsolute(hooksDirRaw) ? hooksDirRaw : path.join(cwd, hooksDirRaw);
-  return { ok: true, dir: hooksDir };
+interface GuardLocation {
+  /** The guard script path, beside the repository file. */
+  script: string;
+  /** Ids of before-commit hooks that run our script. */
+  hookIds: number[];
+}
+
+/** Where the guard lives for the checkout at `cwd`, or a failure reason. */
+function locateCommitDocsGuard(cwd: string): { ok: true; value: GuardLocation } | { ok: false; reason: string } {
+  const info = vcs.checkoutInfo(cwd);
+  if (!info.ok) return { ok: false, reason: info.reason };
+  const script = info.value.repository + COMMIT_DOCS_GUARD_SCRIPT_SUFFIX;
+  const hooks = vcs.listHooks(cwd);
+  if (!hooks.ok) return { ok: false, reason: hooks.reason };
+  const hookIds = hooks.value
+    .filter(h => h.type === 'before-commit' && h.command.includes(COMMIT_DOCS_GUARD_SCRIPT_SUFFIX))
+    .map(h => h.id);
+  return { ok: true, value: { script, hookIds } };
 }
 
 /** Marker presence, not byte-equality (#3588 row B10). */
@@ -4519,88 +3679,72 @@ function isCommitDocsGuardHook(content: string): boolean {
 }
 
 /**
- * `gsd-tools commit-docs-guard enable` — write `.git/hooks/pre-commit`.
- * Behavior table (40-design.md rows 1-3, 8-9): refuses to clobber a foreign
- * hook, refuses when `core.hooksPath` would make our own write inert, and is
- * idempotent when already enabled.
+ * `gsd-tools commit-docs-guard enable` — write the guard script and register
+ * it as a before-commit hook of the repository. Fossil runs every hook of a
+ * type in sequence, so another before-commit hook is never clobbered. Refuses
+ * to overwrite a script at our path that GSD did not write; idempotent.
  */
 function cmdCommitDocsGuardEnable(ctx: ProjectContext, raw: boolean): void {
   requireProjectContext(ctx, 'cmdCommitDocsGuardEnable');
-  // ADR-4908 §3: git resolves the shared hooks directory itself, from the checkout it runs in.
+  // ADR-4908 §3: hooks belong to the repository, found from the checkout the process runs in.
   const cwd = ctx.worktreeRoot;
-  const hooksDir = resolveCommitDocsGuardHooksDir(cwd);
-  if (!hooksDir.ok || !hooksDir.dir) {
-    error('not a git repository (or any of the parent directories)', ERROR_REASON.COMMIT_DOCS_GUARD_NOT_A_REPO);
+  const guard = locateCommitDocsGuard(cwd);
+  if (!guard.ok) {
+    error(`not a fossil checkout (or fossil could not answer): ${guard.reason}`, ERROR_REASON.COMMIT_DOCS_GUARD_NOT_A_REPO);
     return;
   }
-
-  // core.hooksPath already set: our .git/hooks/pre-commit would be inert —
-  // git would never invoke it. Silently writing an ignored file is worse
-  // than refusing (design row 9).
-  const hooksPathConfig = execGit(['config', '--get', 'core.hooksPath'], { cwd });
-  if (hooksPathConfig.exitCode === 0 && hooksPathConfig.stdout.trim() !== '') {
-    const configuredPath = hooksPathConfig.stdout.trim();
+  const { script, hookIds } = guard.value;
+  const existing = platformReadSync(script);
+  if (existing !== null && !isCommitDocsGuardHook(existing)) {
     error(
-      `core.hooksPath is set to "${configuredPath}"; a hook written to ${path.join(hooksDir.dir, 'pre-commit')} ` +
-      `would never run. Wire commit-docs-guard into "${configuredPath}" manually, or unset core.hooksPath first.`,
-      ERROR_REASON.COMMIT_DOCS_GUARD_HOOKS_PATH_SET,
+      `refusing to overwrite ${script}: it does not carry the ${COMMIT_DOCS_GUARD_MARKER} marker, so GSD did not write it.`,
+      ERROR_REASON.COMMIT_DOCS_GUARD_FOREIGN_HOOK,
     );
+  }
+  if (existing !== null && hookIds.length > 0) {
+    // Already ours — idempotent no-op (row 3). Leave any user edits intact.
+    try { fs.chmodSync(script, 0o755); } catch { /* best-effort */ }
+    output({ enabled: true, action: 'already_enabled', path: script }, raw, 'already_enabled');
     return;
   }
-
-  const hookPath = path.join(hooksDir.dir, 'pre-commit');
-  const existing = platformReadSync(hookPath);
-  if (existing !== null) {
-    if (!isCommitDocsGuardHook(existing)) {
-      error(
-        `refusing to overwrite an existing pre-commit hook at ${hookPath} that GSD did not write. ` +
-        `Remove or rename it, or wire commit-docs-guard into it by hand.`,
-        ERROR_REASON.COMMIT_DOCS_GUARD_FOREIGN_HOOK,
-      );
-    }
-    // Already ours — idempotent no-op (row 3). Leave any user edits intact;
-    // just make sure the executable bit survived.
-    try { fs.chmodSync(hookPath, 0o755); } catch { /* best-effort */ }
-    output({ enabled: true, action: 'already_enabled', path: hookPath }, raw, 'already_enabled');
-    return;
+  if (existing === null) platformWriteSync(script, buildCommitDocsGuardHookScript());
+  try { fs.chmodSync(script, 0o755); } catch { /* best-effort: run through bash anyway */ }
+  if (hookIds.length === 0) {
+    const added = vcs.addHook(cwd, { type: 'before-commit', command: `bash "${script.replace(/\\/g, '/')}" %A` });
+    if (!added.ok) error(`could not register the before-commit hook: ${added.reason}`, ERROR_REASON.COMMIT_DOCS_GUARD_NOT_A_REPO);
   }
-
-  platformWriteSync(hookPath, buildCommitDocsGuardHookScript());
-  fs.chmodSync(hookPath, 0o755);
-  output({ enabled: true, action: 'written', path: hookPath }, raw, 'enabled');
+  output({ enabled: true, action: 'written', path: script }, raw, 'enabled');
 }
 
 /**
- * `gsd-tools commit-docs-guard disable` — remove `.git/hooks/pre-commit`
- * ONLY when it is the hook we wrote (marker presence). Never deletes a
- * foreign hook (design row 5); a missing hook is a no-op success, not an
- * error (row 6).
+ * `gsd-tools commit-docs-guard disable` — unregister our before-commit hook
+ * and remove the script ONLY when it carries the marker. Never deletes a
+ * foreign script (row 5); nothing registered is a no-op success (row 6).
  */
 function cmdCommitDocsGuardDisable(ctx: ProjectContext, raw: boolean): void {
   requireProjectContext(ctx, 'cmdCommitDocsGuardDisable');
   const cwd = ctx.worktreeRoot;
-  const hooksDir = resolveCommitDocsGuardHooksDir(cwd);
-  if (!hooksDir.ok || !hooksDir.dir) {
-    error('not a git repository (or any of the parent directories)', ERROR_REASON.COMMIT_DOCS_GUARD_NOT_A_REPO);
+  const guard = locateCommitDocsGuard(cwd);
+  if (!guard.ok) {
+    error(`not a fossil checkout (or fossil could not answer): ${guard.reason}`, ERROR_REASON.COMMIT_DOCS_GUARD_NOT_A_REPO);
     return;
   }
-
-  const hookPath = path.join(hooksDir.dir, 'pre-commit');
-  const existing = platformReadSync(hookPath);
-  if (existing === null) {
-    output({ disabled: true, action: 'noop', path: hookPath }, raw, 'noop');
+  const { script, hookIds } = guard.value;
+  const existing = platformReadSync(script);
+  if (existing === null && hookIds.length === 0) {
+    output({ disabled: true, action: 'noop', path: script }, raw, 'noop');
     return;
   }
-  if (!isCommitDocsGuardHook(existing)) {
+  if (existing !== null && !isCommitDocsGuardHook(existing)) {
     error(
-      `refusing to remove the pre-commit hook at ${hookPath}: it does not carry the ` +
-      `${COMMIT_DOCS_GUARD_MARKER} marker, so GSD did not write it.`,
+      `refusing to remove ${script}: it does not carry the ${COMMIT_DOCS_GUARD_MARKER} marker, so GSD did not write it.`,
       ERROR_REASON.COMMIT_DOCS_GUARD_FOREIGN_HOOK,
     );
   }
-
-  fs.unlinkSync(hookPath);
-  output({ disabled: true, action: 'removed', path: hookPath }, raw, 'disabled');
+  const removed = vcs.deleteHooks(cwd, hookIds);
+  if (!removed.ok) error(`could not unregister the before-commit hook: ${removed.reason}`, ERROR_REASON.COMMIT_DOCS_GUARD_NOT_A_REPO);
+  if (existing !== null) fs.unlinkSync(script);
+  output({ disabled: true, action: 'removed', path: script }, raw, 'disabled');
 }
 
 export = {

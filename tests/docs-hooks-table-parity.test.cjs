@@ -62,6 +62,7 @@ const EXPECTED_SURFACE_HOOKS = [
   'gsd-context-monitor.js',
   'gsd-graphify-update.sh',
   'gsd-path-export.js',
+  'gsd-planning-wiki-sync.js',
   'gsd-pause-hook.js',
   'gsd-phase-boundary.sh',
   'gsd-prompt-guard.js',

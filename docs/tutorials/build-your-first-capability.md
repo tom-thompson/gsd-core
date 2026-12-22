@@ -246,6 +246,6 @@ The capability you built is fully declarative: it owns a prompt fragment and a h
 ## Where next
 
 - [Publish a capability](../how-to/publish-a-capability.md) — package and share your capability via a URL or registry.
-- [Import a capability from a URL](../how-to/import-a-capability-from-a-url.md) — install a third-party capability from a git URL, tarball, or npm package.
+- [Import a capability from a URL](../how-to/import-a-capability-from-a-url.md) — install a third-party capability from a tarball URL or npm package.
 - [Capability manifest reference](../reference/capability-manifest.md) — all fields, types, and validation rules for `capability.json`.
 - [Capability trust model](../explanation/capability-trust-model.md) — why declarative capabilities need no consent prompt and how executable surfaces are disclosed.

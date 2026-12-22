@@ -30,7 +30,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 const { GIT_FIXTURE_TIMEOUT_MS, LOOP_HOOK_POINT_CLI_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { createTempDir, cleanup } = require('./helpers.cjs');
 
@@ -63,20 +62,28 @@ function extractFirstBashBlock(block) {
   return buffer.join('\n');
 }
 
+// A real Fossil checkout in `dir`: the repository file and FOSSIL_HOME sit under `dir` (never added),
+// and FOSSIL_HOME/FOSSIL_USER go into process.env so the fence's gsd_run calls read the same repository.
+function fossilIn(dir, args) {
+  const r = require('node:child_process').spawnSync('fossil', args, { cwd: dir, encoding: 'utf8', timeout: GIT_FIXTURE_TIMEOUT_MS });
+  assert.equal(r.status, 0, `fossil ${args.join(' ')}: ${r.stderr}`);
+  return r.stdout;
+}
 function seedFixtureRepo(dir) {
-  gitOrThrow(['init', '-q'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['config', 'user.email', 't@example.com'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['config', 'user.name', 'T'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['config', 'commit.gpgsign', 'false'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
+  process.env.FOSSIL_HOME = path.join(dir, '.fossil-home');
+  process.env.FOSSIL_USER = 't';
+  fs.mkdirSync(process.env.FOSSIL_HOME, { recursive: true });
+  fossilIn(dir, ['init', '.fixture.fossil', '--admin-user', 't']);
+  fossilIn(dir, ['open', '.fixture.fossil', '--force', '--nosync']);
 }
 
 function writeAndCommit(dir, relPath, content, message) {
   const abs = path.join(dir, relPath);
   fs.mkdirSync(path.dirname(abs), { recursive: true });
   fs.writeFileSync(abs, content);
-  gitOrThrow(['add', '-A'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['commit', '-q', '-m', message], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  return gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS }).trim();
+  fossilIn(dir, ['add', '--dotfiles', relPath]);
+  fossilIn(dir, ['commit', '-m', message, '--no-warnings', '--', relPath]);
+  return fossilIn(dir, ['timeline', '-n', '1', '-t', 'ci', '-F', '%H']).split(/\r?\n/)[0].trim();
 }
 
 function seedTwoMilestones(tmpDir) {

@@ -68,6 +68,16 @@ before(() => {
 });
 after(() => cleanup(repo));
 
+/** The handoff directory the shipped regression gate resolves from `cwd` under `env`, as a native path. */
+function handoffDir(cwd, env) {
+  const line = fs.readFileSync(path.join(__dirname, '..', 'gsd-core', 'workflows', 'execute-phase', 'steps', 'regression-gate.md'), 'utf8')
+    .split(/\r?\n/).find((l) => l.startsWith('_GSD_HANDOFF='));
+  assert.ok(line, 'regression-gate.md carries the handoff-directory line');
+  const res = runHook('-c', [`${line}\ncd "$_GSD_HANDOFF" && { pwd -W 2>/dev/null || pwd; }`], { interpreter: 'bash', cwd, env });
+  assertSeamExit(assert, res, 0, 'the handoff line must resolve');
+  return res.stdout.trim();
+}
+
 /** Run a script in a fresh bash process: no variable survives into the next call. */
 function runBlock(script) {
   const res = runHook('-c', [script], { interpreter: 'bash', cwd: repo });
@@ -206,13 +216,14 @@ describe('#6813: the regression gate excludes exactly the current phase\'s direc
       }
       const cwd = subdir ? path.join(proj, subdir) : proj;
       fs.mkdirSync(cwd, { recursive: true });
-      const staleList = path.join(proj, '.git', 'gsd-handoff', 'regression-files');
-      fs.mkdirSync(path.dirname(staleList), { recursive: true });
-      fs.writeFileSync(staleList, 'tests/old.py\n');
       const override = { GSD_TOOLS };
       if (inScope !== null) override.PHASE_NUMBER = inScope;
       if (project) override.GSD_PROJECT = project;
       const env = isolatedEnv({ home: proj, override });
+      // The handoff directory is keyed by the checkout root (the cwd outside a checkout), resolved by the shipped line.
+      const staleList = path.join(handoffDir(cwd, env), 'regression-files');
+      fs.mkdirSync(path.dirname(staleList), { recursive: true });
+      fs.writeFileSync(staleList, 'tests/old.py\n');
       const run = rewrite
         ? `gsd_run() { _o=$(node "$GSD_TOOLS" "$@") || return; case " $* " in *" --pick ${rewrite.pick} "*) ${REWRITES[rewrite.as]};; esac; printf '%s\\n' "$_o"; }`
         : 'gsd_run() { node "$GSD_TOOLS" "$@"; }';

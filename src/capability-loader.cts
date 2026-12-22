@@ -38,6 +38,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { CHECKOUT_DB_NAMES } from './vcs.cjs';
 
 type Registry = Record<string, unknown>;
 
@@ -309,7 +310,8 @@ function hasGenuineProjectMarker(dir: string): boolean {
     if (fs.existsSync(planning) && fs.statSync(planning).isDirectory()) return true;
   } catch { /* fall through */ }
   try {
-    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    // A Fossil checkout root (GSD manages Fossil projects only, ADR-XXXX).
+    if (CHECKOUT_DB_NAMES.some((name) => fs.existsSync(path.join(dir, name)))) return true;
   } catch { /* fall through */ }
   return false;
 }

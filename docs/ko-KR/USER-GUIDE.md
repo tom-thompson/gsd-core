@@ -17,6 +17,7 @@ GSD Core의 설명형 동반 가이드 — 여기서 방향을 잡은 후 전용
 - [스파이킹 및 스케칭](#스파이킹--스케칭)
 - [백로그 및 스레드](#백로그--스레드)
 - [워크스트림 및 워크스페이스](#워크스트림--워크스페이스)
+- [Fossil 프로젝트, 위키, 티켓](#fossil-프로젝트-위키-티켓)
 - [보안](#보안)
 - [사용 예시](#사용-예시)
 - [문제 해결](#문제-해결)
@@ -73,9 +74,8 @@ GSD 핵심 루프는 **discuss → plan → execute → verify → ship**이며,
 | `--validate` | `/gsd-quick` | 계획 검사 및 실행 후 검증 추가 |
 | `--chain` | `/gsd-discuss-phase` | 중단 없이 discuss → plan → execute 자동 연결 |
 | `--skip-research` | `/gsd-plan-phase` | 도메인이 이미 익숙할 때 리서치 에이전트 건너뛰기 |
-| `--draft` | `/gsd-ship` | 검토 준비 대신 초안 PR 생성 |
 
-모든 플래그가 포함된 전체 명령어 레퍼런스는 [`docs/COMMANDS.md`](COMMANDS.md)를 참조하세요. 구성 옵션(모델 프로필, 워크플로우 에이전트, git 브랜치)은 [`docs/CONFIGURATION.md`](CONFIGURATION.md)를 참조하세요.
+모든 플래그가 포함된 전체 명령어 레퍼런스는 [`docs/COMMANDS.md`](COMMANDS.md)를 참조하세요. 구성 옵션(모델 프로필, 워크플로우 에이전트, Fossil 브랜치)은 [`docs/CONFIGURATION.md`](CONFIGURATION.md)를 참조하세요.
 
 ---
 
@@ -114,7 +114,7 @@ GSD 핵심 루프는 **discuss → plan → execute → verify → ship**이며,
              │  └──────────┬─────────┘    │
              │             │              │
              │  ┌──────────▼─────────┐    │
-             │  │ /gsd-ship          │    │  <- Create PR (optional)
+             │  │ /gsd-ship          │    │  <- Merge to trunk + sync
              │  └──────────┬─────────┘    │
              │             │              │
              │     Next Phase?────────────┘
@@ -330,9 +330,9 @@ AI가 생성한 프런트엔드가 시각적으로 일관되지 않은 이유는
 
 워크스트림과 워크스페이스 모두 격리를 제공하지만, 수준이 다릅니다.
 
-**워크스트림**은 동일한 코드베이스와 git 히스토리를 공유하지만 계획 아티팩트를 격리합니다 — 더 가볍고, 여러 마일스톤 영역을 동시에 작업할 때 적합합니다. [워크스트림으로 병렬 작업](how-to/work-in-parallel-with-workstreams.md)을 참조하세요.
+**워크스트림**은 동일한 코드베이스와 Fossil 히스토리를 공유하지만 계획 아티팩트를 격리합니다 — 더 가볍고, 여러 마일스톤 영역을 동시에 작업할 때 적합합니다. [워크스트림으로 병렬 작업](how-to/work-in-parallel-with-workstreams.md)을 참조하세요.
 
-**워크스페이스**는 자체 `.planning/`을 가진 별도의 리포지토리 워크트리를 생성합니다 — 더 무겁고, 피처 브랜치 또는 멀티 리포지토리 격리에 적합합니다. [워크스페이스로 작업 격리](how-to/isolate-work-with-workspaces.md)를 참조하세요.
+**워크스페이스**는 자체 `.planning/`을 가진 별도의 리포지토리 Fossil 체크아웃(또는 클론)을 생성합니다 — 더 무겁고, 피처 브랜치 또는 멀티 리포지토리 격리에 적합합니다. [워크스페이스로 작업 격리](how-to/isolate-work-with-workspaces.md)를 참조하세요.
 
 | 명령어                             | 목적                                               |
 | ---------------------------------- | ---------------------------------------------------- |
@@ -350,6 +350,18 @@ cd ~/gsd-workspaces/feature-b
 /gsd-workspace --list
 /gsd-workspace --remove feature-b
 ```
+
+---
+
+## Fossil 프로젝트, 위키, 티켓
+
+GSD는 Fossil 프로젝트만 관리합니다(Fossil 2.29 이상이 `PATH`에 필요). 기본 브랜치는 `trunk`(Fossil `main-branch` 설정)입니다.
+
+- **병렬 실행:** 병렬 실행기는 같은 저장소 파일의 별도 Fossil 체크아웃(`gsd-tools checkout create`, 브랜치 `gsd/<phase>-<plan>`)에서 작업하고, trunk로의 병합은 계획 잠금 아래 순차적으로 이루어집니다. `/gsd-cleanup`은 병합이 끝난 `gsd/*` 브랜치를 닫습니다(Fossil 브랜치는 삭제되지 않음).
+- **위키의 계획 문서:** `planning.store: "wiki"`이면 `.planning/<path>.md`는 위키 페이지 `GSD/<path>`에 대응하며, `.planning/`은 커밋되지 않는 로컬 미러입니다. `gsd-tools planning pull`이 세션 시작/재개 시 미러를 채우고, `gsd-planning-wiki-sync` 훅이 각 편집을 위키로 푸시하며, 게이트의 `planning push --check`는 미러와 위키가 다르면 실패합니다.
+- **티켓:** 단계와 계획은 GSD 스키마의 Fossil 티켓으로 추적됩니다(`/gsd-tickets apply`로 설정). 에이전트의 작업 큐는 담당자 `clanker`이며, `/gsd-next`와 `/gsd-progress`가 이 큐를 읽습니다. `/gsd-inbox`는 미분류 티켓을 분류합니다.
+- **출시:** `/gsd-ship`은 작업 브랜치를 trunk에 병합하고 `fossil sync`합니다. `gsd-pr-branch`는 폐지되었습니다.
+- **기존 git 프로젝트:** `fossil import --git`으로 이력을 가져오고 `gsd-tools planning import`로 계획 문서를 위키에 올립니다. [git에서 Fossil로 마이그레이션](../migration/git-to-fossil.md)을 참조하세요.
 
 ---
 
@@ -429,7 +441,7 @@ AI 코딩 도구는 패키지 이름을 환각합니다. 공격자는 npm, PyPI,
 ## 명령어 및 구성 레퍼런스
 
 - **명령어 레퍼런스:** 모든 안정적 명령어의 플래그, 서브명령어, 예시는 [`docs/COMMANDS.md`](COMMANDS.md)를 참조하세요.
-- **구성 레퍼런스:** 전체 `config.json` 스키마, 모델 프로필 테이블, git 브랜치 전략, 보안 설정은 [`docs/CONFIGURATION.md`](CONFIGURATION.md)를 참조하세요.
+- **구성 레퍼런스:** 전체 `config.json` 스키마, 모델 프로필 테이블, Fossil 브랜치 전략(`vcs.*`), 플래닝 저장소, 티켓 설정, 보안 설정은 [`docs/CONFIGURATION.md`](CONFIGURATION.md)를 참조하세요.
 - **Discuss 모드:** 인터뷰 vs 가정 모드는 [`docs/workflow-discuss-mode.md`](workflow-discuss-mode.md)를 참조하세요.
 
 ---
@@ -447,7 +459,7 @@ claude --dangerously-skip-permissions
 /gsd-plan-phase 1           # Research + plan + verify
 /gsd-execute-phase 1        # Parallel execution
 /gsd-verify-work 1          # Manual UAT
-/gsd-ship 1                 # Create PR from verified work
+/gsd-ship 1                 # Merge verified work into trunk, fossil sync
 /gsd-ui-review 1            # Visual audit (frontend phases)
 /clear
 /gsd-progress --next                   # Auto-detect and run next step
@@ -766,7 +778,7 @@ WINDSURF_CONFIG_DIR=~/.codeium/windsurf-next npx @opengsd/gsd-core@latest --wind
 
 ### 민감/비공개 프로젝트 작업
 
-`/gsd-new-project` 중 또는 `/gsd-settings`를 통해 `commit_docs: false`로 설정하세요. `.planning/`을 `.gitignore`에 추가하세요.
+`planning.store: "wiki"`(새 Fossil 프로젝트의 기본값)이면 계획 문서는 Fossil 위키에 있고 `.planning/`은 ignore-glob으로 제외된 로컬 미러이므로 체크아웃에 커밋되지 않습니다. `planning.store: "files"`에서는 `/gsd-new-project` 중 또는 `/gsd-settings`를 통해 `commit_docs: false`로 설정하고, `gsd-tools vcs ignore-local '.planning/*'`로 `.planning/`을 Fossil ignore-glob에 추가하세요(`.gitignore`는 Fossil에서 효과가 없습니다). 이미 커밋된 경우 `fossil forget .planning/` 후 커밋하세요.
 
 ### GSD 업데이트가 로컬 변경사항을 덮어씀
 
@@ -778,41 +790,37 @@ v1.17부터 설치 프로그램은 로컬에서 수정된 파일을 `gsd-local-p
 
 ### 워크플로우 진단 (`/gsd-forensics`)
 
-워크플로우가 명확하지 않은 방식으로 실패하면 `/gsd-forensics`를 실행하여 git 히스토리 이상, 아티팩트 무결성, 상태 불일치를 포함한 진단 보고서를 생성하세요. 출력은 `.planning/forensics/`로 이동합니다.
+워크플로우가 명확하지 않은 방식으로 실패하면 `/gsd-forensics`를 실행하여 Fossil 히스토리 이상, 아티팩트 무결성, 상태 불일치를 포함한 진단 보고서를 생성하세요. 출력은 `.planning/forensics/`로 이동합니다.
 
 ### 실행기 서브에이전트가 Bash 명령어에서 "Permission denied" 발생
 
-`~/.claude/settings.json`에 필요한 패턴을 추가하세요. 모든 스택에 필요한 핵심 패턴:
+대부분의 VCS 작업은 `gsd-tools vcs …`와 `gsd-tools checkout …`(`node`로 실행)을 거치며, 일부 단계는 `fossil`을 직접 호출합니다. `~/.claude/settings.json`의 `permissions.allow`에 필요한 패턴을 추가하세요. 모든 스택에 필요한 핵심 패턴:
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git worktree:*)",
-"Bash(git rebase:*)",
-"Bash(git reset:*)",
-"Bash(git checkout:*)",
-"Bash(git switch:*)",
-"Bash(git restore:*)",
-"Bash(git stash:*)",
-"Bash(git rm:*)",
-"Bash(git mv:*)",
-"Bash(git fetch:*)",
-"Bash(git cherry-pick:*)",
-"Bash(git apply:*)",
-"Bash(gh:*)"
+"Bash(node:*)",
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil stash:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil rm:*)",
+"Bash(fossil mv:*)",
+"Bash(fossil info:*)",
+"Bash(fossil changes:*)",
+"Bash(fossil extras:*)",
+"Bash(fossil sync:*)"
 ```
 
 **프로젝트별 권한:** `~/.claude/settings.json` 대신 프로젝트 루트의 `.claude/settings.local.json`에 동일한 `permissions.allow` 블록을 추가하세요.
 
 ### 병렬 실행으로 빌드 잠금 오류 발생
 
-GSD는 v1.26부터 이를 자동으로 처리합니다. 이전 버전을 사용 중이라면 프로젝트의 `CLAUDE.md`에 다음을 추가하세요:
-
-```markdown
-## Git Commit Rules for Agents
-All subagent/executor commits MUST use `--no-verify`.
-```
+GSD는 이를 자동으로 처리합니다. 병렬 실행기는 각자 별도의 Fossil 체크아웃에서 작업하며, before-commit 훅 경합이 계속되면 `workflow.worktree_skip_hooks: true`로 실행기의 커밋별 훅을 건너뛰고 웨이브마다 한 번 메인 체크아웃에서 실행하게 할 수 있습니다.
 
 병렬 실행을 완전히 비활성화하려면: `/gsd-settings` → `parallelization.enabled`를 `false`로 설정하세요.
 
@@ -823,7 +831,7 @@ All subagent/executor commits MUST use `--no-verify`.
 | 문제                                 | 해결책                                                                   |
 | ------------------------------------ | ------------------------------------------------------------------------ |
 | 컨텍스트 손실 / 새 세션              | `/gsd-resume-work` 또는 `/gsd-progress`                                  |
-| 단계가 잘못됨                        | 단계 커밋을 `git revert`한 후 재계획                                     |
+| 단계가 잘못됨                        | `/gsd-undo --phase NN`으로 단계 커밋을 되돌린 후 재계획                  |
 | 범위 변경 필요                       | `/gsd-phase` (기본), `/gsd-phase --insert`, 또는 `/gsd-phase --remove`   |
 | 무언가 고장남                        | `/gsd-debug "description"` (수정 없이 분석만 하려면 `--diagnose` 추가)   |
 | STATE.md 동기화 오류                 | `state validate` 후 `state sync`                                         |
@@ -875,7 +883,7 @@ All subagent/executor commits MUST use `--no-verify`.
       VERIFICATION.md     # Post-execution verification results
       XX-UI-SPEC.md       # UI design contract (from /gsd-ui-phase)
       XX-UI-REVIEW.md     # Visual audit scores (from /gsd-ui-review)
-  ui-reviews/             # Screenshots from /gsd-ui-review (gitignored)
+  ui-reviews/             # Screenshots from /gsd-ui-review (Fossil ignore-glob)
 ```
 
 ---

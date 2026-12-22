@@ -9,7 +9,8 @@
 GSD's `execute-phase` is wave-based: plans carry a wave number, waves run
 sequentially, and plans *within* a wave run in parallel when their
 `files_modified` sets don't overlap. On most runtimes GSD realizes that by
-fanning out one backgrounded `gsd-executor` agent (in a worktree) per plan.
+fanning out one backgrounded `gsd-executor` agent per plan, each in its own
+Fossil checkout that GSD creates with `gsd-tools checkout create`.
 
 On **Claude Code** that fan-out degrades. Backgrounded agents on Claude Code have
 no `Agent`/`Task` tool, so they cannot nest subagents ([#853]). The autonomous
@@ -84,7 +85,7 @@ and ignored.
 | GSD concept | Workflow primitive |
 |---|---|
 | Wave | `parallel()` stage barrier |
-| Plan (`use_worktree` not `false`) | `agent(brief, { agentType: 'gsd-executor', isolation: 'worktree', schema })` — the schema makes the executor return its worktree metadata as validated JSON |
+| Plan (`use_worktree` not `false`) | `agent(brief, { agentType: 'gsd-executor', isolation: 'worktree', schema })` — the schema makes the executor return its isolation metadata (`agent_id`, `checkout_path`, `branch`, `expected_base`) as validated JSON |
 | Plan (`use_worktree: false`) | `agent(brief, { agentType: 'gsd-executor' })` (no isolation) |
 | `files_modified` overlap | forces the plans into separate sequential stages |
 | Wave | a `phase("Wave <id>")` group, matching a `meta.phases` entry |
@@ -92,15 +93,24 @@ and ignored.
 | Phase token cap | recorded in `summary.budgetTokens`; `budget` is read-only in a script |
 
 Because the emitted script composes the **same** `gsd-executor` agent the
-inline path uses, with worktree isolation applied **per plan** from the
+inline path uses, with isolation applied **per plan** from the
 manifest's `use_worktree` field, it produces the same `SUMMARY.md` artifacts
 and commits — the only difference is the execution vehicle. `use_worktree`
 mirrors execute-phase.md step 2.5's per-plan submodule safety gate exactly: a
-plan that touches a submodule path is never forced into worktree isolation,
+plan that touches a submodule path is never forced into isolation,
 whichever backend dispatches it ([#2772]).
 
+> **Fossil port note.** The emitted script still asks for Claude Code's
+> `isolation: 'worktree'`, which is git-only. The inline path no longer uses
+> harness isolation: it creates a Fossil checkout per plan and pins the
+> dispatch to it (see `execute-phase/steps/executor-isolation-dispatch.md`).
+> `emitWorkflowScript` has not been changed to match, so on a Fossil project
+> the emitted script's isolation request does not produce a Fossil checkout;
+> `execution_backend: inline` keeps the standard checkout dispatch.
+
 The script hands each plan's result back as `{ plan, expects_worktree, metadata,
-error }`. The worktree metadata used to be pulled out of the executor's prose with a
+error }`; the orchestrator records each entry with `gsd-tools checkout
+record-agent`, and `checkout cleanup-wave` consumes the manifest. The metadata used to be pulled out of the executor's prose with a
 regular expression, so a reply that missed the expected block simply produced
 `null`. Passing a JSON Schema on `agent()` moves that check into Claude Code, which
 validates the reply and asks the executor to retry (up to five times). Each agent

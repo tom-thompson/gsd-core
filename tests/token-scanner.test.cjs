@@ -13,8 +13,8 @@
  * RED convention from Phases 1-2).
  *
  * Covers test-matrix rows 1-10: tokenizeShellLike (1-5), indentWidth (6-10).
- * extractBranchArgument (rows 11-17) lives in git-cmd.js, tested in
- * tests/worktree-safety.test.cjs's folded bug-3129 block, not here.
+ * (extractBranchArgument was dropped with the Fossil port: vcs-cmd.js classifies
+ * fossil commands and has no branch-argument extractor.)
  */
 
 const { test, describe } = require('node:test');
@@ -30,7 +30,7 @@ const path = require('node:path');
 const fc = require('./helpers/fast-check-setup.cjs');
 
 const { tokenizeShellLike, indentWidth } = require('../gsd-core/bin/lib/token-scanner.cjs');
-const { tokenize: gitCmdTokenize } = require(path.join(__dirname, '..', 'hooks', 'lib', 'git-cmd.js'));
+const { tokenize: vcsCmdTokenize } = require(path.join(__dirname, '..', 'hooks', 'lib', 'vcs-cmd.js'));
 
 // ─── tokenizeShellLike — rows 1-5 ──────────────────────────────────────────
 
@@ -60,7 +60,7 @@ describe('tokenizeShellLike', () => {
     assert.deepStrictEqual(tokenizeShellLike(''), []);
   });
 
-  test('row 5: parity with git-cmd.js\'s current tokenize() on every existing #3129 fixture', () => {
+  test('row 5: parity with vcs-cmd.js\'s current tokenize() on every existing #3129 fixture', () => {
     const fixtures = [
       'git commit -m "feat: add thing"',
       "git commit -m 'fix: typo'",
@@ -86,8 +86,8 @@ describe('tokenizeShellLike', () => {
     for (const cmd of fixtures) {
       assert.deepStrictEqual(
         tokenizeShellLike(cmd),
-        gitCmdTokenize(cmd),
-        `tokenizeShellLike must match git-cmd.js's tokenize() for: ${JSON.stringify(cmd)}`,
+        vcsCmdTokenize(cmd),
+        `tokenizeShellLike must match vcs-cmd.js's tokenize() for: ${JSON.stringify(cmd)}`,
       );
     }
   });
@@ -157,7 +157,7 @@ describe('property: tokenizeShellLike is the inverse of joining whitespace-free 
 describe('tokenizeShellLike { splitOperators: true } (#6242)', () => {
   const split = (cmd) => tokenizeShellLike(cmd, { splitOperators: true });
 
-  test('the default call never splits operators (git-cmd parity)', () => {
+  test('the default call never splits operators (vcs-cmd parity)', () => {
     assert.deepStrictEqual(tokenizeShellLike('echo hi; git add -f x'), ['echo', 'hi;', 'git', 'add', '-f', 'x']);
     assert.deepStrictEqual(tokenizeShellLike('a&&b'), ['a&&b']);
   });

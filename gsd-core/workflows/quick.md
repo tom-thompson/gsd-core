@@ -39,7 +39,7 @@ Parse `$ARGUMENTS` for:
 After parsing, normalize: if `$DISCUSS_MODE` and `$RESEARCH_MODE` and `$VALIDATE_MODE` are all true, set `$FULL_MODE=true`. This ensures `--discuss --research --validate` is treated identically to `--full`.
 
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 RESPONSE_LANGUAGE=$(gsd_run query config-get response_language --raw --default "" 2>/dev/null || echo "")
 ```
 
@@ -163,36 +163,34 @@ RUNTIME=$(gsd_run query config-get runtime --default claude --raw 2>/dev/null ||
 **Resolve isolation now (#2584/#2652).** Read @gsd-core/references/dispatch-isolation-gate.md
 and run its `Resolve ISOLATION`, `Single-agent dispatch sites`, and `Resolve the harness flag`
 blocks in order; they set `ISOLATION`/`HARNESS_FLAG` via `query dispatch-isolation`.
-`ISOLATION` — not `RUNTIME` — gates every worktree decision below. Substitute `{harnessFlag}`
-in Step 6's `Agent()` with `$HARNESS_FLAG`+comma when `ISOLATION = "harness-worktree"`, else
-empty. `{harnessFlag}`
-is a template placeholder, not a shell variable.
+`ISOLATION` — not `RUNTIME` — gates every isolation decision below. With `ISOLATION = "harness-worktree"`
+GSD creates a Fossil checkout for the executor (`gsd_run checkout create`, Step 6) and dispatches it with
+the subagent tool **without** any `isolation=` parameter: a harness can only isolate git repositories, so
+the `HARNESS_FLAG` the gate resolves is never passed for a Fossil project. The `<checkout>` prompt block
+pins the executor to its checkout.
 
-If `USE_WORKTREES` is not `"false"`, run a startup orphan sweep before spawning any executors. This reaps locked worktrees whose lock-owner process is dead, whose branch is merged into the default branch, and whose lock file mtime is older than 5 minutes. Running it at startup prevents accumulation of orphaned worktrees from prior sessions that exited without cleanup (#3707).
+If `USE_WORKTREES` is not `"false"`, run a startup orphan sweep before spawning any executors. This reaps executor checkouts (and stale checkout records) that prior sessions left behind — old, idle, clean checkouts whose branch is merged into the default branch. Running it at startup prevents accumulation of orphaned checkouts from prior sessions that exited without cleanup (#3707).
 
 ```bash
 if [ "$USE_WORKTREES" != "false" ]; then
-  gsd_run query worktree.reap-orphans 2>/dev/null || true
+  gsd_run checkout reap-orphans 2>/dev/null || true
 fi
 ```
 
-If the project uses git submodules, worktree isolation is unsafe **only when the quick task touches a submodule path**. The previous behavior unconditionally disabled worktree isolation whenever `.gitmodules` existed, which penalised every quick task in a submodule project even when the task was nowhere near a submodule. Parse submodule paths from `.gitmodules` so the executor can act on actual submodule paths rather than the mere file's existence:
+If the project contains nested Fossil checkouts (child directories that hold their own checkout DB, `.fslckout` or `_FOSSIL_`; Fossil has no submodules), checkout isolation is unsafe **only when the quick task touches one of those paths**. Detect them so the executor can act on actual nested-repository paths:
 
 ```bash
-# Parse submodule paths from .gitmodules once (empty if no .gitmodules).
-# SUBMODULE_PATHS is a newline-separated list of repo-relative paths used as
-# a fail-loud commit-time guard inside the quick-task executor — if the
-# executor stages any path that falls inside SUBMODULE_PATHS, it must abort
-# the commit and surface the conflict rather than silently corrupting the
-# submodule state.
-if [ -f .gitmodules ]; then
-  SUBMODULE_PATHS=$(git config --file .gitmodules --get-regexp '^submodule\..*\.path$' 2>/dev/null | awk '{print $2}')
-else
-  SUBMODULE_PATHS=""
-fi
+# SUBMODULE_PATHS is a newline-separated list of repo-relative paths (empty when
+# there are none), used as a fail-loud commit-time guard inside the quick-task
+# executor — if the executor is about to commit any path that falls inside
+# SUBMODULE_PATHS, it must abort the commit and surface the conflict rather than
+# committing into a repository it does not own.
+# detectSubRepos lists child directories holding their own Fossil checkout DB
+# (.fslckout or _FOSSIL_); --pick joins them with commas. Empty when there are none.
+SUBMODULE_PATHS=$(gsd_run init new-project --pick sub_repos_detected 2>/dev/null | tr ',' '\n' | grep -v '^[[:space:]]*$')
 ```
 
-Quick mode does not have a pre-declared `files_modified` list (the task is freeform), so use a fail-loud guard at commit time: when the executor stages files for the quick-task commit, if any staged path falls inside a `SUBMODULE_PATHS` entry, abort with a clear error explaining that worktree-isolated commits cannot safely span submodule boundaries — the user can re-run with `workflow.use_worktrees=false` to fall back to sequential execution on the main tree. If `SUBMODULE_PATHS` is empty (no `.gitmodules` in the repo), worktree isolation proceeds normally.
+Quick mode does not have a pre-declared `files_modified` list (the task is freeform), so use a fail-loud guard at commit time: before each `gsd_run vcs commit`, if any path in its `--files` list falls inside a `SUBMODULE_PATHS` entry, abort with a clear error explaining that checkout-isolated commits cannot span a nested repository — the user can re-run with `workflow.use_worktrees=false` to fall back to sequential execution in the main checkout. If `SUBMODULE_PATHS` is empty (no nested checkout), checkout isolation proceeds normally.
 
 **If `roadmap_exists` is false:** Error — Quick mode requires an active project with ROADMAP.md. Run `/gsd:new-project` first.
 
@@ -206,58 +204,45 @@ Quick tasks can run mid-phase - validation only checks ROADMAP.md exists, not ph
 
 **If `branch_name` is set:** Check out the quick-task branch before any planning commits.
 
-The new branch must fork off the project's default branch (`origin/HEAD`), not
-off whatever HEAD happens to be checked out — otherwise consecutive quick tasks
-compound on top of each other and stay unpushed (#2916). If `$branch_name`
-already exists locally, reuse it as-is so resumed work is not rebased.
+The new branch must fork off the tip of the project's default branch (`trunk` unless
+`vcs.base_branch` says otherwise), not off whatever check-in happens to be checked
+out — otherwise consecutive quick tasks compound on top of each other (#2916). If
+`$branch_name` already exists in the repository, reuse it as-is so resumed work is
+not moved.
 
 ```bash
-DEFAULT_BRANCH=$(gsd_run query git.base-branch 2>/dev/null \
-  || git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||' \
-  || echo main)
+DEFAULT_BRANCH=$(gsd_run vcs default-branch --raw 2>/dev/null || echo trunk)
 
-if git show-ref --verify --quiet "refs/heads/$branch_name"; then
-  git switch "$branch_name" \
+if gsd_run vcs resolve "$branch_name" --raw >/dev/null 2>&1; then
+  gsd_run vcs update "$branch_name" >/dev/null \
     || { echo "ERROR: Could not switch to existing quick-task branch '$branch_name'." >&2; exit 1; }
 else
-  # Fetch the default branch so origin/$DEFAULT_BRANCH is current. If the fetch
-  # fails (offline, no remote, auth failure) AND we have no local copy of
-  # origin/$DEFAULT_BRANCH to fall back on, abort — creating the branch off
-  # arbitrary HEAD is exactly the bug #2916 fixed.
-  if ! git fetch --quiet origin "$DEFAULT_BRANCH"; then
-    if ! git show-ref --verify --quiet "refs/remotes/origin/$DEFAULT_BRANCH"; then
-      echo "ERROR: Could not fetch origin/$DEFAULT_BRANCH and no local copy exists. Refusing to create '$branch_name' off the current HEAD (#2916). Resolve the remote/network issue and retry." >&2
-      exit 1
-    fi
-    echo "WARNING: git fetch origin $DEFAULT_BRANCH failed; using the local copy of origin/$DEFAULT_BRANCH as base." >&2
+  # Pull the remote's check-ins first when a remote is configured, so the new
+  # branch forks from the current tip of $DEFAULT_BRANCH. Offline or no remote:
+  # the local tip, with a warning — the explicit start point below still never
+  # falls back to the arbitrary current check-in (#2916).
+  _QREMOTE=$(fossil remote 2>/dev/null)
+  if [ -n "$_QREMOTE" ] && [ "$_QREMOTE" != off ] && ! gsd_run vcs sync >/dev/null 2>&1; then
+    echo "WARNING: fossil sync failed; forking '$branch_name' from the local tip of $DEFAULT_BRANCH." >&2
   fi
 
-  if [ -n "$(git status --porcelain)" ]; then
-    echo "WARNING: Uncommitted changes present. Carrying them onto the new quick-task branch — they will be branched off origin/$DEFAULT_BRANCH (not the previous-task HEAD)."
-  else
-    # Best-effort: fast-forward the local default branch so subsequent local
-    # work sees the latest tip. Failure here is non-fatal because we always
-    # create the new branch directly from origin/$DEFAULT_BRANCH below.
-    git switch --quiet "$DEFAULT_BRANCH" 2>/dev/null \
-      && git merge --ff-only --quiet "origin/$DEFAULT_BRANCH" 2>/dev/null \
-      || true
+  if [ "$(gsd_run vcs is-clean --raw 2>/dev/null)" != "true" ]; then
+    echo "WARNING: Uncommitted changes present. Carrying them onto the new quick-task branch — it forks from the tip of $DEFAULT_BRANCH (not the previous-task check-in)."
   fi
 
-  # Pin the new branch to origin/$DEFAULT_BRANCH so the start point is
-  # deterministic regardless of which branch we are currently on (#2916).
-  # On success HEAD is exactly at origin/$DEFAULT_BRANCH, so a post-creation
-  # merge-base / "ahead-of" guard would be unreachable — the explicit base
-  # argument here is the single source of correctness for #2916.
-  # --no-track: with the default branch.autoSetupMerge=true, checkout -b from a
-  # remote-tracking ref wires branch.<name>.merge to refs/heads/$DEFAULT_BRANCH
-  # (origin/master), so a GUI sync pushes quick-task commits straight onto
-  # origin/$DEFAULT_BRANCH, bypassing PR review (#2498).
-  git checkout -b "$branch_name" "origin/$DEFAULT_BRANCH" --no-track \
-    || { echo "ERROR: Could not create '$branch_name' from origin/$DEFAULT_BRANCH (#2916)." >&2; exit 1; }
+  # Pin the new branch to the tip of $DEFAULT_BRANCH so the start point is
+  # deterministic regardless of which branch is checked out (#2916): move the
+  # checkout there (uncommitted edits ride along), create the branch from that
+  # tip (`fossil branch new` records it with an empty check-in), then switch to it.
+  gsd_run vcs update "$DEFAULT_BRANCH" >/dev/null \
+    || { echo "ERROR: Could not move to the tip of $DEFAULT_BRANCH; refusing to create '$branch_name' off the current check-in (#2916)." >&2; exit 1; }
+  fossil branch new "$branch_name" "$DEFAULT_BRANCH" >/dev/null \
+    && gsd_run vcs update "$branch_name" >/dev/null \
+    || { echo "ERROR: Could not create '$branch_name' from $DEFAULT_BRANCH (#2916)." >&2; exit 1; }
 fi
 ```
 
-All quick-task commits for this run stay on that branch. User handles merge/rebase afterward.
+All quick-task commits for this run stay on that branch. The user merges it afterward (`fossil merge`).
 
 ---
 
@@ -276,10 +261,10 @@ Create the directory for this quick task:
 ```bash
 QUICK_DIR="${task_dir}"
 mkdir -p "$QUICK_DIR"
-# Worktree-relative form for an isolated executor (#5085): the guard blocks outside paths.
+# Checkout-relative form for an isolated executor (#5085): the guard blocks outside paths.
 _QTOP=$(gsd_run query project-context --raw 2>/dev/null)
 _QTOP_DIR=$(gsd_run --cwd "$QUICK_DIR" query project-context --raw 2>/dev/null)
-QUICK_DIR_REL=$(git -C "$QUICK_DIR" rev-parse --show-prefix 2>/dev/null)
+QUICK_DIR_REL=$(cd "$QUICK_DIR" 2>/dev/null && gsd_run vcs prefix --raw 2>/dev/null)
 QUICK_DIR_REL="${QUICK_DIR_REL%/}"
 if [ -z "$QUICK_DIR_REL" ] || [ "$_QTOP" != "$_QTOP_DIR" ]; then QUICK_DIR_REL="$QUICK_DIR"; fi
 ```
@@ -394,59 +379,40 @@ If `section_manifest` is `null` or `"worktree-pre-dispatch-commit"` is in its `i
 
 **Step 6: Spawn executor**
 
-Auto-degrade to sequential if HEAD has diverged from the worktree fork base (#1941, mirrors
-execute-phase's #683/#1369 guard). Claude Code's `isolation="worktree"` forks new worktrees from
-`origin/HEAD`, not the live local HEAD. If a prior quick task in this session (or the Step 5.6
-pre-dispatch plan commit above) advanced local HEAD without an intervening `git push`,
-`origin/HEAD` stays pinned to a stale ancestor and the executor's `worktree_branch_check` guard
-halts with a base-mismatch fatal — potentially many commits behind, not just one. Run this check
-immediately before capturing `EXPECTED_BASE` so it reflects the most current local state.
+No fork-base auto-degrade here (#1941): GSD creates the executor's checkout itself, from exactly
+the check-in captured as `EXPECTED_BASE` below (`gsd_run checkout create --base "$EXPECTED_BASE"`), so
+the checkout cannot start from a stale base the way a harness-forked git worktree could.
 
-```bash
-if [ "$ISOLATION" = "harness-worktree" ] && [ "${USE_WORKTREES:-true}" != "false" ]; then
-  _QUICK_SHOULD_DEGRADE=$(gsd_run query worktree.base-check --mode "$ISOLATION" --pick shouldDegrade 2>/dev/null || true)
-  if [ "$_QUICK_SHOULD_DEGRADE" = "true" ]; then
-    _QUICK_DEGRADE_MSG=$(gsd_run query worktree.base-check --mode "$ISOLATION" --pick message 2>/dev/null || true)
-    [ -n "$_QUICK_DEGRADE_MSG" ] && printf '%s\n' "$_QUICK_DEGRADE_MSG" >&2
-    echo "⚠ [#1941] Worktree fork base diverged from orchestrator HEAD — auto-degrading to sequential mode for this quick task to avoid a base-mismatch halt." >&2
-    USE_WORKTREES=false
-    ISOLATION=none
-  fi
-fi
-
-# Re-resolve (and, as a side effect, re-persist) now that the base-check
-# auto-degrade above may have changed $ISOLATION since the Step 2 gate's
-# `dispatch-isolation` call (#3045). That first call recorded the NATURALLY
-# resolved mode into the run-scoped sentinel the isolation guard hooks read
-# (hooks/gsd-agent-isolation-guard.js, hooks/gsd-cursor-subagent-start.js via
-# hooks/lib/isolation-sentinel.js). The degrade above is decided HERE, in
-# shell — the resolver cannot see it — so without this the sentinel still
-# asserts `harness-worktree` while the dispatch below correctly omits the
-# harness flag, and the guard denies the dispatch with exit 2. `--force-isolation`
-# pushes the FINAL, shell-computed value through that SAME single write path
-# (`none` also clears the stored harnessFlag, since none applies to sequential
-# dispatch). Best-effort: a write failure here must never fail the task — the
-# guards' own sentinel-absent fallback is safe, just less precise.
-gsd_run query dispatch-isolation --raw --force-isolation "$ISOLATION" ${_RENEW_HELD:+--renew-held} ${_RENEW_HELD:+"$_RENEW_HELD"} >/dev/null 2>&1 || true
-```
-
-**Sequential-dispatch check (#6594):** when `ISOLATION=none` (including the auto-degrade above),
+**Sequential-dispatch check (#6594):** when `ISOLATION=none`,
 read and execute the "Sequential-dispatch check" section of
 `gsd-core/workflows/execute-phase/steps/sequential-root-pin.md` before the `Agent()` call below.
 On `PROTECTED_SEQUENTIAL_DISPATCH`, ask its one question (plain-text list under `TEXT_MODE`) and
 do not dispatch until the check passes.
 
-Capture current HEAD before spawning (used for worktree branch check):
+Capture the current check-in before spawning, and create the executor's checkout from it (isolated mode):
 ```bash
-EXPECTED_BASE=$(git rev-parse HEAD)
+EXPECTED_BASE=$(gsd_run vcs head --raw)
 if [ "$ISOLATION" = "harness-worktree" ]; then   # keyed on ISOLATION like every other dispatch-coupled branch (#2652)
   # BSD/macOS mktemp only randomizes XXXXXX when it is the final path component, so make a
   # suffixless temp then append the extension — portable across BSD + GNU (#1520).
-  QUICK_WORKTREE_MANIFEST=$(mktemp "${TMPDIR:-/tmp}/gsd-quick-worktree-XXXXXX") && mv "$QUICK_WORKTREE_MANIFEST" "${QUICK_WORKTREE_MANIFEST}.json" && QUICK_WORKTREE_MANIFEST="${QUICK_WORKTREE_MANIFEST}.json" || exit 1
-  printf '{"worktrees":[]}\n' > "$QUICK_WORKTREE_MANIFEST"
-  export QUICK_WORKTREE_MANIFEST
+  QUICK_CHECKOUT_MANIFEST=$(mktemp "${TMPDIR:-/tmp}/gsd-quick-checkout-XXXXXX") && mv "$QUICK_CHECKOUT_MANIFEST" "${QUICK_CHECKOUT_MANIFEST}.json" && QUICK_CHECKOUT_MANIFEST="${QUICK_CHECKOUT_MANIFEST}.json" || exit 1
+  QUICK_MAIN_ROOT=$(gsd_run query project-context --raw)
+  ORCH_ROOT="$QUICK_MAIN_ROOT" MANIFEST="$QUICK_CHECKOUT_MANIFEST" node -e 'const fs=require("fs");fs.writeFileSync(process.env.MANIFEST,JSON.stringify({orchestrator_root:process.env.ORCH_ROOT||null,checkouts:[]})+"\n")'
+  export QUICK_CHECKOUT_MANIFEST
+  # One Fossil checkout of the same repository, on a new branch forked from EXPECTED_BASE.
+  # --manifest records the entry ({agent_id, checkout_path, branch, expected_base}) itself.
+  CHECKOUT_BRANCH="gsd/quick-${quick_id}"
+  CHECKOUT_PATH=$(gsd_run checkout create --plan "quick-${quick_id}" --branch "$CHECKOUT_BRANCH" --base "$EXPECTED_BASE" \
+    --manifest "$QUICK_CHECKOUT_MANIFEST" --agent-id "quick-${quick_id}" --pick checkout_path) \
+    || { echo "FATAL: checkout create failed for quick task ${quick_id}" >&2; exit 1; }
+  [ -n "$CHECKOUT_PATH" ] || { echo "FATAL: checkout create returned no checkout_path for quick task ${quick_id}" >&2; exit 1; }
+  echo "CHECKOUT_PATH=$CHECKOUT_PATH"
+  echo "CHECKOUT_BRANCH=$CHECKOUT_BRANCH"
+  echo "QUICK_MAIN_ROOT=$QUICK_MAIN_ROOT"
 fi
 ```
+
+Substitute the printed values for `${CHECKOUT_PATH}`, `${CHECKOUT_BRANCH}` and `${QUICK_MAIN_ROOT}` in the prompt below.
 
 Spawn gsd-executor with plan reference:
 
@@ -458,42 +424,48 @@ Execute quick task ${quick_id}.
 ${RESUME_STAGE === 'execute' ? 'This run resumes the task: a plan task that a commit on this branch already implements (its message names ' + quick_id + ' and that task; another task can share the id) is done; check it, do not redo it.' : ''}
 
 ${ISOLATION === "harness-worktree" ? `
+<checkout path="${CHECKOUT_PATH}" branch="${CHECKOUT_BRANCH}">
+Your working copy is the Fossil checkout at ${CHECKOUT_PATH} (branch ${CHECKOUT_BRANCH}), which GSD
+created for this quick task; \`.gsd-checkout.json\` at its root marks it. Your shell does NOT start there:
+begin EVERY Bash call with \`cd "${CHECKOUT_PATH}" && \`, and give every Read/Edit/Write an absolute
+path under ${CHECKOUT_PATH}. Never edit or commit in the main checkout.
+</checkout>
+
 <worktree_branch_check>
-ORCHESTRATOR build-time embed (NOT a sub-agent runtime step): before this dispatch, read \`gsd-core/references/worktree-branch-check.md\`, substitute \`{EXPECTED_BASE}\` with the base SHA captured above (${EXPECTED_BASE}), substitute \`{EXPECTED_BASE_ALTERNATE}\` with \`${QUICK_PLAN_PARENT}\` when it differs from \`${EXPECTED_BASE}\` (otherwise empty), and replace this note with that fragment's \`<worktree_branch_check>\` block so the dispatched prompt carries the runnable guard verbatim — do not pass this instruction through in its place.
+ORCHESTRATOR build-time embed (NOT a sub-agent runtime step): before this dispatch, read \`gsd-core/references/worktree-branch-check.md\`, substitute \`{EXPECTED_BASE}\` with the base check-in captured above (${EXPECTED_BASE}), \`{checkout_path}\` / \`{checkout_branch}\` with ${CHECKOUT_PATH} / ${CHECKOUT_BRANCH}, \`{EXPECTED_BASE_ALTERNATE}\` with \`${QUICK_PLAN_PARENT}\` when it differs from \`${EXPECTED_BASE}\` (otherwise empty), and replace this note with that fragment's \`<worktree_branch_check>\` block so the dispatched prompt carries the runnable guard verbatim — do not pass this instruction through in its place.
 </worktree_branch_check>
 
-FIRST ACTION after the worktree branch check: ensure the quick PLAN.md exists at a worktree-rooted relative path before any Read/Edit/Write path can be primed. If \`${QUICK_DIR}/${quick_id}-PLAN.md\` is absent, materialize it from the shared git object store:
+FIRST ACTION after the worktree branch check: ensure the quick PLAN.md exists at a checkout-rooted relative path before any Read/Edit/Write path can be primed. GSD created your checkout from the check-in that holds the pre-dispatch plan commit, so it is normally there already. If \`${QUICK_DIR_REL}/${quick_id}-PLAN.md\` is absent (docs commits off: the plan is unmanaged and stayed in the main checkout), copy it in from the main checkout:
 
 \`\`\`bash
-QUICK_PLAN_COMMIT="${QUICK_PLAN_COMMIT}"
-QUICK_PLAN_PATH="${QUICK_DIR}/${quick_id}-PLAN.md"
+cd "${CHECKOUT_PATH}" || exit 42
+QUICK_MAIN_ROOT="${QUICK_MAIN_ROOT}"
+QUICK_PLAN_PATH="${QUICK_DIR_REL}/${quick_id}-PLAN.md"
 if [ ! -f "$QUICK_PLAN_PATH" ]; then
   mkdir -p "$(dirname "$QUICK_PLAN_PATH")"
-  git show "${QUICK_PLAN_COMMIT}:${QUICK_PLAN_PATH}" > "$QUICK_PLAN_PATH" || {
-    echo "FATAL: unable to materialize quick plan from ${QUICK_PLAN_COMMIT}:${QUICK_PLAN_PATH}; refusing to continue." >&2
+  cp "$QUICK_MAIN_ROOT/$QUICK_PLAN_PATH" "$QUICK_PLAN_PATH" || {
+    echo "FATAL: unable to materialize the quick plan from $QUICK_MAIN_ROOT/$QUICK_PLAN_PATH; refusing to continue." >&2
     exit 42
   }
 fi
-${DISCUSS_MODE ? `QUICK_CONTEXT_PATH="${QUICK_DIR}/${quick_id}-CONTEXT.md"
-if [ ! -f "$QUICK_CONTEXT_PATH" ] && git cat-file -e "${QUICK_PLAN_COMMIT}:$QUICK_CONTEXT_PATH" 2>/dev/null; then
-  mkdir -p "$(dirname "$QUICK_CONTEXT_PATH")"
-  git show "${QUICK_PLAN_COMMIT}:$QUICK_CONTEXT_PATH" > "$QUICK_CONTEXT_PATH" || {
-    echo "FATAL: unable to materialize quick context from ${QUICK_PLAN_COMMIT}:$QUICK_CONTEXT_PATH; refusing to continue." >&2
+${DISCUSS_MODE ? `QUICK_CONTEXT_PATH="${QUICK_DIR_REL}/${quick_id}-CONTEXT.md"
+if [ ! -f "$QUICK_CONTEXT_PATH" ] && [ -f "$QUICK_MAIN_ROOT/$QUICK_CONTEXT_PATH" ]; then
+  cp "$QUICK_MAIN_ROOT/$QUICK_CONTEXT_PATH" "$QUICK_CONTEXT_PATH" || {
+    echo "FATAL: unable to materialize quick context from $QUICK_MAIN_ROOT/$QUICK_CONTEXT_PATH; refusing to continue." >&2
     exit 42
   }
 fi
-` : ''}${RESEARCH_MODE ? `QUICK_RESEARCH_PATH="${QUICK_DIR}/${quick_id}-RESEARCH.md"
-if [ ! -f "$QUICK_RESEARCH_PATH" ] && git cat-file -e "${QUICK_PLAN_COMMIT}:$QUICK_RESEARCH_PATH" 2>/dev/null; then
-  mkdir -p "$(dirname "$QUICK_RESEARCH_PATH")"
-  git show "${QUICK_PLAN_COMMIT}:$QUICK_RESEARCH_PATH" > "$QUICK_RESEARCH_PATH" || {
-    echo "FATAL: unable to materialize quick research from ${QUICK_PLAN_COMMIT}:$QUICK_RESEARCH_PATH; refusing to continue." >&2
+` : ''}${RESEARCH_MODE ? `QUICK_RESEARCH_PATH="${QUICK_DIR_REL}/${quick_id}-RESEARCH.md"
+if [ ! -f "$QUICK_RESEARCH_PATH" ] && [ -f "$QUICK_MAIN_ROOT/$QUICK_RESEARCH_PATH" ]; then
+  cp "$QUICK_MAIN_ROOT/$QUICK_RESEARCH_PATH" "$QUICK_RESEARCH_PATH" || {
+    echo "FATAL: unable to materialize quick research from $QUICK_MAIN_ROOT/$QUICK_RESEARCH_PATH; refusing to continue." >&2
     exit 42
   }
 fi
 ` : ''}\`\`\`
 ` : `
 <sequential_execution>
-You are running as a SEQUENTIAL executor agent on the main working tree (set SEQUENTIAL=true in your Step 0 commit guard; a linked worktree on the configured branch is allowed, #4799).
+You are running as a SEQUENTIAL executor agent on the main checkout (set SEQUENTIAL=true in your Step 0 commit guard; a second checkout of the repository on the configured branch is allowed, #4799).
 </sequential_execution>
 `}
 
@@ -510,25 +482,27 @@ ${AGENT_SKILLS_EXECUTOR}
 <submodule_commit_guard>
 SUBMODULE_PATHS for this project: ${SUBMODULE_PATHS}
 
-If SUBMODULE_PATHS is non-empty, you MUST run this fail-loud guard immediately
-before EVERY git commit you create during this quick task (after \`git add\`,
-before \`git commit\`). Quick mode does not have a pre-declared files_modified
-list, so the guard runs at commit time:
+SUBMODULE_PATHS lists the project's nested Fossil checkouts (paths another
+repository owns). If it is non-empty, you MUST run this fail-loud guard
+immediately before EVERY \`gsd_run vcs commit\` you make during this quick task,
+with COMMIT_FILES set to the exact file list you are about to pass to \`--files\`.
+Quick mode does not have a pre-declared files_modified list, so the guard runs at
+commit time:
 
 \`\`\`bash
 SUBMODULE_PATHS=\"${SUBMODULE_PATHS}\"
 if [ -n \"\$SUBMODULE_PATHS\" ]; then
-  STAGED=\$(git diff --cached --name-only)
+  COMMIT_FILES=\"\${COMMIT_FILES:?set COMMIT_FILES to the --files list first}\"
   for sm_raw in \$SUBMODULE_PATHS; do
     sm=\"\${sm_raw#./}\"
     sm=\"\${sm%/}\"
     [ -z \"\$sm\" ] && continue
-    for f_raw in \$STAGED; do
+    for f_raw in \$COMMIT_FILES; do
       f=\"\${f_raw#./}\"
       f=\"\${f%/}\"
       case \"\$f\" in
         \"\$sm\"|\"\$sm\"/*)
-          echo \"ABORT: staged path \$f_raw falls inside submodule \$sm — worktree-isolated commits cannot safely span submodule boundaries. Re-run with workflow.use_worktrees=false.\" >&2
+          echo \"ABORT: path \$f_raw falls inside nested repository \$sm — checkout-isolated commits cannot span a nested repository. Re-run with workflow.use_worktrees=false.\" >&2
           exit 1 ;;
       esac
     done
@@ -536,15 +510,15 @@ if [ -n \"\$SUBMODULE_PATHS\" ]; then
 fi
 \`\`\`
 
-If the guard aborts, do NOT attempt the commit, do NOT remove the staged files,
+If the guard aborts, do NOT attempt the commit, do NOT revert the edited files,
 and do NOT continue subsequent tasks. Surface the abort message in your
-SUMMARY.md and stop — the user must rerun with worktrees disabled.
+SUMMARY.md and stop — the user must rerun with checkout isolation disabled.
 </submodule_commit_guard>
 
 <constraints>
 - Execute all tasks in the plan
 - Commit each task atomically (code changes only)
-- Run the <submodule_commit_guard> bash block before every \`git commit\` if SUBMODULE_PATHS is non-empty
+- Run the <submodule_commit_guard> bash block before every \`gsd_run vcs commit\` if SUBMODULE_PATHS is non-empty
 - Create summary at: ${ISOLATION === "harness-worktree" ? QUICK_DIR_REL : QUICK_DIR}/${quick_id}-SUMMARY.md with `status: complete` in SUMMARY frontmatter (required so the audit-open milestone-close scanner recognises the task as done, not [unknown])
 - Do NOT commit docs artifacts (SUMMARY.md, STATE.md, PLAN.md) — the orchestrator handles the docs commit in Step 8
 - If a Write/Edit is denied by gsd-worktree-path-guard, stop and report the denial in your final message — do not work around it by copying or moving the file with Bash (cp, mv, redirects)
@@ -553,39 +527,39 @@ SUMMARY.md and stop — the user must rerun with worktrees disabled.
 ",
   subagent_type="gsd-executor",
   model="{executor_model}",
-  {harnessFlag}
   description="Execute: ${DESCRIPTION}"
 )
 ```
 
 > **ORCHESTRATOR RULE — CODEX RUNTIME**: After calling Agent() above, stop working on this task immediately. Do not read more files, edit code, or run tests related to this task while the subagent is active. Wait for the subagent to return its result. This prevents duplicate work, conflicting edits, and wasted context. Only resume when the subagent result is available.
 
-If the executor ran isolated (`ISOLATION = "harness-worktree"` at dispatch), append its returned `{agent_id, worktree_path, branch, expected_base, allowed_bases}` metadata to `QUICK_WORKTREE_MANIFEST` before cleanup. Set `expected_base` to `${EXPECTED_BASE}` and `allowed_bases` to `["${EXPECTED_BASE}", "${QUICK_PLAN_PARENT}"]` with duplicates and empty values removed. If any required field is unavailable, stop and ask for recovery; do not discover global worktrees.
+If the executor ran isolated (`ISOLATION = "harness-worktree"` at dispatch), `checkout create --manifest` already recorded its `{agent_id, checkout_path, branch, expected_base}` entry in `QUICK_CHECKOUT_MANIFEST` — do **not** also call `checkout record-agent`. If the manifest or its entry is missing, stop and ask for recovery; do not discover checkouts globally.
 
 After executor returns:
-1. **Worktree cleanup:** If the executor ran isolated (`ISOLATION = "harness-worktree"` at dispatch), merge the worktree branch back and clean up:
+1. **Checkout cleanup:** If the executor ran isolated (`ISOLATION = "harness-worktree"` at dispatch), merge the checkout's branch back into the current branch of the main checkout and clean up:
    ```bash
-   QUICK_WORKTREE_MANIFEST=${QUICK_WORKTREE_MANIFEST:-$WAVE_WORKTREE_MANIFEST}
-   [ -n "${QUICK_WORKTREE_MANIFEST:-}" ] && [ -f "$QUICK_WORKTREE_MANIFEST" ] || {
-     echo "BLOCKED: missing QUICK_WORKTREE_MANIFEST; refusing broad worktree cleanup (#3384)." >&2
+   QUICK_CHECKOUT_MANIFEST=${QUICK_CHECKOUT_MANIFEST:-$WAVE_CHECKOUT_MANIFEST}
+   [ -n "${QUICK_CHECKOUT_MANIFEST:-}" ] && [ -f "$QUICK_CHECKOUT_MANIFEST" ] || {
+     echo "BLOCKED: missing QUICK_CHECKOUT_MANIFEST; refusing broad checkout cleanup (#3384)." >&2
      exit 1
    }
 
-   # Prefer the bounded cleanup helper. It verifies branch identity, expected
-   # base, deletion diffs, merge result, and worktree removal before branch
-   # deletion. If it blocks, resolve the reported manifest entry and rerun.
-   # Fail closed: SDK refusal (safety guard #3174/#3384) must surface — do not swallow exit 1.
-   gsd_run query worktree.cleanup-wave --manifest "$QUICK_WORKTREE_MANIFEST" || exit 1
+   # The bounded cleanup helper verifies branch identity, expected base,
+   # deletions, rescues an uncommitted SUMMARY.md, merges (fossil merge + one
+   # merge check-in; a conflict is reverted and blocks), then closes and removes
+   # the checkout. If it blocks, resolve the reported manifest entry and rerun.
+   # Fail closed: a refusal (safety guard #3174/#3384) must surface — do not swallow exit 1.
+   gsd_run checkout cleanup-wave --manifest "$QUICK_CHECKOUT_MANIFEST" || exit 1
    ```
-   If `ISOLATION` was not `"harness-worktree"` at dispatch (including a #1941 base-check degrade — that is *this* file's degrade; #2649 is the `diagnose-issues.md` / `execute-plan.md` one), skip this step.
+   If `ISOLATION` was not `"harness-worktree"` at dispatch, skip this step.
 
-   > **ISOLATED-RUN RECOVERY — FAIL SAFE (#1292):** When an isolated (worktree) run is *rejected* — the user declines to merge it, the orchestrator surfaces recovery guidance for a blocked/halted plan, or the run over-reached the requested scope — the worktree-isolation contract MUST hold through recovery. Do **NOT** propose continuing on `main`/the primary checkout as the default or recommended recovery path. Default to a **safe halt** and offer: (a) re-attempt in a **fresh, narrowly-scoped worktree**, or (b) inspect or discard the rejected worktree without merging. Any path that edits the primary checkout requires an **explicit, clearly-labeled confirmation** from the user first — editing `main` directly is never the proposed or default option for a run the user configured to be isolated.
+   > **ISOLATED-RUN RECOVERY — FAIL SAFE (#1292):** When an isolated (checkout) run is *rejected* — the user declines to merge it, the orchestrator surfaces recovery guidance for a blocked/halted plan, or the run over-reached the requested scope — the checkout-isolation contract MUST hold through recovery. Do **NOT** propose continuing on `trunk`/the main checkout as the default or recommended recovery path. Default to a **safe halt** and offer: (a) re-attempt in a **fresh, narrowly-scoped checkout**, or (b) inspect or discard the rejected checkout without merging (`gsd_run checkout remove --path <dir> --force`). Any path that edits the main checkout requires an **explicit, clearly-labeled confirmation** from the user first — editing `trunk` directly is never the proposed or default option for a run the user configured to be isolated.
 
 2. Verify summary exists at `${QUICK_DIR}/${quick_id}-SUMMARY.md`
 3. Extract commit hash from executor output
 4. Report completion status
 
-**Known Claude Code bug (classifyHandoffIfNeeded):** If executor reports "failed" with error `classifyHandoffIfNeeded is not defined`, this is a Claude Code runtime bug — not a real failure. Check if summary file exists and git log shows commits. If so, treat as successful.
+**Known Claude Code bug (classifyHandoffIfNeeded):** If executor reports "failed" with error `classifyHandoffIfNeeded is not defined`, this is a Claude Code runtime bug — not a real failure. Check if summary file exists and `gsd_run vcs log` shows commits. If so, treat as successful.
 
 If summary not found, error: "Executor failed to create ${quick_id}-SUMMARY.md"
 
@@ -622,7 +596,7 @@ QUICK_SCOPE_JSON=$(gsd_run check evaluation-scope --quick "${quick_id}" --includ
 if [ "$QUICK_SCOPE_RC" -ne 0 ] && [ "$QUICK_SCOPE_RC" -ne 69 ]; then QUICK_SCOPE_JSON=""; fi
 CHANGED_FILES=$(printf '%s' "$QUICK_SCOPE_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{process.stdout.write(JSON.parse(s).files.join(' '))}catch{}})")
 if [ -z "$CHANGED_FILES" ]; then
-  # Say WHY the scope is empty (no commits for this task, only excluded paths, or git could not be read).
+  # Say WHY the scope is empty (no commits for this task, only excluded paths, or the repository could not be read).
   QUICK_SCOPE_WHY=$(printf '%s' "$QUICK_SCOPE_JSON" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{try{const v=JSON.parse(s);process.stdout.write(v.status+(v.reason?': '+v.reason:''))}catch{process.stdout.write('unresolvable: no resolver output')}})")
   echo "Quick-task review scope is empty (${QUICK_SCOPE_WHY})."
 fi
@@ -661,7 +635,7 @@ routes here only after them, #6530), so the row and the Step 8 commit land on th
 
 ```bash
 [ -n "${QUICK_DIR:-}" ] || { echo "ERROR: QUICK_DIR is unset; run Step 4 before Step 7." >&2; exit 1; }
-if [ -n "${branch_name:-}" ] && [ "$branch_name" != null ] && [ "$(git branch --show-current 2>/dev/null)" != "$branch_name" ]; then echo "ERROR: not on the quick-task branch ${branch_name}; run Step 2.5 before Step 7." >&2; exit 1; fi
+if [ -n "${branch_name:-}" ] && [ "$branch_name" != null ] && [ "$(gsd_run vcs branch --raw 2>/dev/null)" != "$branch_name" ]; then echo "ERROR: not on the quick-task branch ${branch_name}; run Step 2.5 before Step 7." >&2; exit 1; fi
 ```
 
 **7a. Check if "Quick Tasks Completed" section exists:**
@@ -721,7 +695,7 @@ gsd_run quick-tasks-append --quick-id "${quick_id}" --slug "${slug}" --task "${T
 
 Both forms emit the row this step previously authored by hand: `--quick-id`/`--slug` derive the same
 `[${quick_id}-${slug}](./quick/${quick_id}-${slug}/)` permalink (#3356), and `date`/commit are
-computed by the command itself — from the current day and the current `HEAD` (already the executor's
+computed by the command itself — from the current day and the current check-in (already the executor's
 own commit from Step 6 at this point in the workflow) — never passed explicitly. For a schema-safe
 append outside this workflow, with neither a quick id nor a task directory (e.g. `fast.md`),
 `gsd_run quick-tasks-append --task <text>` alone remains the fallback shape (#2133) — the `#` cell is
@@ -740,7 +714,7 @@ Use the Edit tool for 7a/7b/7d (section creation and the Last activity line). 7c
 
 **Step 8: Final commit and completion**
 
-Stage and commit quick task artifacts. This step MUST always run — even if the executor already committed some files (e.g. when running without worktree isolation). The `gsd_run query commit` command handles already-committed files gracefully.
+Commit quick task artifacts. This step MUST always run — even if the executor already committed some files (e.g. when running without checkout isolation). The `gsd_run query commit` command handles already-committed files gracefully, puts not-yet-managed files under version control itself, and honors `commit_docs` (#1783).
 
 Build file list:
 - `${QUICK_DIR}/${quick_id}-PLAN.md`
@@ -752,22 +726,13 @@ Build file list:
 - If `${QUICK_DIR}/${quick_id}-deferred-items.md` exists: `${QUICK_DIR}/${quick_id}-deferred-items.md`
 
 ```bash
-# Explicitly stage all artifacts before commit — PLAN.md may be untracked
-# if the executor ran without worktree isolation and committed docs early
-# Filter .planning/ files from staging if commit_docs is disabled (#1783)
-COMMIT_DOCS=$(gsd_run query config-get commit_docs --raw 2>/dev/null || echo "true")
-if [ "$COMMIT_DOCS" = "false" ]; then
-  file_list_filtered=$(echo "${file_list}" | tr ' ' '\n' | grep -v '^\.planning/' | tr '\n' ' ')
-  git add ${file_list_filtered} 2>/dev/null
-else
-  git add ${file_list} 2>/dev/null
-fi
+# Fossil has no staging index: the commit names every file itself.
 gsd_run query commit "docs(quick-${quick_id}): ${DESCRIPTION}" --files ${file_list}
 ```
 
 Get final commit hash:
 ```bash
-commit_hash=$(git rev-parse --short HEAD)
+commit_hash=$(gsd_run vcs head --raw | cut -c1-10)
 ```
 
 Display completion output:

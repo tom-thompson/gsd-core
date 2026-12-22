@@ -102,7 +102,7 @@ describe('assertKnownKeys — a misspelled option does not silently weaken a con
   });
 
   test('knownKeysAndNonObjectsAreChecked', () => {
-    assert.doesNotThrow(() => assertKnownKeys('g', 'redScenario', { git: true, setup() {}, args: [] }, SCENARIO_KEYS));
+    assert.doesNotThrow(() => assertKnownKeys('g', 'redScenario', { checkout: true, setup() {}, args: [] }, SCENARIO_KEYS));
     assert.throws(() => assertKnownKeys('g', 'redScenario', undefined, SCENARIO_KEYS), /must be an object/);
   });
 });

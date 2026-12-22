@@ -650,23 +650,22 @@ describe('#3311 guard: advancePlan stays a targeted field replace', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// #5551 — the machine-local claim file must not dirty the git tree
+// #5551 — the machine-local claim file must not show up as an unmanaged file
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('regressions: #5551 milestone.lock stays out of git status', () => {
-  const { createTempGitProject } = helpers;
-  const { execFileSync } = require('node:child_process');
-  const ENTRY = '/.planning/milestone.lock';
+describe('regressions: #5551 milestone.lock stays out of fossil extras', { skip: require('./helpers/bash-probe.cjs').skipUnless('fossil') }, () => {
+  const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+  const { fossilOrThrow, openCheckout } = require('./helpers/fossil-repo.cjs');
+  const ENTRY = '.planning/milestone.lock';
 
-  const { splitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
-  const git = (cwd, ...args) =>
-    execFileSync('git', args, { cwd, encoding: 'utf-8', timeout: LOOP_HOOK_POINT_CLI_TIMEOUT_MS });
-  const status = (cwd) => git(cwd, 'status', '--porcelain', '--untracked-files=all');
-  const excludeFile = (cwd) => path.resolve(cwd, git(cwd, 'rev-parse', '--git-path', 'info/exclude').trim());
-  const entries = (cwd) =>
-    splitLines(fs.existsSync(excludeFile(cwd)) ? fs.readFileSync(excludeFile(cwd), 'utf-8') : '').filter(
-      (l) => l === ENTRY,
-    );
+  const fossil = (cwd, ...args) => fossilOrThrow(fixture, args, cwd);
+  // `fossil extras` skips dotfiles unless asked, and `.planning/` is a dot directory.
+  const extras = (cwd) => fossil(cwd, 'extras', '--dotfiles');
+  const ignoreGlobs = (cwd) => {
+    const m = /^ignore-glob\s+\([a-z]+\)\s+(\S.*)$/m.exec(fossil(cwd, 'settings', 'ignore-glob'));
+    return m ? m[1].split(/[,\s]+/).filter(Boolean) : [];
+  };
+  const entries = (cwd, entry = ENTRY) => ignoreGlobs(cwd).filter((g) => g === entry);
   const begin = (cwd, phase = '1') =>
     runGsdTools(['state', 'begin-phase', '--phase', phase, '--name', 'setup', '--plans', '4'], cwd, {
       ...SESSION_A,
@@ -674,48 +673,57 @@ describe('regressions: #5551 milestone.lock stays out of git status', () => {
       GSD_NOW_MS: String(T0),
     });
 
+  let fixture;
   let tmpDir;
+  let savedEnv;
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    fixture = createFossilProject({ prefix: 'gsd-5551-' });
+    tmpDir = fixture.dir;
+    savedEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+    process.env.FOSSIL_HOME = fixture.home;
+    process.env.FOSSIL_USER = fixture.user;
     fs.writeFileSync(path.join(tmpDir, '.planning', 'STATE.md'), BEGIN_PHASE_STATE_MD);
   });
   afterEach(() => {
-    cleanup(tmpDir);
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    cleanupFossilProject(fixture);
   });
 
-  test('begin-phase leaves no milestone.lock in git status', () => {
+  test('begin-phase leaves no milestone.lock in fossil extras', () => {
     const result = begin(tmpDir);
     assert.ok(result.success, `begin-phase failed: ${result.error}`);
     assert.ok(fs.existsSync(milestoneLockPath(tmpDir)), 'the claim must still be written');
-    assert.doesNotMatch(status(tmpDir), /milestone\.lock/);
+    assert.doesNotMatch(extras(tmpDir), /milestone\.lock/);
     assert.deepEqual(entries(tmpDir), [ENTRY]);
   });
 
-  test('a repeated claim does not duplicate the exclude entry', () => {
+  test('a repeated claim does not duplicate the ignore-glob entry', () => {
     assert.ok(begin(tmpDir).success);
     fs.unlinkSync(milestoneLockPath(tmpDir)); // next claim re-creates the file
     assert.ok(begin(tmpDir, '2').success);
     assert.deepEqual(entries(tmpDir), [ENTRY]);
   });
 
-  test('an exclude file without a trailing newline keeps its last line intact', () => {
-    fs.mkdirSync(path.dirname(excludeFile(tmpDir)), { recursive: true });
-    fs.writeFileSync(excludeFile(tmpDir), '*.keep-me');
+  test('a pre-existing local ignore-glob keeps its entries', () => {
+    fossil(tmpDir, 'settings', 'ignore-glob', '*.keep-me');
     assert.ok(begin(tmpDir).success);
-    const lines = splitLines(fs.readFileSync(excludeFile(tmpDir), 'utf-8'));
-    assert.ok(lines.includes('*.keep-me'), `pre-existing line lost: ${JSON.stringify(lines)}`);
-    assert.ok(lines.includes(ENTRY));
+    const globs = ignoreGlobs(tmpDir);
+    assert.ok(globs.includes('*.keep-me'), `pre-existing glob lost: ${JSON.stringify(globs)}`);
+    assert.ok(globs.includes(ENTRY));
   });
 
-  test('a tracked milestone.lock is left tracked and still reports its changes', () => {
+  test('a managed milestone.lock is left managed and still reports its changes', () => {
     fs.writeFileSync(milestoneLockPath(tmpDir), '{"phase":"9","session":null,"pid":1,"updated_at":1}\n');
-    git(tmpDir, 'add', '-f', '.planning/milestone.lock');
-    git(tmpDir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'track lock');
+    fossil(tmpDir, 'add', '--', ENTRY);
+    fossil(tmpDir, 'commit', '-m', 'track lock', '--no-warnings', '--nosync', '--hash', '--', ENTRY);
     assert.ok(begin(tmpDir).success);
-    assert.match(status(tmpDir), /^ ?M .*milestone\.lock$/m);
+    assert.match(fossil(tmpDir, 'changes', '--hash'), /^EDITED\s+.*milestone\.lock$/m);
   });
 
-  test('a project outside any git repo still writes the claim', () => {
+  test('a project outside any checkout still writes the claim', () => {
     const plain = createTempProject();
     try {
       fs.writeFileSync(path.join(plain, '.planning', 'STATE.md'), BEGIN_PHASE_STATE_MD);
@@ -726,29 +734,33 @@ describe('regressions: #5551 milestone.lock stays out of git status', () => {
     }
   });
 
-  test('a linked worktree writes the entry to the shared exclude and hides the claim', () => {
-    const linked = path.join(path.dirname(tmpDir), `gsd-linked-5551-${process.pid}`);
-    try {
-      git(tmpDir, 'worktree', 'add', '-q', '-b', 'linked-5551', linked);
-      fs.mkdirSync(path.join(linked, '.planning'), { recursive: true });
-      fs.writeFileSync(path.join(linked, '.planning', 'STATE.md'), BEGIN_PHASE_STATE_MD);
-      assert.ok(begin(linked).success);
-      assert.doesNotMatch(status(linked), /milestone\.lock/);
-      assert.deepEqual(entries(linked), [ENTRY]);
-    } finally {
-      cleanup(linked);
-    }
+  test('a second checkout of the repository shares the entry and hides its claim', () => {
+    // Local settings live in the repository, so every checkout of it reads the same ignore-glob.
+    const second = openCheckout(fixture, 'second');
+    fs.mkdirSync(path.join(second, '.planning'), { recursive: true });
+    fs.writeFileSync(path.join(second, '.planning', 'STATE.md'), BEGIN_PHASE_STATE_MD);
+    assert.ok(begin(second).success);
+    assert.doesNotMatch(extras(second), /milestone\.lock/);
+    assert.deepEqual(entries(second), [ENTRY]);
+    assert.deepEqual(entries(tmpDir), [ENTRY]);
   });
 
-  test('a planning directory below the repo root gets an anchored, escaped entry', () => {
-    // `[` is the gitignore metacharacter that is also a legal filename character on Windows.
-    const sub = path.join(tmpDir, 'we[ir]d#dir');
+  test('a planning directory below the checkout root gets a checkout-relative entry', () => {
+    const sub = path.join(tmpDir, 'sub');
     fs.mkdirSync(path.join(sub, '.planning'), { recursive: true });
     fs.writeFileSync(path.join(sub, '.planning', 'STATE.md'), BEGIN_PHASE_STATE_MD);
     assert.ok(begin(sub).success);
-    assert.doesNotMatch(status(tmpDir), /milestone\.lock/);
-    assert.ok(
-      splitLines(fs.readFileSync(excludeFile(tmpDir), 'utf-8')).includes('/we\\[ir]d#dir/.planning/milestone.lock'),
-    );
+    assert.doesNotMatch(extras(tmpDir), /milestone\.lock/);
+    assert.deepEqual(entries(tmpDir, 'sub/.planning/milestone.lock'), ['sub/.planning/milestone.lock']);
+  });
+
+  test('a path a glob cannot hold literally is skipped, and the claim is still written', () => {
+    // `[` is glob syntax and also a legal filename character on Windows: no entry rather than a wrong one.
+    const sub = path.join(tmpDir, 'we[ir]d');
+    fs.mkdirSync(path.join(sub, '.planning'), { recursive: true });
+    fs.writeFileSync(path.join(sub, '.planning', 'STATE.md'), BEGIN_PHASE_STATE_MD);
+    assert.ok(begin(sub).success);
+    assert.ok(fs.existsSync(milestoneLockPath(sub)));
+    assert.deepEqual(ignoreGlobs(tmpDir).filter((g) => g.includes('we[ir]d')), []);
   });
 });

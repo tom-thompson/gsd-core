@@ -9,30 +9,23 @@ const { describe, test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const fc = require('fast-check');
 const { runHook } = require('./helpers/process-seam.cjs');
-const { QUICK_SPAWN_TIMEOUT_MS, GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempGitProject, cleanup } = require('./helpers.cjs');
+const { QUICK_SPAWN_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles } = require('./helpers/fossil-project.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 
 const HOOK_PATH = path.join(__dirname, '..', 'hooks', 'gsd-secret-read-guard.js');
 
-function git(cwd, args) {
-  const r = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...args], {
-    cwd, encoding: 'utf8', timeout: GIT_TIMEOUT_MS, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-}
-
 /** A temp repo with a committed `.env` listed as exempt; returns { root, exempt, run(command) -> 'ALLOW' | 'DENY' }. */
 function exemptProject(t) {
-  const root = fs.realpathSync(createTempGitProject('gsd-6560-'));
-  t.after(() => cleanup(root));
-  fs.writeFileSync(path.join(root, '.env'), 'X=1\n');
-  fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ hooks: { secret_read_exempt: ['.env'] } }));
-  git(root, ['add', '-f', '-A']);
-  git(root, ['commit', '-m', 'exempt env']);
+  const fx = createFossilProject({ prefix: 'gsd-6560-' });
+  const root = fs.realpathSync(fx.dir);
+  t.after(() => cleanupFossilProject(fx));
+  commitFiles(fx, 'exempt env', {
+    '.env': 'X=1\n',
+    '.planning/config.json': JSON.stringify({ hooks: { secret_read_exempt: ['.env'] } }),
+  });
   // Single-quoted: on Windows an absolute path holds backslashes, which an unquoted shell word reads as escapes, so the
   // guard would see no `.env` basename (the convention of the #4432 exemption tests).
   const exempt = `'${path.join(root, '.env')}'`;
@@ -50,7 +43,7 @@ function exemptProject(t) {
   return { root, exempt, run };
 }
 
-describe('#6560 an exempt path is not read-only once any heredoc reading sees a mutating command', () => {
+describe('#6560 an exempt path is not read-only once any heredoc reading sees a mutating command', { skip: skipUnless('fossil') }, () => {
   test('controls: a plain exempt read is allowed; a line with a mutator and no heredoc tag is denied; an unlisted secret is denied', (t) => {
     const { root, exempt, run } = exemptProject(t);
     assert.equal(run(`cat ${exempt}`), 'ALLOW');

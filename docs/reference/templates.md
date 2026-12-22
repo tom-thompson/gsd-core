@@ -80,3 +80,16 @@ These are not `.planning/` artifacts.
 | `user-profile.md` | the developer profile (`USER-PROFILE.md`) | `/gsd-profile-user`; the `gsd-user-profiler` agent; the profile-pipeline capability |
 | `dev-preferences.md` | the `dev-preferences` command file that `/gsd-profile-user` generates | `/gsd-profile-user`; the installer; the profile-pipeline capability |
 | `copilot-instructions.md` | the GSD block merged into `copilot-instructions.md` between GSD markers (the file is created when absent) | the installer for the Copilot runtime |
+
+## Fossil ticket schema templates
+
+The versioned GSD ticket schema that `gsd-tools tickets apply` installs into the repository and `tickets check` compares against (see [Ticket Commands](../CLI-TOOLS.md#ticket-commands)). Each schema version is a directory `fossil-tickets/v<N>/`; `tickets migrate` runs the steps in `fossil-tickets/migrations/` between the installed and the newest version.
+
+| Template | Produces | Referenced by |
+|----------|----------|-----------|
+| `fossil-tickets/v1/manifest.json` | the schema description: columns, statuses, scopes, kinds, default categories, agent capabilities, and the configuration and report files below | `src/fossil-tickets.cts` |
+| `fossil-tickets/v1/table.sql` | the ticket table with the `gsd_*` columns (`ticket-table`) | `tickets apply` |
+| `fossil-tickets/v1/common.th1` | shared TH1 (`ticket-common`): status, assignee and category choices, the schema version line | `tickets apply`, `tickets check` |
+| `fossil-tickets/v1/newpage.th1`, `fossil-tickets/v1/viewpage.th1`, `fossil-tickets/v1/editpage.th1` | the ticket new, view and edit pages (`ticket-newpage`, `ticket-viewpage`, `ticket-editpage`) | `tickets apply` |
+| `fossil-tickets/v1/reports/all-tickets.sql`, `fossil-tickets/v1/reports/open.sql`, `fossil-tickets/v1/reports/agent-queue.sql`, `fossil-tickets/v1/reports/assigned-to-me.sql`, `fossil-tickets/v1/reports/by-milestone.sql`, `fossil-tickets/v1/reports/external.sql`, `fossil-tickets/v1/reports/blocked.sql`, `fossil-tickets/v1/reports/unassigned.sql` | the ticket reports (`All Tickets` and the `GSD:`-prefixed reports, including the agent queue) | `tickets apply` |
+| `fossil-tickets/migrations/README.md` | how migration step files are written | `tickets migrate` |

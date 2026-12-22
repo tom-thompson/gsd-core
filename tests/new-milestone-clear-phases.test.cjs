@@ -13,8 +13,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const { runHook: runHookSeam } = require('./helpers/process-seam.cjs');
-const { gitOrThrow, throwIfFailed } = require('./helpers/git-fixture.cjs');
-const { runGsdTools, createTempProject, createTempGitProject, cleanup, readFileNormalized } = require('./helpers.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { runGsdTools, createTempProject, cleanup, readFileNormalized } = require('./helpers.cjs');
+const runGsdToolsRaw = runGsdTools;
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { writeState } = require('./fixtures/index.cjs');
 const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 
@@ -164,24 +168,28 @@ function findPhasesArchive(tmpDir) {
 
 // ─── #1447: uncommitted-changes guard ───────────────────────────────────────
 
-describe('phases clear: uncommitted-changes guard (#1447)', () => {
+describe('phases clear: uncommitted-changes guard (#1447)', { skip: skipUnless('fossil') }, () => {
+  let repo;
   let tmpDir;
+  // `phases clear` reads `fossil status`, so it runs under the fixture's FOSSIL_HOME.
+  const runGsdTools = (args, cwd) => withFossilEnv(repo, () => runGsdToolsRaw(args, cwd));
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    repo = createFossilProject({ prefix: 'gsd-1447-' });
+    tmpDir = repo.dir;
   });
 
   afterEach(() => {
-    cleanup(tmpDir);
+    cleanupFossilProject(repo);
   });
 
   test('aborts with error when phase dirs contain uncommitted files', () => {
-    // Add a phase directory with an untracked (uncommitted) file
+    // Add a phase directory with an unmanaged (uncommitted) file
     const phasesDir = path.join(tmpDir, '.planning', 'phases');
     const phase1 = path.join(phasesDir, '01-foundation');
     fs.mkdirSync(phase1, { recursive: true });
     fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan (uncommitted)');
-    // Do NOT commit — leave as untracked/uncommitted changes
+    // Do NOT commit — leave as unmanaged/uncommitted changes
 
     const result = runGsdTools('phases clear --confirm', tmpDir);
     assert.ok(!result.success, 'phases clear should fail when uncommitted changes exist');
@@ -193,16 +201,16 @@ describe('phases clear: uncommitted-changes guard (#1447)', () => {
     assert.ok(fs.existsSync(phase1), 'phase directory must survive when guard fires');
   });
 
-  test('aborts when phase dirs have staged but uncommitted changes', () => {
+  test('aborts when phase dirs have added but uncommitted files', () => {
     const phasesDir = path.join(tmpDir, '.planning', 'phases');
     const phase1 = path.join(phasesDir, '01-foundation');
     fs.mkdirSync(phase1, { recursive: true });
-    fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan (staged)');
-    // Stage the file but do not commit
-    gitOrThrow(['add', '.planning/phases/'], { cwd: tmpDir });
+    fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan (added)');
+    // `fossil add` the file but do not commit
+    fossilOrThrow(repo, ['add', '.planning/phases/01-foundation/PLAN.md'], tmpDir);
 
     const result = runGsdTools('phases clear --confirm', tmpDir);
-    assert.ok(!result.success, 'phases clear should fail when staged-but-uncommitted changes exist');
+    assert.ok(!result.success, 'phases clear should fail when added-but-uncommitted files exist');
     assert.ok(
       result.error.includes('uncommitted') || result.error.includes('aborted'),
       `expected error about uncommitted changes, got: ${result.error}`
@@ -249,10 +257,7 @@ describe('phases clear: uncommitted-changes guard (#1447)', () => {
 
   test('[regression #5270] --force archives a committed file that has an uncommitted modification', () => {
     const phase1 = path.join(tmpDir, '.planning', 'phases', '01-foundation');
-    fs.mkdirSync(phase1, { recursive: true });
-    fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan (committed)');
-    gitOrThrow(['add', '.planning/phases/'], { cwd: tmpDir });
-    gitOrThrow(['commit', '-m', 'add phase'], { cwd: tmpDir });
+    commitFiles(repo, 'add phase', { '.planning/phases/01-foundation/PLAN.md': '# Plan (committed)' });
     fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan (modified after commit)');
     const refused = runGsdTools('phases clear --confirm', tmpDir);
     assert.ok(!refused.success);
@@ -282,11 +287,8 @@ describe('phases clear: uncommitted-changes guard (#1447)', () => {
   test('succeeds without --force when all phase files are committed', () => {
     const phasesDir = path.join(tmpDir, '.planning', 'phases');
     const phase1 = path.join(phasesDir, '01-foundation');
-    fs.mkdirSync(phase1, { recursive: true });
-    fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan (committed)');
     // Commit the phase files
-    gitOrThrow(['add', '.planning/phases/'], { cwd: tmpDir });
-    gitOrThrow(['commit', '-m', 'add phase'], { cwd: tmpDir });
+    commitFiles(repo, 'add phase', { '.planning/phases/01-foundation/PLAN.md': '# Plan (committed)' });
 
     const result = runGsdTools('phases clear --confirm', tmpDir);
     assert.ok(result.success, `should succeed when phase files are committed: ${result.error}`);
@@ -302,8 +304,8 @@ describe('phases clear: uncommitted-changes guard (#1447)', () => {
     );
   });
 
-  test('guard skips gracefully when not in a git repo (no guard, proceeds normally)', () => {
-    // Non-git project: createTempProject creates a plain project without git
+  test('guard skips gracefully outside a checkout (no guard, proceeds normally)', () => {
+    // createTempProject creates a plain project that is not a checkout
     const nonGitDir = createTempProject();
     try {
       const phasesDir = path.join(nonGitDir, '.planning', 'phases');
@@ -311,11 +313,11 @@ describe('phases clear: uncommitted-changes guard (#1447)', () => {
       fs.mkdirSync(phase1, { recursive: true });
       fs.writeFileSync(path.join(phase1, 'PLAN.md'), '# Plan');
 
-      // Without git, the guard cannot check status — it should skip and proceed
+      // Outside a checkout, the guard cannot check status — it should skip and proceed
       const result = runGsdTools('phases clear --confirm', nonGitDir);
-      assert.ok(result.success, `should succeed in non-git repo: ${result.error}`);
+      assert.ok(result.success, `should succeed outside a checkout: ${result.error}`);
       const output = JSON.parse(result.output);
-      assert.strictEqual(output.cleared, 1, 'should clear 1 phase directory in non-git project');
+      assert.strictEqual(output.cleared, 1, 'should clear 1 phase directory outside a checkout');
     } finally {
       cleanup(nonGitDir);
     }
@@ -887,17 +889,17 @@ describe('new-milestone.md: workstream-aware PROJECT.md guard (#2308)', () => {
       });
     });
 
-    describe('step 6: git add stages the resolved (workstream-scoped) archive/phases dirs', () => {
+    describe('step 6: the archive commit reads the resolved (workstream-scoped) archive/phases dirs', () => {
       const gitAddFence = extractFenceContaining(
-        content, '## 6. Cleanup and Commit', '## 7. Load Context and Resolve Models', 'git add',
+        content, '## 6. Cleanup and Commit', '## 7. Load Context and Resolve Models', 'fossil changes --missing',
       );
 
       function runGitAddFence(gsdWsArg, rootPaths, wsPaths) {
         fs.writeFileSync(path.join(tmpDir, '.planning', '.gsd-ws-arg'), gsdWsArg);
         const script = stubGsdRun(rootPaths, wsPaths) + gitAddFence +
-          '\necho "GIT_ADD_CALL: git add \\"$ARCHIVE_DIR/\\" \\"$PHASES_DIR/\\""';
+          '\necho "ARCHIVE_COMMIT_DIRS: \\"$ARCHIVE_DIR/\\" \\"$PHASES_DIR/\\""';
         const r = runHookSeam('-c', [script], { interpreter: 'bash', cwd: tmpDir, env: runtimeDirEnv });
-        throwIfFailed(r, 'bash <git add fence>');
+        throwIfFailed(r, 'bash <archive commit fence>');
         return r.stdout;
       }
 
@@ -905,7 +907,7 @@ describe('new-milestone.md: workstream-aware PROJECT.md guard (#2308)', () => {
         const rootPaths = { archive_dir: '/root/milestones', phases_dir: '/root/phases' };
         const wsPaths = { archive_dir: '/ws/milestones', phases_dir: '/ws/phases' };
         const out = runGitAddFence('--ws search', rootPaths, wsPaths);
-        assert.ok(out.includes('GIT_ADD_CALL: git add "/ws/milestones/" "/ws/phases/"'),
+        assert.ok(out.includes('ARCHIVE_COMMIT_DIRS: "/ws/milestones/" "/ws/phases/"'),
           `expected the workstream-scoped dirs to be staged, got: ${out}`);
       });
 
@@ -913,7 +915,7 @@ describe('new-milestone.md: workstream-aware PROJECT.md guard (#2308)', () => {
         const rootPaths = { archive_dir: '/root/milestones', phases_dir: '/root/phases' };
         const wsPaths = { archive_dir: '/ws/milestones', phases_dir: '/ws/phases' };
         const out = runGitAddFence('', rootPaths, wsPaths);
-        assert.ok(out.includes('GIT_ADD_CALL: git add "/root/milestones/" "/root/phases/"'),
+        assert.ok(out.includes('ARCHIVE_COMMIT_DIRS: "/root/milestones/" "/root/phases/"'),
           `expected the root dirs to be staged, got: ${out}`);
       });
     });

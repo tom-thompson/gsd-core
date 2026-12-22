@@ -167,6 +167,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     'gsd-core/workflows/debug.md',
     'gsd-core/workflows/eval-review.md',
     'gsd-core/workflows/execute-phase.md',
+    'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md',
     'gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md',
     'gsd-core/workflows/execute-phase/steps/post-merge-gate.md',
     'gsd-core/workflows/execute-phase/steps/regression-gate-run.md',
@@ -256,7 +257,6 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     'commands/gsd/phase.md',
     'commands/gsd/plan-phase.md',
     'commands/gsd/plan-review-convergence.md',
-    'commands/gsd/pr-branch.md',
     'commands/gsd/profile-user.md',
     'commands/gsd/quick-batch.md',
     'commands/gsd/quick.md',
@@ -436,7 +436,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     'gsd-core/workflows/code-review/steps/structural-pre-pass.md',
     'gsd-core/workflows/complete-milestone.md',
     'gsd-core/workflows/complete-milestone/detail/elaboration.md',
-    'gsd-core/workflows/complete-milestone/steps/git-tag.md',
+    'gsd-core/workflows/complete-milestone/steps/vcs-tag.md',
     'gsd-core/workflows/complete-milestone/steps/project-md-evolution-review.md',
     'gsd-core/workflows/complete-milestone/steps/release-map.md',
     'gsd-core/workflows/diagnose-issues.md',
@@ -527,7 +527,6 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     'gsd-core/workflows/plan-phase/steps/stall-detection-helpers.md',
     'gsd-core/workflows/plan-phase/steps/windows-troubleshooting.md',
     'gsd-core/workflows/plan-review-convergence.md',
-    'gsd-core/workflows/pr-branch.md',
     'gsd-core/workflows/profile-user.md',
     'gsd-core/workflows/progress.md',
     'gsd-core/workflows/progress/steps/forensic-audit.md',
@@ -1038,23 +1037,21 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['a second copy of the rule in the verifier gate reference', 'gsd-core/references/verifier-phase-gates.md', append('The coincidental-reliance check applies.'), 'verifier-coincidental-reliance', /verifier-phase-gates\.md must not grow a second copy of the rule/],
         ['the advisory gone from docs/reference/agents.md', 'docs/reference/agents.md', eraseAll('coincidental-reliance'), 'verifier-coincidental-reliance', /docs\/reference\/agents\.md must document the coincidental-reliance advisory/],
         // execute-phase-step-5-5-deviation-doc
-        ['the step 5.5 marker gone', 'gsd-core/workflows/execute-phase.md', swap('\n5.5. **Worktree cleanup', '\nStep 5.5 **Worktree cleanup'), 'execute-phase-step-5-5-deviation-doc', /marker "\\n5\.5\." not found/],
+        ['the step 5.5 marker gone', 'gsd-core/workflows/execute-phase.md', swap('\n5.5. **Executor checkout merge', '\nStep 5.5 **Executor checkout merge'), 'execute-phase-step-5-5-deviation-doc', /marker "\\n5\.5\." not found/],
         ['the step 5.6 marker gone after step 5.5', 'gsd-core/workflows/execute-phase.md', swap('\n5.6. **Post-merge', '\n5.7. **Post-merge'), 'execute-phase-step-5-5-deviation-doc', /closing marker "\\n5\.6\." not found after "\\n5\.5\."/],
         ['the standard wave contract gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('Standard wave contract').join('Normal wave rule')), 'execute-phase-step-5-5-deviation-doc', /step 5\.5 must name the standard wave contract explicitly/],
         ['the standard wave contract only after step 5.5', 'gsd-core/workflows/execute-phase.md', (text) => `${within('\n5.5.', '\n5.6.', (block) => block.split('Standard wave contract').join('Normal wave rule'))(text)}\nStandard wave contract\n`, 'execute-phase-step-5-5-deviation-doc', /step 5\.5 must name the standard wave contract explicitly/],
         ['the cross-wave deviation gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('Cross-wave dependency deviation').join('Other deviation')), 'execute-phase-step-5-5-deviation-doc', /step 5\.5 must name the cross-wave dependency deviation as a supported mode/],
-        ['git worktree prune gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('git worktree prune').join('git gc')), 'execute-phase-step-5-5-deviation-doc', /the step 5\.5 cleanup-tail snippet must include git worktree prune/],
-        ['git worktree remove gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('git worktree remove').join('git worktree rm')), 'execute-phase-step-5-5-deviation-doc', /the step 5\.5 cleanup-tail snippet must include git worktree remove --force/],
-        ['--force gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('--force').join('-f')), 'execute-phase-step-5-5-deviation-doc', /the step 5\.5 cleanup-tail snippet must include git worktree remove --force/],
-        ['git worktree unlock gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('git worktree unlock').join('git worktree lock')), 'execute-phase-step-5-5-deviation-doc', /the step 5\.5 cleanup-tail snippet must include git worktree unlock/],
-        ['git branch -D gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('git branch -D').join('git branch -d')), 'execute-phase-step-5-5-deviation-doc', /the step 5\.5 cleanup-tail snippet must include git branch -D/],
+        ['cleanup-wave gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('gsd_run checkout cleanup-wave').join('gsd_run checkout merge')), 'execute-phase-step-5-5-deviation-doc', /the standard wave path must merge and remove through checkout cleanup-wave/],
+        ['the cleanup-tail pointer gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('execute-phase/steps/checkout-cleanup-tail.md').join('the tail')), 'execute-phase-step-5-5-deviation-doc', /step 5\.5 must point the cross-wave deviation at the cleanup-tail fragment/],
         ['WAVE_WORKTREE_PLANS gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('WAVE_WORKTREE_PLANS').join('WAVE_PLANS')), 'execute-phase-step-5-5-deviation-doc', /step 5\.5 must document the empty-WAVE_WORKTREE_PLANS skip condition/],
         ['cleanup-tail gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('cleanup-tail').join('cleanup')), 'execute-phase-step-5-5-deviation-doc', /step 5\.5 must document the custom-merge-deviation skip condition with a pointer to the cleanup-tail/],
-        ['WAVE_WORKTREE_MANIFEST gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('WAVE_WORKTREE_MANIFEST').join('WAVE_MANIFEST')), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must consume the current wave manifest/],
-        ['the manifest-scope reason gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('avoid touching unrelated active agents').join('be careful')), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must document why manifest-scoped cleanup is required/],
-        ['the line-by-line manifest read gone from step 5.5', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => block.split('IFS= read -r').join('read')), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must still read manifest paths line by line/],
-        ['global agent worktree discovery in the cleanup-tail', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => `${block}\ngit worktree list --porcelain | grep '.claude/worktrees/agent-'\n`), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must not parse global git worktree list output for agent worktrees/],
-        ['global agent worktree discovery spread over many lines', 'gsd-core/workflows/execute-phase.md', within('\n5.5.', '\n5.6.', (block) => `${block}\ngit worktree list --porcelain\n${'filler line\n'.repeat(500)}.claude/worktrees/agent-x\n`), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must not parse global git worktree list output for agent worktrees/],
+        ['checkout remove gone from the cleanup-tail', 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md', eraseAll('gsd_run checkout remove --path "$WT" --close-branch'), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must remove each manifest checkout and close its branch/],
+        ['reap-orphans gone from the cleanup-tail', 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md', eraseAll('gsd_run checkout reap-orphans'), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must reap orphaned checkout registrations/],
+        ['WAVE_CHECKOUT_MANIFEST gone from the cleanup-tail', 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md', swap('WAVE_CHECKOUT_MANIFEST', 'WAVE_MANIFEST'), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must consume the current wave manifest/],
+        ['the manifest-scope reason gone from the cleanup-tail', 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md', swap('avoid touching unrelated active agents', 'be careful'), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must document why manifest-scoped cleanup is required/],
+        ['the line-by-line manifest read gone from the cleanup-tail', 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md', swap('IFS= read -r', 'read'), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must still read manifest paths line by line/],
+        ['global checkout discovery in the cleanup-tail', 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md', append('gsd_run checkout list --pick checkouts'), 'execute-phase-step-5-5-deviation-doc', /the cleanup-tail must not discover checkouts globally/],
         ['the human_needed branch gone', 'gsd-core/workflows/execute-phase.md', eraseAll('human_needed'), 'execute-phase-step-5-5-deviation-doc', /execute-phase\.md must contain a human_needed branch/],
         ['the approved shortcut back in the workflow', 'gsd-core/workflows/execute-phase.md', append('Reply "approved" → continue to advance.'), 'execute-phase-step-5-5-deviation-doc', /the human_needed branch must not offer "approved" → continue/],
         ['the gaps_found section ahead of the human_needed section', 'gsd-core/workflows/execute-phase.md', (text) => `**If gaps_found:**\n${text}`, 'execute-phase-step-5-5-deviation-doc', /the human_needed section must appear before the gaps_found section/],
@@ -1246,12 +1243,12 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
           within('<required_reading>\n- ${QUICK_DIR}/${quick_id}-PLAN.md (Plan)', '</required_reading>', eraseAll('RESEARCH.md')), 'quick-commit-boundary-context-research', /must list RESEARCH\.md conditionally on \$RESEARCH_MODE/],
         ['CONTEXT.md gone from the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
           within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('CONTEXT.md')), 'quick-commit-boundary-context-research', /it names no CONTEXT\.md/],
-        ['QUICK_PLAN_COMMIT gone from the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
-          within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('QUICK_PLAN_COMMIT')), 'quick-commit-boundary-context-research', /it names no QUICK_PLAN_COMMIT/],
-        ['git show after the required_reading in the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
-          within('Execute quick task', 'subagent_type="gsd-executor"', (section) => `${section.split('git show').join('git sh0w')}\ngit show\n`), 'quick-commit-boundary-context-research', /git show does not come before the required_reading block/],
-        ['git show gone from the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
-          within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('git show')), 'quick-commit-boundary-context-research', /the PLAN\.md materialization via git show of the plan commit must remain/],
+        ['QUICK_MAIN_ROOT gone from the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
+          within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('QUICK_MAIN_ROOT')), 'quick-commit-boundary-context-research', /it names no QUICK_MAIN_ROOT/],
+        ['the main-checkout copy after the required_reading in the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
+          within('Execute quick task', 'subagent_type="gsd-executor"', (section) => `${section.split('cp "$QUICK_MAIN_ROOT/').join('cq "$QUICK_MAIN_ROOT/')}\ncp "$QUICK_MAIN_ROOT/x"\n`), 'quick-commit-boundary-context-research', /the copy from the main checkout does not come before the required_reading block/],
+        ['the plan copy gone from the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
+          within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('cp "$QUICK_MAIN_ROOT/$QUICK_PLAN_PATH"')), 'quick-commit-boundary-context-research', /the PLAN\.md materialization by copy from the main checkout must remain/],
         ['RESEARCH.md gone from the executor prompt (#4996)', 'gsd-core/workflows/quick.md',
           within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('RESEARCH.md')), 'quick-commit-boundary-context-research', /it names no RESEARCH\.md/],
         ['the planner block start marker gone from quick.md (#4996)', 'gsd-core/workflows/quick.md',
@@ -1353,26 +1350,26 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['the npm test fallback gone from audit-fix (#5346)', 'gsd-core/workflows/audit-fix.md',
           swap('"npm test"', '"pnpm test"'), 'post-merge-gate-watch-mode', /audit-fix must keep the literal "npm test" fallback/],
         // execute-phase-worktree-artifacts
-        ['STATE.md in the worktree executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
-          within('**Worktree mode**', '</success_criteria>', swap('- [ ] SUMMARY.md created in plan directory', '- [ ] SUMMARY.md created in plan directory\n       - [ ] STATE.md updated')), 'execute-phase-worktree-artifacts', /the worktree executor success_criteria must not reference STATE\.md/],
-        ['ROADMAP.md in the worktree executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
-          within('**Worktree mode**', '</success_criteria>', swap('- [ ] SUMMARY.md created in plan directory', '- [ ] SUMMARY.md created in plan directory\n       - [ ] ROADMAP.md updated')), 'execute-phase-worktree-artifacts', /the worktree executor success_criteria must not reference ROADMAP\.md/],
-        ['SUMMARY.md gone from the worktree executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
-          within('**Worktree mode**', '</success_criteria>', eraseAll('SUMMARY.md')), 'execute-phase-worktree-artifacts', /the worktree executor success_criteria must still require SUMMARY\.md creation/],
+        ['STATE.md in the checkout executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
+          within('**Checkout mode**', '</success_criteria>', swap('- [ ] SUMMARY.md created in plan directory', '- [ ] SUMMARY.md created in plan directory\n       - [ ] STATE.md updated')), 'execute-phase-worktree-artifacts', /the checkout executor success_criteria must not reference STATE\.md/],
+        ['ROADMAP.md in the checkout executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
+          within('**Checkout mode**', '</success_criteria>', swap('- [ ] SUMMARY.md created in plan directory', '- [ ] SUMMARY.md created in plan directory\n       - [ ] ROADMAP.md updated')), 'execute-phase-worktree-artifacts', /the checkout executor success_criteria must not reference ROADMAP\.md/],
+        ['SUMMARY.md gone from the checkout executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
+          within('**Checkout mode**', '</success_criteria>', eraseAll('SUMMARY.md')), 'execute-phase-worktree-artifacts', /the checkout executor success_criteria must still require SUMMARY\.md creation/],
         ['STATE.md gone from the sequential executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
           within('**Sequential mode**', '</success_criteria>', eraseAll('STATE.md')), 'execute-phase-worktree-artifacts', /the sequential executor success_criteria must still require the STATE\.md update/],
         ['ROADMAP.md gone from the sequential executor success_criteria (#1571)', 'gsd-core/workflows/execute-phase.md',
           within('**Sequential mode**', '</success_criteria>', eraseAll('ROADMAP.md')), 'execute-phase-worktree-artifacts', /the sequential executor success_criteria must still require the ROADMAP\.md update/],
         ['no success_criteria block in execute-phase.md (#1571)', 'gsd-core/workflows/execute-phase.md',
-          eraseAll('<success_criteria>'), 'execute-phase-worktree-artifacts', /no success_criteria block follows \*\*Worktree mode\*\*/],
+          eraseAll('<success_criteria>'), 'execute-phase-worktree-artifacts', /no success_criteria block follows \*\*Checkout mode\*\*/],
         ['the worktree mode marker renamed (#1571)', 'gsd-core/workflows/execute-phase.md',
-          swap('**Worktree mode**', '**Worktree-mode**'), 'execute-phase-worktree-artifacts', /no success_criteria block follows \*\*Worktree mode\*\*/],
+          swap('**Checkout mode**', '**Checkout-mode**'), 'execute-phase-worktree-artifacts', /no success_criteria block follows \*\*Checkout mode\*\*/],
         ['the sequential mode marker renamed (#1571)', 'gsd-core/workflows/execute-phase.md',
           swap('**Sequential mode**', '**Sequential-mode**'), 'execute-phase-worktree-artifacts', /no success_criteria block follows \*\*Sequential mode\*\*/],
         ['roadmap update-plan-progress gone from execute-phase.md (#1571)', 'gsd-core/workflows/execute-phase.md',
           eraseAll('roadmap update-plan-progress'), 'execute-phase-worktree-artifacts', /must contain the orchestrator-owned roadmap update-plan-progress command/],
         ['roadmap update-plan-progress inside the worktree agent prompt (#1571)', 'gsd-core/workflows/execute-phase.md',
-          swap('A prior `Agent(isolation="worktree")` dispatch', 'A prior `Agent(isolation="worktree")` roadmap update-plan-progress dispatch'), 'execute-phase-worktree-artifacts', /roadmap update-plan-progress must appear outside the worktree agent prompt \(orchestrator-owned\) \(it sits inside the worktree agent prompt\)/],
+          swap('# No isolation= parameter', '# No isolation= parameter roadmap update-plan-progress'), 'execute-phase-worktree-artifacts', /roadmap update-plan-progress must appear outside the checkout agent prompt \(orchestrator-owned\) \(it sits inside the checkout agent prompt\)/],
         ['the ghost state update-position back (#1627)', 'gsd-core/workflows/execute-phase.md',
           append('state update-position'), 'execute-phase-worktree-artifacts', /state update-position was a ghost reference/],
         ['the recovery policy fragment reference gone from execute-phase.md (#1292)', 'gsd-core/workflows/execute-phase.md',
@@ -1380,7 +1377,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['#1292 gone from execute-phase.md', 'gsd-core/workflows/execute-phase.md',
           eraseAll('#1292'), 'execute-phase-worktree-artifacts', /execute-phase\.md must reference #1292 in the worktree recovery policy pointer/],
         ['the decline trigger gone from execute-phase.md (#1292)', 'gsd-core/workflows/execute-phase.md',
-          eraseAll('declines to merge a worktree'), 'execute-phase-worktree-artifacts', /must mention "declines to merge a worktree" as the trigger/],
+          eraseAll('declines to merge a checkout'), 'execute-phase-worktree-artifacts', /must mention "declines to merge a checkout" as the trigger/],
         ['never default to editing gone from execute-phase.md (#1292)', 'gsd-core/workflows/execute-phase.md',
           eraseAll('never default to editing'), 'execute-phase-worktree-artifacts', /must state "never default to editing" main/],
         ['the ISOLATED-RUN RECOVERY label gone from the recovery fragment (#1292)', 'gsd-core/workflows/execute-phase/steps/worktree-recovery-policy.md',
@@ -1390,7 +1387,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['never the proposed or default gone from the recovery fragment (#1292)', 'gsd-core/workflows/execute-phase/steps/worktree-recovery-policy.md',
           eraseAll('never the proposed or default'), 'execute-phase-worktree-artifacts', /the guardrail must state editing main is "never the proposed or default" option/],
         ['the fresh worktree recovery path gone from the recovery fragment (#1292)', 'gsd-core/workflows/execute-phase/steps/worktree-recovery-policy.md',
-          eraseAll('fresh, narrowly-scoped worktree'), 'execute-phase-worktree-artifacts', /the guardrail must offer a "fresh, narrowly-scoped worktree" as the recovery path/],
+          eraseAll('fresh, narrowly-scoped executor checkout'), 'execute-phase-worktree-artifacts', /the guardrail must offer a "fresh, narrowly-scoped executor checkout" as the recovery path/],
         ['the explicit confirmation requirement gone from the recovery fragment (#1292)', 'gsd-core/workflows/execute-phase/steps/worktree-recovery-policy.md',
           eraseAll('explicit, clearly-labeled confirmation'), 'execute-phase-worktree-artifacts', /the guardrail must require "explicit, clearly-labeled confirmation"/],
         ['worktree_branch_check gone from the recovery fragment (#48)', 'gsd-core/workflows/execute-phase/steps/worktree-recovery-policy.md',
@@ -1404,7 +1401,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['never the proposed or default gone from quick.md (#1292)', 'gsd-core/workflows/quick.md',
           eraseAll('never the proposed or default'), 'execute-phase-worktree-artifacts', /the quick\.md guardrail must state editing main is "never the proposed or default" option/],
         ['the fresh worktree recovery path gone from quick.md (#1292)', 'gsd-core/workflows/quick.md',
-          eraseAll('fresh, narrowly-scoped worktree'), 'execute-phase-worktree-artifacts', /the quick\.md guardrail must offer a "fresh, narrowly-scoped worktree"/],
+          eraseAll('fresh, narrowly-scoped checkout'), 'execute-phase-worktree-artifacts', /the quick\.md guardrail must offer a "fresh, narrowly-scoped checkout"/],
         ['the explicit confirmation requirement gone from quick.md (#1292)', 'gsd-core/workflows/quick.md',
           eraseAll('explicit, clearly-labeled confirmation'), 'execute-phase-worktree-artifacts', /the quick\.md guardrail must require "explicit, clearly-labeled confirmation"/],
         // tdd-backend-wiring
@@ -1479,54 +1476,54 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
         ['the harness call line gone (#4268)', 'gsd-core/workflows/execute-phase/steps/tdd-applicability-resolution.md',
           swap('=$(gsd_run query phase.tdd-applicable', '=$(gsd_run query phase.tdd_applicable'), 'tdd-backend-wiring', /the harness backend must carry a gsd_run query phase\.tdd-applicable call \(it carries no gsd_run query phase\.tdd-applicable assignment call/],
         // cleanup-branch-pruning
-        ['the prune_local_branches step renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the prune_local_branches step renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<step name="prune_local_branches">', '<step name="prune_branches">'), 'cleanup-branch-pruning', /cleanup\.md must contain a <prune_local_branches> step \(the <prune_local_branches> block is missing\)/],
-        ['git fetch --prune gone from show_dry_run (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="show_dry_run">', '</step>', swap('git fetch --prune 2>/dev/null || true', 'git fetch 2>/dev/null || true')), 'cleanup-branch-pruning', /show_dry_run must run `git fetch --prune` so the candidate list matches the execution step \(it runs no git fetch --prune\)/],
-        ['git fetch --prune re-run in prune_local_branches (#40)', 'gsd-core/workflows/cleanup.md',
-          swap('| xargs -r git branch -D', '| xargs -r git branch -D\ngit fetch --prune'), 'cleanup-branch-pruning', /prune_local_branches must not re-run `git fetch --prune`[^]{0,80}\(it runs git fetch --prune\)/],
-        ['git branch -vv gone from prune_local_branches (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="prune_local_branches">', '</step>', swap('git branch -vv |', 'git branch |')), 'cleanup-branch-pruning', /prune_local_branches must run `git branch -vv` to find branches with a gone upstream \(it runs no git branch -vv\)/],
-        ['git branch -D gone from prune_local_branches (#40)', 'gsd-core/workflows/cleanup.md',
-          swap('xargs -r git branch -D', 'xargs -r git branch -d'), 'cleanup-branch-pruning', /prune_local_branches must run `git branch -D` to delete stale local branches \(it runs no git branch -D\)/],
-        ['xargs -r gone from prune_local_branches (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="prune_local_branches">', '</step>', eraseAll('xargs -r')), 'cleanup-branch-pruning', /prune_local_branches must use `xargs -r` to handle an empty branch list safely \(no xargs -r\)/],
-        ['the archive_phases step renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the is-ancestor check gone from show_dry_run (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="show_dry_run">', '</step>', eraseAll('gsd_run vcs is-ancestor')), 'cleanup-branch-pruning', /show_dry_run must list only branches merged into the default branch[^]{0,60}\(no is-ancestor check\)/],
+        ["the is-ancestor re-check gone from prune_local_branches (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', eraseAll('gsd_run vcs is-ancestor')), 'cleanup-branch-pruning', /prune_local_branches must re-check with `gsd_run vcs is-ancestor`[^]{0,60}\(no is-ancestor check\)/],
+        ["fossil branch close gone from prune_local_branches (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', swap('fossil branch close "$B"', 'fossil branch reopen "$B"')), 'cleanup-branch-pruning', /prune_local_branches must close merged branches with `fossil branch close` \(it runs no fossil branch close\)/],
+        ["--close-branch gone from the checkout remove (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', swap('--path "$WT" --close-branch ||', '--path "$WT" ||')), 'cleanup-branch-pruning', /with `gsd_run checkout remove --close-branch` \(it runs no gsd_run checkout remove --close-branch\)/],
+        ["fossil purge run in prune_local_branches (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', swap('    fossil branch close "$B"', '    fossil branch close "$B"\n    fossil purge checkins "$B"')), 'cleanup-branch-pruning', /prune_local_branches must never run `fossil purge`[^]{0,60}\(it runs fossil purge\)/],
+        ["the archive_phases step renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<step name="archive_phases">', '<step name="archive_x">'), 'cleanup-branch-pruning', /prune_local_branches must appear between archive_phases and commit in <process> \(the archive_phases step is missing\)/],
-        ['the commit step renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the commit step renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<step name="commit">', '<step name="commit_x">'), 'cleanup-branch-pruning', /prune_local_branches must appear between archive_phases and commit in <process> \(the commit step is missing\)/],
-        ['prune_local_branches before archive_phases (#40)', 'gsd-core/workflows/cleanup.md',
+        ["prune_local_branches before archive_phases (#40)", 'gsd-core/workflows/cleanup.md',
           (text) => text.split('<step name="archive_phases">').join('<<A>>').split('<step name="prune_local_branches">').join('<step name="archive_phases">').split('<<A>>').join('<step name="prune_local_branches">'), 'cleanup-branch-pruning', /\(the order is not archive_phases, prune_local_branches, commit\)/],
-        ['the gone-upstream mention gone from show_dry_run (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="show_dry_run">', '</step>', eraseAll('gone')), 'cleanup-branch-pruning', /show_dry_run must mention gone-upstream branches in the dry-run summary \(no gone-upstream mention\)/],
-        ['pruning gone from the show_dry_run prompt (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the gsd/* mention gone from show_dry_run (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="show_dry_run">', '</step>', eraseAll('gsd/')), 'cleanup-branch-pruning', /show_dry_run must name the gsd\/\* executor branches in the dry-run summary \(no gsd\/\* mention\)/],
+        ["the gsd/* filter gone from prune_local_branches (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', eraseAll("grep '^gsd/' | ")), 'cleanup-branch-pruning', /prune_local_branches must keep to gsd\/\* executor branches \(no gsd\/\* filter\)/],
+        ["pruning gone from the show_dry_run prompt (#40)", 'gsd-core/workflows/cleanup.md',
           within('<step name="show_dry_run">', '</step>', erase(/prune|branch/g)), 'cleanup-branch-pruning', /the confirmation prompt must cover both phase archival and branch pruning/],
-        ['archiving gone from the show_dry_run prompt (#40)', 'gsd-core/workflows/cleanup.md',
+        ["archiving gone from the show_dry_run prompt (#40)", 'gsd-core/workflows/cleanup.md',
           within('<step name="show_dry_run">', '</step>', eraseAll('archive')), 'cleanup-branch-pruning', /the confirmation prompt must cover both phase archival and branch pruning/],
-        ['the pruned count gone from the report (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the pruned count gone from the report (#40)", 'gsd-core/workflows/cleanup.md',
           within('<step name="report">', '</step>', erase(/[Pp]runed/g)), 'cleanup-branch-pruning', /the report step must include the pruned-branch count in the final summary \(no pruned count\)/],
-        ['the current-branch guard gone from the awk filter (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="prune_local_branches">', '</step>', swap('$1 !~', '$1 ~')), 'cleanup-branch-pruning', /must explicitly exclude the current-branch marker[^]{0,80}\(no guard against the \* marker\)/],
-        ['a git branch command in identify_completed_milestones (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="identify_completed_milestones">', '</step>', (section) => `${section}\n\`\`\`bash\ngit branch -vv\n\`\`\`\n`), 'cleanup-branch-pruning', /identify_completed_milestones must not run git branch commands[^]{0,60}\(it runs a git branch command\)/],
-        ['main no longer excluded from the awk filter (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="prune_local_branches">', '</step>', swap('^main$', '^zzz$')), 'cleanup-branch-pruning', /the prune_local_branches awk must exclude "main" from the deletion candidates \(main is not excluded\)/],
-        ['neither next nor trunk excluded from the awk filter (#40)', 'gsd-core/workflows/cleanup.md',
-          within('<step name="prune_local_branches">', '</step>', (section) => swap('^trunk$', '^xxx$')(swap('^next$', '^yyy$')(section))), 'cleanup-branch-pruning', /the prune_local_branches awk must exclude the integration branch names \(next or trunk\) \(neither next nor trunk is excluded\)/],
-        ['mv gone from archive_phases (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the current-branch guard gone from prune_local_branches (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', swap('[ "$B" = "$CURRENT_BRANCH" ] && continue', '[ "$B" = "$OTHER" ] && continue')), 'cleanup-branch-pruning', /must never close the current branch[^]{0,60}\(the current branch is not excluded\)/],
+        ["a branch command in identify_completed_milestones (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="identify_completed_milestones">', '</step>', (section) => `${section}\n\`\`\`bash\nfossil branch list\n\`\`\`\n`), 'cleanup-branch-pruning', /identify_completed_milestones must not run branch commands[^]{0,60}\(it runs a branch command\)/],
+        ["the default-branch guard gone from prune_local_branches (#40)", 'gsd-core/workflows/cleanup.md',
+          within('<step name="prune_local_branches">', '</step>', swap('[ "$B" = "$DEFAULT_BRANCH" ] && continue', '[ "$B" = "$OTHER" ] && continue')), 'cleanup-branch-pruning', /must never close the default branch[^]{0,60}\(the default branch is not excluded\)/],
+        ["mv gone from archive_phases (#40)", 'gsd-core/workflows/cleanup.md',
           within('<step name="archive_phases">', '</step>', eraseAll('mv')), 'cleanup-branch-pruning', /the original archive_phases step must still exist and move phase directories \(it no longer moves phase directories under \.planning\/phases\/\)/],
-        ['the phases path gone from archive_phases (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the phases path gone from archive_phases (#40)", 'gsd-core/workflows/cleanup.md',
           within('<step name="archive_phases">', '</step>', eraseAll('phases/')), 'cleanup-branch-pruning', /the original archive_phases step must still exist and move phase directories/],
-        ['the show_dry_run step renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the show_dry_run step renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<step name="show_dry_run">', '<step name="dry_run">'), 'cleanup-branch-pruning', /the <show_dry_run> block is missing/],
-        ['the report step renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the report step renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<step name="report">', '<step name="summary">'), 'cleanup-branch-pruning', /the <report> block is missing/],
-        ['the identify_completed_milestones step renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the identify_completed_milestones step renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<step name="identify_completed_milestones">', '<step name="identify_milestones">'), 'cleanup-branch-pruning', /the <identify_completed_milestones> block is missing/],
-        ['the process block renamed (#40)', 'gsd-core/workflows/cleanup.md',
+        ["the process block renamed (#40)", 'gsd-core/workflows/cleanup.md',
           swap('<process>', '<procedure>'), 'cleanup-branch-pruning', /the <process> block is missing/],
-        ['the isolation="worktree" marker gone from execute-phase.md (#1571)', 'gsd-core/workflows/execute-phase.md',
-          eraseAll('isolation="worktree"'), 'execute-phase-worktree-artifacts', /\(the isolation="worktree" marker is missing\)/],
+        ['the no-isolation marker gone from execute-phase.md (#1571)', 'gsd-core/workflows/execute-phase.md',
+          eraseAll('# No isolation= parameter'), 'execute-phase-worktree-artifacts', /\(the "# No isolation= parameter" marker is missing\)/],
         ['the initialize step of code-review.md renamed (#3727)', 'gsd-core/workflows/code-review.md',
           swap('<step name="initialize">', '<step name="init">'), 'code-review-flags', /the workflow has no initialize step/],
         ['the initialize step no longer names code-review-flags.cjs (#3727)', 'gsd-core/workflows/code-review.md',
@@ -2834,23 +2831,7 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
       const WORKFLOW_MD = 'gsd-core/workflows/execute-phase.md';
       const inBlock = (edit) => within('\n5.5.', '\n5.6.', edit);
       const inHumanNeeded = (edit) => within('**If human_needed:**', '**If gaps_found:**', edit);
-      passes('an agent worktree path before the worktree list command is not discovery', WORKFLOW_MD, inBlock((block) => `${block.split('git worktree list --porcelain').join('git worktree show')}\n.claude/worktrees/agent-a\ngit worktree list --porcelain\n`), CONTRACT);
-      passes('a worktree list command with no agent path after it is not discovery', WORKFLOW_MD, inBlock((block) => `${block}\ngit worktree list --porcelain\n`), CONTRACT);
-      passes('an agent path after step 5.5 is outside the probe', WORKFLOW_MD, (text) => `${inBlock((block) => `${block}\ngit worktree list --porcelain\n`)(text)}\n.claude/worktrees/agent-a\n`, CONTRACT);
-      test('a worktree list command followed by an agent path 100000 characters later is still discovery', (t) => {
-        const root = copyOfRepoFiles(t);
-        const abs = path.join(root, ...WORKFLOW_MD.split('/'));
-        fs.writeFileSync(abs, inBlock((block) => `${block}\ngit worktree list --porcelain${'x'.repeat(100000)}.claude/worktrees/agent-a\n`)(fs.readFileSync(abs, 'utf8')));
-        const findings = runShipped(root, [CONTRACT]);
-        assert.ok(findings.some((f) => /the cleanup-tail must not parse global git worktree list output for agent worktrees/.test(f.message)), JSON.stringify(findings));
-      });
-      test('a worktree list command followed by an agent path after a blank line is still discovery', (t) => {
-        const root = copyOfRepoFiles(t);
-        const abs = path.join(root, ...WORKFLOW_MD.split('/'));
-        fs.writeFileSync(abs, inBlock((block) => `${block}\ngit worktree list --porcelain\n\n\n.claude/worktrees/agent-a\n`)(fs.readFileSync(abs, 'utf8')));
-        const findings = runShipped(root, [CONTRACT]);
-        assert.ok(findings.some((f) => /the cleanup-tail must not parse global git worktree list output for agent worktrees/.test(f.message)), JSON.stringify(findings));
-      });
+      passes('a checkout list call in step 5.5 is outside the cleanup-tail probe', WORKFLOW_MD, inBlock((block) => `${block}\ngsd_run checkout list\n`), CONTRACT);
       passes('HUMAN-UAT.md after the gaps_found marker is outside the human_needed section', WORKFLOW_MD, append('Legacy name: HUMAN-UAT.md.'), CONTRACT);
       passes('update_roadmap after the gaps_found marker is outside the human_needed section', WORKFLOW_MD, append('Then update_roadmap.'), CONTRACT);
       test('verify-work only after the gaps_found marker does not satisfy the human_needed branch', (t) => {
@@ -4071,9 +4052,9 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     // the first one after its marker.
     const EXECUTE_PHASE_FILE = 'gsd-core/workflows/execute-phase.md';
     passes('STATE.md and ROADMAP.md mentioned between the worktree marker and its success_criteria are not criteria', EXECUTE_PHASE_FILE,
-      swap('**Worktree mode** (`USE_WORKTREES` and `USE_WORKTREES_FOR_PLAN` not `false`):', '**Worktree mode** (`USE_WORKTREES` and `USE_WORKTREES_FOR_PLAN` not `false`):\n\n   The orchestrator writes STATE.md and ROADMAP.md after each wave.'), 'execute-phase-worktree-artifacts');
+      swap('**Checkout mode** (`USE_WORKTREES` and `USE_WORKTREES_FOR_PLAN` not `false`):', '**Checkout mode** (`USE_WORKTREES` and `USE_WORKTREES_FOR_PLAN` not `false`):\n\n   The orchestrator writes STATE.md and ROADMAP.md after each wave.'), 'execute-phase-worktree-artifacts');
     findsAmong('a worktree block whose closing tag is gone runs into the sequential block and sees its STATE.md', EXECUTE_PHASE_FILE,
-      within('**Worktree mode**', '**Sequential mode**', swap('       </success_criteria>', '')), 'execute-phase-worktree-artifacts', 'the worktree executor success_criteria must not reference STATE.md');
+      within('**Checkout mode**', '**Sequential mode**', swap('       </success_criteria>', '')), 'execute-phase-worktree-artifacts', 'the checkout executor success_criteria must not reference STATE.md');
 
     // tdd-backend-wiring: the eight-line window above an assignment, the four-line window of the fail-closed check, and how
     // the assignment, use, Agent( and tdd.md lines are read.
@@ -4112,52 +4093,35 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     // cleanup-branch-pruning: how a fenced block is read as shell statements, and the alternatives of each phrase test.
     const CLEANUP = 'gsd-core/workflows/cleanup.md';
     const inStep = (name, edit) => within(`<step name="${name}">`, '</step>', edit);
-    // A fetch written in one of the shapes the statement reader unwraps is still a fetch, in a step that must not run one.
+    // A purge written in one of the shapes the statement reader unwraps is still a purge, in a step that must not run one.
     for (const [shape, fence] of [
-      ['an assignment', 'X=$(git fetch --prune)'],
-      ['a command substitution', '$(git fetch --prune)'],
-      ['a nested substitution', '$($(git fetch --prune))'],
-      ['an unclosed substitution', 'X=$(git fetch --prune'],
-      ['an and-list', 'true && git fetch --prune'],
-      ['an or-list', 'false || git fetch --prune'],
-      ['a semicolon list', 'echo x; git fetch --prune'],
-      ['tab-separated words', 'git\tfetch\t--prune'],
-      ['a trailing parenthesis and blank', 'git fetch --prune ) '],
-      ['the short flag', 'git fetch -p'],
+      ['an assignment', 'X=$(fossil purge checkins gsd/x)'],
+      ['a command substitution', '$(fossil purge checkins gsd/x)'],
+      ['a nested substitution', '$($(fossil purge checkins gsd/x))'],
+      ['an unclosed substitution', 'X=$(fossil purge checkins gsd/x'],
+      ['an and-list', 'true && fossil purge checkins gsd/x'],
+      ['an or-list', 'false || fossil purge checkins gsd/x'],
+      ['a semicolon list', 'echo x; fossil purge checkins gsd/x'],
+      ['tab-separated words', 'fossil\tpurge\tcheckins'],
+      ['a trailing parenthesis and blank', 'fossil purge checkins gsd/x ) '],
     ]) {
-      findsOne(`${shape} is a fetch in prune_local_branches`, CLEANUP, inStep('prune_local_branches', (section) => `${section}\n\`\`\`bash\n${fence}\n\`\`\`\n`), 'cleanup-branch-pruning', 'it runs git fetch --prune');
+      findsOne(`${shape} is a purge in prune_local_branches`, CLEANUP, inStep('prune_local_branches', (section) => `${section}\n\`\`\`bash\n${fence}\n\`\`\`\n`), 'cleanup-branch-pruning', 'it runs fossil purge');
     }
     for (const [shape, fence] of [
-      ['a command after a comment mark', 'echo ok # git fetch --prune'],
-      ['a word before git', 'sudo git fetch --prune'],
-      ['an assignment name that starts with a digit', '1X=git fetch --prune'],
-      ['a fetch without the prune flag', 'git fetch origin'],
+      ['a command after a comment mark', 'echo ok # fossil purge checkins gsd/x'],
+      ['a word before fossil', 'sudo fossil purge checkins gsd/x'],
+      ['an assignment name that starts with a digit', '1X=fossil purge checkins gsd/x'],
+      ['a fossil command other than purge', 'fossil branch list'],
     ]) {
-      passes(`${shape} is not a fetch in prune_local_branches`, CLEANUP, inStep('prune_local_branches', (section) => `${section}\n\`\`\`bash\n${fence}\n\`\`\`\n`), 'cleanup-branch-pruning');
+      passes(`${shape} is not a purge in prune_local_branches`, CLEANUP, inStep('prune_local_branches', (section) => `${section}\n\`\`\`bash\n${fence}\n\`\`\`\n`), 'cleanup-branch-pruning');
     }
-    passes('a fence that never closes is not read', CLEANUP, inStep('prune_local_branches', (section) => `${section}\n\`\`\`bash\ngit fetch --prune\n`), 'cleanup-branch-pruning');
-    findsOne('an indented fence is read', CLEANUP, inStep('prune_local_branches', (section) => `${section}\n        \`\`\`bash\n        git fetch --prune\n        \`\`\`\n`), 'cleanup-branch-pruning', 'it runs git fetch --prune');
-    passes('the verbose flag alone is a git branch -vv', CLEANUP, inStep('prune_local_branches', swap('git branch -vv |', 'git branch --verbose |')), 'cleanup-branch-pruning');
-    passes('the delete flag alone is a git branch -D', CLEANUP, swap('xargs -r git branch -D', 'xargs -r git branch --delete'), 'cleanup-branch-pruning');
-    passes('the long form of xargs -r is accepted', CLEANUP, inStep('prune_local_branches', swap('xargs -r', 'xargs --no-run-if-empty')), 'cleanup-branch-pruning');
-    passes('the long fetch flag in show_dry_run may be the short one', CLEANUP, inStep('show_dry_run', swap('git fetch --prune 2>/dev/null || true', 'git fetch -p 2>/dev/null || true')), 'cleanup-branch-pruning');
-    // Each guard against the * marker alone satisfies the test, once the real one is gone.
-    for (const guard of ['$1 != "*"', '$1!="*"', '!/^\\*/', '!/^\\*', 'git branch --format', 'sed s/\\*//']) {
-      passes(`the guard ${guard} alone excludes the current branch`, CLEANUP, inStep('prune_local_branches', (section) => `${swap('$1 !~', '$1 ~')(section)}\n${guard}\n`), 'cleanup-branch-pruning');
-    }
-    for (const name of ['"main"', "'main'", '^main|']) {
-      passes(`${name} alone excludes main`, CLEANUP, inStep('prune_local_branches', (section) => `${swap('^main$', '^zzz$')(section)}\n${name}\n`), 'cleanup-branch-pruning');
-    }
-    for (const name of ['"next"', "'next'", '^next|', '"trunk"', "'trunk'", '^trunk|']) {
-      passes(`${name} alone excludes an integration branch`, CLEANUP, inStep('prune_local_branches', (section) => `${swap('^trunk$', '^xxx$')(swap('^next$', '^yyy$')(section))}\n${name}\n`), 'cleanup-branch-pruning');
-    }
-    for (const mention of [': gone', 'gone]', 'upstream is gone']) {
-      passes(`"${mention}" alone is the stale-branch mention in show_dry_run`, CLEANUP, inStep('show_dry_run', (section) => `${eraseAll('gone')(section)}\n${mention}\n`), 'cleanup-branch-pruning');
-    }
+    passes('a fence that never closes is not read', CLEANUP, inStep('prune_local_branches', (section) => `${section}\n\`\`\`bash\nfossil purge checkins gsd/x\n`), 'cleanup-branch-pruning');
+    findsOne('an indented fence is read', CLEANUP, inStep('prune_local_branches', (section) => `${section}\n        \`\`\`bash\n        fossil purge checkins gsd/x\n        \`\`\`\n`), 'cleanup-branch-pruning', 'it runs fossil purge');
+    findsOne('with its fossil branch close replaced the block runs no close', CLEANUP, inStep('prune_local_branches', swap('    fossil branch close "$B"', '    true')), 'cleanup-branch-pruning', 'it runs no fossil branch close');
+    passes('a double-quoted gsd/ grep alone is the executor-branch filter', CLEANUP, inStep('prune_local_branches', swap("grep '^gsd/'", 'grep "^gsd/"')), 'cleanup-branch-pruning');
     passes('the word prune alone covers pruning in the show_dry_run prompt', CLEANUP, inStep('show_dry_run', erase(/branch/g)), 'cleanup-branch-pruning');
     passes('the lower-case pruned alone is the report count', CLEANUP, inStep('report', (section) => `${erase(/Pruned/g)(section)}\npruned\n`), 'cleanup-branch-pruning');
-    passes('^next$ alone excludes an integration branch', CLEANUP, inStep('prune_local_branches', swap('^trunk$', '^xxx$')), 'cleanup-branch-pruning');
-    passes('^trunk$ alone excludes an integration branch', CLEANUP, inStep('prune_local_branches', swap('^next$', '^yyy$')), 'cleanup-branch-pruning');
+    findsOne('a gsd_run checkout command in identify_completed_milestones is a branch command', CLEANUP, inStep('identify_completed_milestones', (section) => `${section}\n\`\`\`bash\ngsd_run checkout list\n\`\`\`\n`), 'cleanup-branch-pruning', 'it runs a branch command');
 
     // code-review-flags: without a closing step tag the initialize section runs to the end of the file (the test's slice).
     findsAmong('with no closing step tag the initialize step is not closed', 'gsd-core/workflows/code-review.md',
@@ -4221,13 +4185,13 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
     // line-terminator branches of the shell reader.
     const CLEANUP_FILE = 'gsd-core/workflows/cleanup.md';
     const inPrune = (body) => inStep('prune_local_branches', (section) => `${section}\n${body}\n`);
-    findsOne('a tilde fence is read as shell', CLEANUP_FILE, inPrune('~~~bash\ngit fetch --prune\n~~~'), 'cleanup-branch-pruning', 'it runs git fetch --prune');
-    passes('a closing fence shorter than its opener does not close it, so the block is dropped', CLEANUP_FILE, inPrune('````bash\ngit fetch --prune\n```'), 'cleanup-branch-pruning');
-    passes('a closing fence carrying text does not close it, so the block is dropped', CLEANUP_FILE, inPrune('```bash\ngit fetch --prune\n``` x'), 'cleanup-branch-pruning');
-    passes('a backtick in the info string cannot open a fence', CLEANUP_FILE, inPrune('```a`b\ngit fetch --prune\n```'), 'cleanup-branch-pruning');
-    findsOne('a # before a line terminator does not start a comment', CLEANUP_FILE, inPrune('```bash\ngit fetch # c\u2028--prune\n```'), 'cleanup-branch-pruning', 'it runs git fetch --prune');
-    passes('an assignment whose value holds a line terminator is not unwrapped', CLEANUP_FILE, inPrune('```bash\nX=git fetch --prune\u2028y\n```'), 'cleanup-branch-pruning');
-    passes('a nested substitution holding a line terminator is not unwrapped', CLEANUP_FILE, inPrune('```bash\n$($(git fetch --prune\u2028x))\n```'), 'cleanup-branch-pruning');
+    findsOne('a tilde fence is read as shell', CLEANUP_FILE, inPrune('~~~bash\nfossil purge checkins\n~~~'), 'cleanup-branch-pruning', 'it runs fossil purge');
+    passes('a closing fence shorter than its opener does not close it, so the block is dropped', CLEANUP_FILE, inPrune('````bash\nfossil purge checkins\n```'), 'cleanup-branch-pruning');
+    passes('a closing fence carrying text does not close it, so the block is dropped', CLEANUP_FILE, inPrune('```bash\nfossil purge checkins\n``` x'), 'cleanup-branch-pruning');
+    passes('a backtick in the info string cannot open a fence', CLEANUP_FILE, inPrune('```a`b\nfossil purge checkins\n```'), 'cleanup-branch-pruning');
+    findsOne('a # before a line terminator does not start a comment', CLEANUP_FILE, inPrune('```bash\necho x # c\u2028; fossil purge checkins\n```'), 'cleanup-branch-pruning', 'it runs fossil purge');
+    passes('an assignment whose value holds a line terminator is not unwrapped', CLEANUP_FILE, inPrune('```bash\nX=fossil purge checkins\u2028y\n```'), 'cleanup-branch-pruning');
+    passes('a nested substitution holding a line terminator is not unwrapped', CLEANUP_FILE, inPrune('```bash\n$($(fossil purge checkins\u2028x))\n```'), 'cleanup-branch-pruning');
 
     // Differential properties: each linear walker of a group 4 contract against the old regex or algorithm of the deleted test,
     // copied here as the oracle, over random strings built from the pieces the walker treats specially (whole phrases, so a
@@ -4416,8 +4380,8 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
       findsCount('no executor spawn in quick.md is one finding', 'gsd-core/workflows/quick.md', swap('subagent_type="gsd-executor"', 'subagent_type="gsd-runner"'), 'quick-commit-boundary-context-research', 1, 'the executor Agent()/Task() spawn is missing');
       findsCount('no prompt= before the executor spawn is one finding', 'gsd-core/workflows/quick.md', swap('prompt="', 'prompt = "'), 'quick-commit-boundary-context-research', 1, 'there is no prompt=" before the executor spawn');
       findsCount('no closing required_reading tag is one finding per block read', 'gsd-core/workflows/quick.md', eraseAll('</required_reading>'), 'quick-commit-boundary-context-research', 2, 'required_reading block is missing');
-      findsCount('no success_criteria block in either mode is one finding per mode', 'gsd-core/workflows/execute-phase.md', eraseAll('<success_criteria>'), 'execute-phase-worktree-artifacts', 2, 'no success_criteria block follows **Worktree mode**');
-      findsCount('a renamed worktree mode marker is one finding', 'gsd-core/workflows/execute-phase.md', swap('**Worktree mode**', '**Worktree-mode**'), 'execute-phase-worktree-artifacts', 1, 'no success_criteria block follows **Worktree mode**');
+      findsCount('no success_criteria block in either mode is one finding per mode', 'gsd-core/workflows/execute-phase.md', eraseAll('<success_criteria>'), 'execute-phase-worktree-artifacts', 2, 'no success_criteria block follows **Checkout mode**');
+      findsCount('a renamed worktree mode marker is one finding', 'gsd-core/workflows/execute-phase.md', swap('**Checkout mode**', '**Checkout-mode**'), 'execute-phase-worktree-artifacts', 1, 'no success_criteria block follows **Checkout mode**');
       findsCount('a renamed sequential mode marker is one finding', 'gsd-core/workflows/execute-phase.md', swap('**Sequential mode**', '**Sequential-mode**'), 'execute-phase-worktree-artifacts', 1, 'no success_criteria block follows **Sequential mode**');
       findsCount('no probe step at all is one finding', 'gsd-core/workflows/spec-phase.md', erase(/Probe/g), 'spec-phase-probe-reachability', 1, '(found 0: )');
       findsCount('no max-rounds block is one finding', 'gsd-core/workflows/spec-phase.md', swap('If max rounds reached', 'When max rounds were reached'), 'spec-phase-probe-reachability', 1, 'no "If max rounds reached" block');
@@ -4428,8 +4392,8 @@ describe('the batch 10 contracts hold on the real files, and fail when a contrac
       findsCount('a missing prune_local_branches block is one finding', 'gsd-core/workflows/cleanup.md', swap('<step name="prune_local_branches">', '<step name="prune_branches">'), 'cleanup-branch-pruning', 1, 'the <prune_local_branches> block is missing');
       findsCount('a missing show_dry_run block is one finding', 'gsd-core/workflows/cleanup.md', swap('<step name="show_dry_run">', '<step name="dry_run">'), 'cleanup-branch-pruning', 1, 'the <show_dry_run> block is missing');
       findsCount('a gate that never names the normalizer helper is one finding', `${STEPS_DIR}regression-gate-run.md`, eraseAll('normalize-test-command'), 'post-merge-gate-watch-mode', 1, 'must call the shared normalize-test-command helper');
-      findsCount('dropping QUICK_PLAN_COMMIT from the executor prompt is one finding', 'gsd-core/workflows/quick.md', within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('QUICK_PLAN_COMMIT')), 'quick-commit-boundary-context-research', 1, 'it names no QUICK_PLAN_COMMIT');
-      findsCount('dropping git show from the executor prompt is one finding', 'gsd-core/workflows/quick.md', within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('git show')), 'quick-commit-boundary-context-research', 1, 'it has no git show of the plan commit');
+      findsCount('dropping QUICK_MAIN_ROOT from the executor prompt is one finding', 'gsd-core/workflows/quick.md', within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('QUICK_MAIN_ROOT')), 'quick-commit-boundary-context-research', 1, 'it names no QUICK_MAIN_ROOT');
+      findsCount('dropping the plan copy from the executor prompt is one finding', 'gsd-core/workflows/quick.md', within('Execute quick task', 'subagent_type="gsd-executor"', eraseAll('cp "$QUICK_MAIN_ROOT/$QUICK_PLAN_PATH"')), 'quick-commit-boundary-context-research', 1, 'it has no copy of the plan from the main checkout');
       findsCount('a tdd.md line holding TDD_APPLICABLE without the conditional is one finding for the backend', 'gsd-core/workflows/execute-phase.md', swap("${TDD_APPLICABLE ? '- `~/.claude/gsd-core/references/tdd.md`'", "${TDD_APPLICABLE  ? '- `~/.claude/gsd-core/references/tdd.md`'"), 'tdd-backend-wiring', 1, 'the entry is not conditional');
       findsCount('no tdd.md entry in a backend is one finding for the backend', 'gsd-core/workflows/execute-phase.md', eraseAll('tdd.md'), 'tdd-backend-wiring', 1, 'it lists no tdd.md conditional embed entry');
       findsCount('a spec-phase.md with no transition at all is two findings: no jump, and no probe exit', 'gsd-core/workflows/spec-phase.md', erase(/\b(?:jump|proceed|continue|go|return|skip) to Step/gi), 'spec-phase-probe-reachability', 2, 'it contains no jump instructions to assert on');

@@ -15,7 +15,7 @@ Archive accumulated phase directories from completed milestones into `.planning/
 
 <process>
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 RESPONSE_LANGUAGE=$(gsd_run query config-get response_language --raw --default "" 2>/dev/null || echo "")
 ```
 
@@ -138,31 +138,35 @@ is derived per-milestone from each archived ROADMAP snapshot.
 Destination: .planning/milestones/v{X.Y}-quick/
 ```
 
-**Stale local branches (upstream gone):**
+**Merged executor branches (gsd/*):**
 
-First, update remote-tracking refs so the candidate list matches the execution list exactly:
+Executor checkouts work on `gsd/*` branches. Once a branch is fully merged into the default branch it is finished; pruning **closes** it (Fossil branches are closed, never deleted, and their check-ins stay in the repository). `fossil branch list` shows only open branches, so a branch closed earlier is not offered again.
 
-```bash
-git fetch --prune 2>/dev/null || true
-```
-
-Then enumerate candidates (protected branch names are excluded even if their upstream is gone):
+Enumerate candidates. Only open `gsd/*` branches whose tip is an ancestor of the default branch qualify; the default branch and the current branch are excluded even when they match:
 
 ```bash
-git branch -vv | awk '/: gone\]/ { if ($1 !~ /^\*$|^main$|^next$|^trunk$|^develop$/) print $1 }'
+DEFAULT_BRANCH=$(gsd_run vcs default-branch --raw)
+CURRENT_BRANCH=$(gsd_run vcs branch --raw)
+: "${DEFAULT_BRANCH:?}"
+fossil branch list | sed 's/^[* ]*//' | grep '^gsd/' | while IFS= read -r B; do
+  [ "$B" = "$DEFAULT_BRANCH" ] && continue   # never the default branch
+  [ "$B" = "$CURRENT_BRANCH" ] && continue   # never the branch this checkout is on
+  [ "$(gsd_run vcs is-ancestor "$B" "$DEFAULT_BRANCH" --raw)" = "true" ] || continue   # only fully merged branches
+  echo "$B"
+done
 ```
 
 Show each branch name. If none, show:
 
 ```
-No stale local branches detected.
+No merged executor branches to close.
 ```
 
-If no phase directories remain to archive (all already moved or deleted) AND no stale branches exist AND no quick-task target milestone was determined:
+If no phase directories remain to archive (all already moved or deleted) AND no merged executor branches exist AND no quick-task target milestone was determined:
 
 ```
 No phase directories found to archive. Phases may have been removed or archived previously.
-No stale local branches detected either.
+No merged executor branches to close either.
 No quick tasks to archive either.
 ```
 
@@ -170,7 +174,7 @@ Stop here.
 
 
 **Text mode (`workflow.text_mode: true` in config or `--text` flag):** Set `TEXT_MODE=true` if `--text` is present in `$ARGUMENTS` OR `text_mode` from init JSON is `true`. When TEXT_MODE is active, replace every `AskUserQuestion` call with a plain-text numbered list and ask the user to type their choice number. This is required for non-Claude runtimes (OpenAI Codex, Antigravity, etc.) where `AskUserQuestion` is not available.
-AskUserQuestion: "Proceed with archiving and pruning?" with options: "Yes — archive phases and prune stale branches" | "Cancel"
+AskUserQuestion: "Proceed with archiving and pruning?" with options: "Yes — archive phases and prune (close) merged branches" | "Cancel"
 
 If "Cancel": Stop.
 
@@ -220,17 +224,33 @@ This moves every directory under `.planning/quick/` into `.planning/milestones/v
 
 <step name="prune_local_branches">
 
-After phase archival, prune local branches whose upstream has been deleted. Use the same filter as the dry-run so the execution list matches exactly what the user confirmed:
+After phase archival, close the merged executor branches the user confirmed in `show_dry_run`. Re-run the same enumeration (same filter: open `gsd/*` only, never the default or current branch, only branches that `gsd_run vcs is-ancestor` reports as merged into the default branch) and act only on names that appeared in the confirmed list:
 
 ```bash
-git branch -vv | awk '/: gone\]/ { if ($1 !~ /^\*$|^main$|^next$|^trunk$|^develop$/) print $1 }' | xargs -r git branch -D
+CHECKOUTS_JSON=$(gsd_run checkout list 2>/dev/null)
+DEFAULT_BRANCH=$(gsd_run vcs default-branch --raw)
+CURRENT_BRANCH=$(gsd_run vcs branch --raw)
+: "${DEFAULT_BRANCH:?}"
+fossil branch list | sed 's/^[* ]*//' | grep '^gsd/' | while IFS= read -r B; do
+  [ "$B" = "$DEFAULT_BRANCH" ] && continue   # never the default branch
+  [ "$B" = "$CURRENT_BRANCH" ] && continue   # never the branch this checkout is on
+  [ "$(gsd_run vcs is-ancestor "$B" "$DEFAULT_BRANCH" --raw)" = "true" ] || continue   # only fully merged branches
+  # A branch that still has an executor checkout is closed by removing the checkout.
+  WT=$(printf '%s' "$CHECKOUTS_JSON" | B="$B" node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);for(const c of j.checkouts||[])if(c&&!c.main&&c.exists&&c.branch===process.env.B){process.stdout.write(String(c.root));break}}catch(e){}})')
+  if [ -n "$WT" ]; then
+    # Refuses a checkout with uncommitted or unmanaged files: never --force without asking.
+    gsd_run checkout remove --path "$WT" --close-branch || echo "⚠ $B: checkout $WT not removed (uncommitted work?); branch left open"
+  else
+    fossil branch close "$B"
+  fi
+done
 ```
 
 Notes:
-- `git fetch --prune` already ran in `show_dry_run` — the tracking refs are current and this step enumerates from the same state the user confirmed.
-- `!~ /^\*$/` skips the currently checked-out branch (prefixed with `* ` in `git branch -vv` output, so `$1` yields `*`).
-- `!~ /^main$|^next$|^trunk$|^develop$/` excludes protected branch names even if their upstream is gone — matches the dry-run exclusion exactly.
-- `xargs -r` prevents `git branch -D` from running with no arguments when no stale branches exist.
+- Fossil branches are closed, never deleted: never run `fossil purge` or any other command that destroys check-ins here.
+- The `gsd_run vcs is-ancestor` check runs again at close time, so a branch that gained unmerged check-ins after the dry run is skipped instead of closed.
+- `gsd_run checkout remove --close-branch` removes a leftover executor checkout and closes its branch in one step; `fossil branch close` handles branches whose checkout is already gone.
+- When the enumeration yields nothing, the loop body never runs, so nothing is closed.
 
 </step>
 
@@ -257,7 +277,7 @@ Archived:
 {If quick-task archival ran}
 - v{X.Y}: {N} quick-task directories → .planning/milestones/v{X.Y}-quick/ (bucket-all — see known limit)
 
-Pruned: {N} local branches whose upstream is gone.
+Pruned: {N} merged executor branches closed (gsd/*).
 
 .planning/phases/ cleaned up.
 ```
@@ -272,7 +292,7 @@ Pruned: {N} local branches whose upstream is gone.
 - [ ] Phase membership determined from archived ROADMAP snapshots
 - [ ] Dry-run summary shown and user confirmed (covers both archival and pruning)
 - [ ] Phase directories moved to `.planning/milestones/v{X.Y}-phases/`
-- [ ] Stale local branches pruned (branches whose upstream is gone)
+- [ ] Merged executor branches (gsd/*) closed, never the default or current branch
 - [ ] `.planning/quick/` checked; quick-task archival offered only when non-empty
 - [ ] When offered and confirmed, ALL remaining quick-task directories archived into the single named target milestone (bucket-all, not per-milestone) via `milestone.archive-quick`
 - [ ] Changes committed

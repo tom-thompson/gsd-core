@@ -29,6 +29,12 @@ describe('scanText: reported', () => {
     assert.equal(checker.scanText('t=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null)', WF).length, 1);
   });
 
+  test('W4: a raw fossil local-root parse', () => {
+    const line = "ROOT=$(fossil info 2>/dev/null | sed -n 's/^local-root: *//p')";
+    assert.equal(checker.scanText(line, WF).length, 1);
+    assert.equal(checker.scanText("r=$(fossil status | grep local-root)", WF).length, 1);
+  });
+
   test('X4: CRLF text keeps exact line numbers', () => {
     const out = checker.scanText('a\r\nb\r\ngit rev-parse --show-toplevel\r\n', WF);
     assert.deepEqual(out.map((v) => v.line), [3]);
@@ -51,6 +57,11 @@ describe('scanText: not reported', () => {
     assert.deepEqual(checker.scanText(text, WF), []);
   });
 
+  test('N9b: the handoff-directory assignment', () => {
+    const line = '_GSD_HANDOFF="${TMPDIR:-/tmp}/gsd-$( { fossil info 2>/dev/null | LC_ALL=C sed -n \'s/^local-root: *//p\' | grep . || pwd; } | cksum | cut -d\' \' -f1)/gsd-handoff"';
+    assert.deepEqual(checker.scanText(line, WF), []);
+  });
+
   test('N10: other rev-parse queries', () => {
     const text = [
       'git rev-parse --git-dir',
@@ -62,8 +73,8 @@ describe('scanText: not reported', () => {
   });
 
   test('N11: an allowlisted prompt line in its own file', () => {
-    const site = checker.ALLOWED_PROMPT_SITES[0];
-    assert.deepEqual(checker.scanText(`x ${site.needle} y`, site.file), []);
+    const site = { file: 'gsd-core/workflows/prompt.md', needle: 'PROJECT_ROOT=$(git rev-parse --show-toplevel)', reason: 'test' };
+    assert.deepEqual(checker.scanText(`x ${site.needle} y`, site.file, [site]), []);
   });
 });
 
@@ -99,14 +110,15 @@ describe('scanText: fences and truncation', () => {
 
 describe('allowlist', () => {
   test('X3: the same line in another file is reported', () => {
-    const site = checker.ALLOWED_PROMPT_SITES[0];
-    assert.equal(checker.scanText(site.needle, WF).length, 1);
+    const site = { file: 'gsd-core/workflows/prompt.md', needle: 'PROJECT_ROOT=$(git rev-parse --show-toplevel)', reason: 'test' };
+    assert.equal(checker.scanText(site.needle, WF, [site]).length, 1);
   });
 
-  test('E2: no stale entry, and the list is exactly the three named prompt sites', () => {
+  test('E2: no stale entry, and no prompt site needs one (executor roots are pinned literals)', () => {
     assert.deepEqual(checker.staleAllowlist(ROOT), []);
-    assert.equal(checker.ALLOWED_PROMPT_SITES.length, 3);
-    for (const site of checker.ALLOWED_PROMPT_SITES) assert.ok(site.reason.length > 0);
+    assert.equal(checker.ALLOWED_PROMPT_SITES.length, 0);
+    const stale = { file: 'gsd-core/workflows/execute-phase.md', needle: 'no line carries this needle', reason: 'test' };
+    assert.deepEqual(checker.staleAllowlist(ROOT, [stale]), [stale]);
   });
 });
 

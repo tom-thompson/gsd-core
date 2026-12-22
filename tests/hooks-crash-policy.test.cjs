@@ -44,11 +44,9 @@ const os = require('node:os');
 
 const { createTempDir, cleanup, TEST_ENV_BASE } = require('./helpers.cjs');
 const { runHook: runHookSeam, runNode, OUTCOME } = require('./helpers/process-seam.cjs');
-const { gitOrThrow, GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/git-fixture.cjs');
 const { STAGED_HOOK_SCRIPT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { assertNoLeftoverStall } = require('./helpers/stall-leftovers.cjs');
 const { ensureBuiltHooks } = require('../scripts/run-tests.cjs');
-const { BLOCKING_GUARD_PROBE_TIMEOUT_MS } = require('../hooks/lib/git-probe.js');
+const { createFossilRepo, cleanupFossilRepo, openCheckout } = require('./helpers/fossil-repo.cjs');
 
 const HOOKS_DIR = path.join(__dirname, '..', 'hooks');
 
@@ -74,9 +72,9 @@ function baseEnv(extra = {}) {
  * Run a hook with a payload on stdin (or, for C4, with `holdStdin` — see
  * below). Thin wrapper over the process-seam so every case in this file
  * shares one spawn path and one required timeout. The default is the
- * staged-hook class bound: the git-probing guards in this table run up to 3
- * sequential probes of BLOCKING_GUARD_PROBE_TIMEOUT_MS plus node start/kill
- * overhead, which the quick/probe classes cannot hold on a starved runner.
+ * staged-hook class bound: node start plus the guards' lazy load of the
+ * compiled gsd-core/bin/lib modules, which the quick/probe classes cannot hold
+ * on a starved runner.
  * With `holdStdin` the seam's async path runs and the return is a Promise.
  */
 function runHook(name, { payload, cwd, env, timeoutMs = STAGED_HOOK_SCRIPT_TIMEOUT_MS, holdStdin } = {}) {
@@ -97,6 +95,7 @@ const MALFORMED_JSON = '{not json';
 
 let fixtures = {};
 const cleanupPaths = [];
+const cleanupFossil = [];
 
 function tempDir(prefix) {
   const dir = createTempDir(prefix);
@@ -105,20 +104,21 @@ function tempDir(prefix) {
 }
 
 before(() => {
-  // --- worktree fixture: a linked git worktree on an agent-* branch, used by
+  // --- checkout fixture: one fossil repository with the main checkout and an
+  // executor checkout (`fossil open` + the .gsd-checkout.json marker), used by
   // gsd-worktree-path-guard.js's deny case (absolute path escaping the active
-  // worktree's git root) and gsd-windsurf-pre-write.js's deny case (same
-  // escape shape, different protocol). ---------------------------------------
-  const mainRepo = tempDir('hooks-crash-main-');
-  gitOrThrow(['init', '-q', mainRepo], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['-C', mainRepo, 'config', 'user.email', 'hooks-crash@test.local'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['-C', mainRepo, 'config', 'user.name', 'hooks-crash'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  fs.writeFileSync(path.join(mainRepo, 'README.md'), 'hello\n');
-  gitOrThrow(['-C', mainRepo, 'add', '-A'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['-C', mainRepo, 'commit', '-m', 'seed'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  const worktreePath = path.join(os.tmpdir(), `hooks-crash-wt-${process.pid}-${Date.now()}`);
-  gitOrThrow(['-C', mainRepo, 'worktree', 'add', '-b', 'agent-test', worktreePath], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  cleanupPaths.push(worktreePath);
+  // checkout) and gsd-windsurf-pre-write.js's deny case (same escape shape,
+  // different protocol). gsd-workflow-guard.js's force-add block reuses the
+  // executor checkout with hooks.workflow_guard enabled. --------------------
+  const fossilFixture = createFossilRepo({ prefix: 'hooks-crash-fsl-' });
+  cleanupFossil.push(fossilFixture);
+  const mainRepo = fossilFixture.main;
+  const worktreePath = openCheckout(fossilFixture, 'exec');
+  fs.writeFileSync(path.join(worktreePath, '.gsd-checkout.json'),
+    JSON.stringify({ main: mainRepo, branch: 'gsd/agent-test', plan: '01-01' }));
+  fs.mkdirSync(path.join(worktreePath, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(worktreePath, '.planning', 'config.json'), JSON.stringify({ hooks: { workflow_guard: true } }));
+  const wfRepo = worktreePath;
 
   // --- gsd-write-guard.js: a curated ROADMAP.md big enough to trip the 40%
   // shrink-ratio guard (well above the FLOOR_LINES=40 exemption). -------------
@@ -126,18 +126,6 @@ before(() => {
   fs.mkdirSync(path.join(wgProject, '.planning'), { recursive: true });
   const roadmapPath = path.join(wgProject, '.planning', 'ROADMAP.md');
   fs.writeFileSync(roadmapPath, Array.from({ length: 292 }, (_, i) => `line ${i + 1}`).join('\n') + '\n');
-
-  // --- gsd-workflow-guard.js: a repo on an agent-* branch with
-  // hooks.workflow_guard enabled, so `git add -f` trips the ONE hard-block. --
-  const wfRepo = tempDir('hooks-crash-wf-');
-  gitOrThrow(['init', '-q', '-b', 'agent-test', wfRepo], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['-C', wfRepo, 'config', 'user.email', 'hooks-crash@test.local'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['-C', wfRepo, 'config', 'user.name', 'hooks-crash'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  fs.mkdirSync(path.join(wfRepo, '.planning'), { recursive: true });
-  fs.writeFileSync(path.join(wfRepo, '.planning', 'config.json'), JSON.stringify({ hooks: { workflow_guard: true } }));
-  fs.writeFileSync(path.join(wfRepo, 'seed.txt'), 'seed\n');
-  gitOrThrow(['-C', wfRepo, 'add', '-A'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-  gitOrThrow(['-C', wfRepo, 'commit', '-m', 'seed'], { timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
 
   // --- gsd-agent-isolation-guard.js: `.planning/config.json` as a DIRECTORY
   // (EISDIR) — the guard's documented "cannot verify -> DENY" fail-closed
@@ -150,6 +138,7 @@ before(() => {
 
 after(() => {
   for (const p of cleanupPaths) cleanup(p);
+  for (const fx of cleanupFossil) cleanupFossilRepo(fx);
 });
 
 // ---------------------------------------------------------------------------
@@ -161,12 +150,6 @@ const TABLE = [
     file: 'gsd-worktree-path-guard.js',
     stdinTimeoutMs: 3000,
     declaredOnCrash: 'allow',
-    // #3911: this hook's deny path depends on several bounded
-    // (BLOCKING_GUARD_PROBE_TIMEOUT_MS, hooks/lib/git-probe.js) spawnSync(git, ...) probes. Under load, a probe can time out before it
-    // answers — the hook still allows (exit 0, unchanged), but now with a
-    // stderr diagnostic instead of the pre-#3911 silent allow. See the C2
-    // loop below and the dedicated stub-git regression suite.
-    gitProbeMayRace: true,
     allow: () => ({ payload: { tool_name: 'Read' } }),
     deny: () => ({
       payload: { tool_name: 'Write', tool_input: { file_path: path.join(fixtures.mainRepo, 'README.md') } },
@@ -175,7 +158,7 @@ const TABLE = [
     assertDeny: (r) => {
       const out = JSON.parse(r.stdout);
       assert.equal(out.decision, 'block');
-      assert.match(r.stderr, /differs from the active worktree root/);
+      assert.match(r.stderr, /differs from the active checkout root/);
       assert.equal(r.stderr, out.reason, 'stderr must carry the plain reason string (deny stderrPayload)');
     },
   },
@@ -221,13 +204,9 @@ const TABLE = [
     file: 'gsd-workflow-guard.js',
     stdinTimeoutMs: 3000,
     declaredOnCrash: 'allow',
-    // #3911: the force-add block depends on a bounded (BLOCKING_GUARD_PROBE_TIMEOUT_MS) spawnSync(git
-    // branch --show-current) probe — see gitProbeMayRace note on the
-    // gsd-worktree-path-guard.js row above.
-    gitProbeMayRace: true,
     allow: () => ({ payload: { tool_name: 'Read' } }),
     deny: () => ({
-      payload: { tool_name: 'Bash', cwd: fixtures.wfRepo, tool_input: { command: 'git add -f secret.txt' } },
+      payload: { tool_name: 'Bash', cwd: fixtures.wfRepo, tool_input: { command: 'fossil add -f secret.txt' } },
     }),
     assertDeny: (r) => {
       const out = JSON.parse(r.stdout);
@@ -260,6 +239,12 @@ const TABLE = [
     stdinTimeoutMs: 8000,
     declaredOnCrash: 'allow',
     allow: () => ({ payload: {} }), // autopause off (default) -> allow(undefined)
+  },
+  {
+    file: 'gsd-planning-wiki-sync.js',
+    stdinTimeoutMs: 8000,
+    declaredOnCrash: 'allow',
+    allow: () => ({ payload: { hook_event_name: 'PostToolUse', tool_name: 'Read' } }), // not a write tool -> allow(undefined)
   },
   {
     file: 'gsd-read-injection-scanner.js',
@@ -316,9 +301,6 @@ const TABLE = [
     file: 'gsd-windsurf-pre-write.js',
     stdinTimeoutMs: 10000,
     declaredOnCrash: null, // catch calls allow(undefined) directly — no HOOK_ON_CRASH declared
-    // #3911: this hook's deny path depends on bounded (BLOCKING_GUARD_PROBE_TIMEOUT_MS) spawnSync(git,
-    // ...) probes, same shape as gsd-worktree-path-guard.js above.
-    gitProbeMayRace: true,
     allow: () => ({ payload: { tool_info: { file_path: 'nonexistent.txt' } }, cwd: os.tmpdir() }),
     deny: () => ({
       payload: { tool_info: { file_path: path.join(fixtures.mainRepo, 'README.md') } },
@@ -326,7 +308,7 @@ const TABLE = [
     }),
     assertDeny: (r) => {
       assert.equal(r.stdout, '', 'deny(undefined, reason) must skip the fd 1 write entirely');
-      assert.match(r.stderr, /resolves to git root/);
+      assert.match(r.stderr, /resolves to checkout root/);
     },
   },
   {
@@ -418,45 +400,15 @@ describe('hooks-crash-policy: C2 normal deny -> exit 2, correct stream(s)', () =
   });
 
   for (const row of denyRows) {
-    test(`${row.file}: deny input -> exit 2` + (row.gitProbeMayRace ? ' (or an undetermined-probe allow with a diagnostic, #3911)' : ''), () => {
+    test(`${row.file}: deny input -> exit 2`, () => {
       const { payload, cwd, env } = row.deny();
       const r = runHook(row.file, { payload, cwd, env });
       assert.equal(r.outcome, OUTCOME.EXITED, `expected a clean exit; got ${r.outcome} stderr=${r.stderr}`);
-
-      if (!row.gitProbeMayRace) {
-        assert.equal(r.exitCode, 2, `stdout=${r.stdout} stderr=${r.stderr}`);
-        row.assertDeny(r);
-        return;
-      }
-
-      // #3911: this row's deny path depends on a bounded spawnSync(git, ...)
-      // probe that can, under load, time out before it answers — the ORIGINAL
-      // real-race defect this test used to have (asserting exit 2 unconditionally
-      // even though a slow git legitimately yields exit 0). A clean deny is
-      // still the expected common case and is asserted identically to every
-      // other row. The ONLY other acceptable outcome is an allow that carries a
-      // non-empty stderr diagnostic naming the probe that could not run — a
-      // SILENT allow (exit 0 with EMPTY stdout AND EMPTY stderr) is the actual
-      // #3911 defect and MUST still fail this test.
-      if (r.exitCode === 2) {
-        row.assertDeny(r);
-        return;
-      }
-      assert.equal(
-        r.exitCode, 0,
-        `expected either a clean deny (exit 2) or an undetermined-probe allow (exit 0); ` +
-        `got exitCode=${r.exitCode}. stdout=${r.stdout} stderr=${r.stderr}`
-      );
-      assert.notEqual(
-        r.stderr, '',
-        `a git-probe timeout must emit a stderr diagnostic naming the probe (#3911) — got a ` +
-        `SILENT allow (empty stdout AND empty stderr), which is the exact defect this test exists ` +
-        `to catch. stdout=${r.stdout}`
-      );
-      assert.match(
-        r.stderr, /git probe/,
-        `stderr diagnostic must name the git probe that could not run; got: ${r.stderr}`
-      );
+      // The Fossil-era guards start no probe process (the checkout database and
+      // marker are read from disk), so there is no raced-timeout allow to
+      // tolerate here: the deny is deterministic.
+      assert.equal(r.exitCode, 2, `stdout=${r.stdout} stderr=${r.stderr}`);
+      row.assertDeny(r);
     });
   }
 });
@@ -529,127 +481,70 @@ describe('hooks-crash-policy: C4 stdin never closes -> bounded termination, not 
 });
 
 // ---------------------------------------------------------------------------
-// #3911 regression — deterministic git-probe timeout (no load required).
+// #3911 regression — the guards' one "cannot determine" case, forced.
 //
-// The C2 loop above tolerates a raced timeout but cannot FORCE one: on a
-// quiet machine the git probes in gsd-worktree-path-guard.js,
-// gsd-workflow-guard.js, and gsd-windsurf-pre-write.js always answer well
-// inside their probe budget (BLOCKING_GUARD_PROBE_TIMEOUT_MS, hooks/lib/git-probe.js),
-// so C2 alone would never actually exercise the
-// undetermined-probe branch. This suite forces the timeout deterministically
-// by putting a stub `git` on PATH that sleeps past every affected hook's own
-// spawnSync timeout (that same constant) before exiting — the hook's own bounded budget,
-// not real system load, is what triggers ETIMEDOUT, so this is reproducible
-// on any machine. Never asserts on elapsed time — only on exit code and the
-// stderr diagnostic's presence/content.
+// After the Fossil port (ADR-XXXX) these guards spawn no probe: the checkout
+// and executor checks read the checkout database and .gsd-checkout.json through
+// the compiled gsd-core/bin/lib/vcs.cjs. Their only undetermined answer is that
+// library being absent (a raw plugin-marketplace install, #3582). Each guard is
+// copied with hooks/lib/ into a tree with no vcs.cjs and driven with its deny
+// payload: it must still ALLOW (exit code unchanged) and say why on stderr,
+// never allow silently.
 // ---------------------------------------------------------------------------
 
-describe('hooks-crash-policy: #3911 git-probe timeout forced via a stub git -> allow WITH a diagnostic', () => {
-  // Exceeds every affected hook's own spawnSync(git, ...) timeout — the shared
-  // BLOCKING_GUARD_PROBE_TIMEOUT_MS (#5180) — by one second. The hook's timeout
-  // fires and kills the stub first, so this value only needs to outlast that
-  // budget; it is never itself asserted on. Derived, not restated, so a change
-  // to the budget cannot leave the stub finishing inside it (no timeout, no
-  // diagnostic).
-  const GIT_STUB_SLEEP_MS = BLOCKING_GUARD_PROBE_TIMEOUT_MS + 1000;
-  /** The stub's stall; `exec`'d so the hook's git bound kills it, and asserted gone after each cell (#6086). */
-  const GIT_STUB_STALL_COMMAND = `sleep ${(GIT_STUB_SLEEP_MS / 1000).toFixed(3)}1`;
-
-  let stubDir;
+describe('hooks-crash-policy: #3911 vcs library absent -> allow WITH a diagnostic', () => {
+  let stagedHooks;
 
   before(() => {
-    stubDir = tempDir('hooks-crash-git-stub-');
-    // Not built on win32: the affected hooks spawn `git` via spawnSync with
-    // no `shell: true` (see hooks/gsd-worktree-path-guard.js's SPAWNOPT-based
-    // `spawnSync('git', args, { ...SPAWNOPT, cwd })` call), so Windows'
-    // CreateProcess resolves `git.exe` only and never a PATH `.cmd`/`.bat`
-    // shim — a stub written here could never be exercised. See the
-    // win32-only t.skip() on each case below.
-    if (process.platform !== 'win32') {
-      const shPath = path.join(stubDir, 'git');
-      // `exec` so the hook's git bound kills the stall itself, not the shell above it (#6086).
-      fs.writeFileSync(shPath, `#!/bin/sh\nexec ${GIT_STUB_STALL_COMMAND}\n`);
-      fs.chmodSync(shPath, 0o755);
+    const root = tempDir('hooks-crash-nolib-');
+    stagedHooks = path.join(root, 'hooks');
+    fs.mkdirSync(stagedHooks);
+    fs.cpSync(path.join(HOOKS_DIR, 'lib'), path.join(stagedHooks, 'lib'), { recursive: true });
+    for (const c of ['gsd-worktree-path-guard.js', 'gsd-workflow-guard.js', 'gsd-windsurf-pre-write.js']) {
+      fs.copyFileSync(hookPath(c), path.join(stagedHooks, c));
     }
+    // vcs-cmd.js (the workflow guard's command classifier) loads the shared
+    // tokenizer at require time, as git-cmd.js did; stage just that file so the
+    // one thing missing is vcs.cjs.
+    const lib = path.join(root, 'gsd-core', 'bin', 'lib');
+    fs.mkdirSync(lib, { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'token-scanner.cjs'), path.join(lib, 'token-scanner.cjs'));
   });
 
-  // Every affected hook resolves 'git' with `env: gitEnv()` on its own
-  // spawnSync call (see hooks/*.js's `SPAWNOPT`/`currentBranch`) — process.env
-  // minus the repo-location vars (#5548) — so it inherits the HOOK PROCESS's own
-  // `process.env.PATH` unchanged — which is exactly the
-  // `env` this test hands the hook via runHook()/baseEnv(). Setting PATH to
-  // ONLY the stub dir guarantees the hook's internal git spawn resolves to
-  // the stub, not a real git binary that might legitimately be fast.
   const CASES = [
     {
       file: 'gsd-worktree-path-guard.js',
       build: () => ({
-        payload: { tool_name: 'Write', tool_input: { file_path: path.join(os.tmpdir(), 'gsd-3911-stub-target.txt') } },
+        payload: { tool_name: 'Write', tool_input: { file_path: path.join(fixtures.mainRepo, 'README.md') } },
+        cwd: fixtures.worktreePath,
       }),
     },
     {
       file: 'gsd-workflow-guard.js',
-      build: () => {
-        const wfProject = tempDir('hooks-crash-wf-stub-');
-        fs.mkdirSync(path.join(wfProject, '.planning'), { recursive: true });
-        fs.writeFileSync(
-          path.join(wfProject, '.planning', 'config.json'),
-          JSON.stringify({ hooks: { workflow_guard: true } })
-        );
-        return {
-          payload: { tool_name: 'Bash', cwd: wfProject, tool_input: { command: 'git add -f secret.txt' } },
-        };
-      },
+      build: () => ({
+        payload: { tool_name: 'Bash', cwd: fixtures.wfRepo, tool_input: { command: 'fossil add -f secret.txt' } },
+      }),
     },
     {
       file: 'gsd-windsurf-pre-write.js',
       build: () => ({
-        payload: { tool_info: { file_path: 'gsd-3911-stub-target.txt' } },
-        cwd: os.tmpdir(),
+        payload: { tool_info: { file_path: path.join(fixtures.mainRepo, 'README.md') } },
+        cwd: fixtures.worktreePath,
       }),
     },
   ];
 
   for (const c of CASES) {
-    test(`${c.file}: git timing out still allows, WITH a stderr diagnostic naming the probe (not silent)`, (t) => {
-      if (process.platform === 'win32') {
-        // See hooks/gsd-worktree-path-guard.js's spawnSync('git', args, { ...SPAWNOPT, cwd })
-        // call (no `shell: true`): CreateProcess resolves git.exe only.
-        t.skip(
-          'win32: the hooks spawn git via spawnSync without shell:true, so CreateProcess ' +
-          'resolves git.exe only and never a PATH .cmd shim — the probe cannot be intercepted ' +
-          'here. Covered on linux and darwin.'
-        );
-        return;
-      }
+    test(`${c.file}: deny payload without the vcs library still allows, WITH a stderr diagnostic (not silent)`, () => {
       const { payload, cwd } = c.build();
-      const r = runHook(c.file, {
-        payload,
-        cwd,
-        // The stub dir must resolve FIRST (git() calls pass `env: gitEnv()`,
-        // which keeps this exact PATH) — but the stub script
-        // itself still needs a working `sh`/`sleep`, so the real PATH is
-        // appended after it, never before (a real `git` earlier in PATH would
-        // defeat the stub entirely).
-        env: { PATH: [stubDir, process.env.PATH].filter(Boolean).join(path.delimiter) },
-        timeoutMs: GIT_STUB_SLEEP_MS + 15000,
-      });
+      const opts = { env: baseEnv(), input: JSON.stringify(payload) };
+      if (cwd !== undefined) opts.cwd = cwd;
+      const r = runHookSeam(path.join(stagedHooks, c.file), [], opts);
       assert.equal(r.outcome, OUTCOME.EXITED, `expected a clean exit; got ${r.outcome} stderr=${r.stderr}`);
-      assert.equal(
-        r.exitCode, 0,
-        `a git-probe timeout must still ALLOW (exit code unchanged — #3911 requires no hook's ` +
-        `effective default changes); stdout=${r.stdout} stderr=${r.stderr}`
-      );
-      assert.notEqual(
-        r.stderr, '',
-        `a git-probe timeout must emit a stderr diagnostic instead of the pre-#3911 SILENT allow ` +
-        `(empty stdout AND empty stderr). stdout=${r.stdout}`
-      );
-      assert.match(
-        r.stderr, /git probe/,
-        `stderr diagnostic must name the git probe that could not run; got: ${r.stderr}`
-      );
-      assertNoLeftoverStall(assert, GIT_STUB_STALL_COMMAND, `${c.file}: the git stub's stall`);
+      assert.equal(r.exitCode, 0,
+        `an undetermined check must still ALLOW (#3911 changes no hook's default); stdout=${r.stdout} stderr=${r.stderr}`);
+      assert.match(r.stderr, /vcs\.cjs/, `stderr must name the library that could not load; got: ${r.stderr}`);
+      assert.match(r.stderr, /#3911/, `stderr must carry the undetermined-not-negative note; got: ${r.stderr}`);
     });
   }
 });

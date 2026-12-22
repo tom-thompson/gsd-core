@@ -4,7 +4,7 @@
 coordinated run: one coordinator parses the task list, plans and dispatches
 each item (planner, and optionally researcher/plan-checker/verifier leaves),
 merges them in a deterministic order, and owns every shared write
-(`BATCH.json`, `STATE.md`, worktree create/merge/cleanup) so the leaves never
+(`BATCH.json`, `STATE.md`, executor-checkout create/merge/cleanup) so the leaves never
 race each other (ADR-1239 "Quick-batch binding").
 
 Use it instead of running `/gsd-quick` N separate times when you have several
@@ -34,7 +34,8 @@ Or point at a file containing the list:
 ```
 
 Each item gets its own quick id, its own directory under
-`.planning/quick/`, and (when isolation is available) its own worktree — the
+`.planning/quick/`, and (when isolation is available) its own Fossil checkout on
+its own branch (`gsd/qb-<quick_id>`) — the
 same artifact shape a standalone `/gsd-quick` task produces, just planned and
 dispatched together.
 
@@ -65,22 +66,22 @@ batch.
 
 Effective concurrency is computed from three things: `--jobs`, the
 negotiated dispatch capacity (how many subagents your runtime can run at
-once), and — for the mutating stage (worktree create → execute → merge) —
+once), and — for the mutating stage (checkout create → execute → merge) —
 the isolation mode:
 
-| Isolation | Effect on the mutating (executor/worktree) stage |
+| Isolation | Effect on the mutating (executor/checkout) stage |
 |---|---|
-| `harness-worktree` / `orchestrator-worktree` | Runs up to the effective concurrency computed above. |
-| `none` (no worktree isolation available, or `workflow.use_worktrees=false`) | Forced to concurrency **1**, regardless of `--jobs` or capacity — everything executes sequentially on the primary checkout. |
+| `harness-worktree` / `orchestrator-worktree` | Runs up to the effective concurrency computed above. In both modes GSD creates each item's checkout itself (`gsd-tools checkout create`); the two names differ only in how the executor is dispatched into it. |
+| `none` (no checkout isolation available, or `workflow.use_worktrees=false`) | Forced to concurrency **1**, regardless of `--jobs` or capacity — everything executes sequentially on the primary checkout. |
 
 This cap applies **only** to the mutating stage. Planning and research are
-never worktree-isolated, so they run at full effective concurrency even when
+never checkout-isolated, so they run at full effective concurrency even when
 isolation is `none`.
 
-Worktree creation, merging, and cleanup are always serialized one at a time
-(`git worktree add`/`git merge`/`git worktree remove` never overlap) —
-concurrency is about how many already-created worktrees' agents run at once,
-not about the git operations themselves. Merges apply in the same
+Checkout creation, merging, and cleanup are always serialized one at a time
+(`gsd-tools checkout create` / `checkout cleanup-wave` / `checkout remove` never
+overlap) — concurrency is about how many already-created checkouts' agents run
+at once, not about the Fossil operations themselves. Merges apply in the same
 deterministic order the batch's dependency/file-overlap waves were computed
 in, never in whichever order an executor happens to finish first.
 
@@ -111,7 +112,7 @@ runnable:
 | Item completes normally | Marked `complete`; a `Quick Tasks Completed` STATE.md row is appended. | N/A |
 | Verifier reports `human_needed` (`--validate` only) | Terminal for that item — no STATE row is appended. Review it yourself, then fix and re-run if needed. | Yes, once resolved |
 | Verifier reports `gaps_found` (`--validate` only) | The item is marked `failed`. Its already-merged commit is **not** rolled back, and there is no automatic gap-fix retry. | Yes — resume re-evaluates it |
-| A merge conflicts, or a committed diff includes an undeclared file deletion | The item is marked `failed` with a reason; its worktree is **preserved** (never deleted) so you can inspect what happened. | Yes, after you resolve the worktree by hand |
+| A merge conflicts, or a committed diff includes an undeclared file deletion | The item is marked `failed` with a reason; its checkout is **preserved** (never removed, its branch never closed) so you can inspect what happened. | Yes, after you resolve the checkout by hand |
 | An item this item depends on failed | The dependent item is automatically marked `blocked` on the next `--resume`. | Yes, once the blocking item is resolved |
 
 Items unrelated to a failure continue normally in the same or a later batch
@@ -137,20 +138,22 @@ item, so a large schema-1 batch can reach that limit on its first write. The
 command fails and leaves the previous file as it was, so the batch stays
 resumable.
 
-### Diagnosing a preserved worktree
+### Diagnosing a preserved checkout
 
 When a merge conflicts or a committed diff includes an undeclared file
-deletion, the coordinator preserves that item's worktree instead of deleting
+deletion, the coordinator preserves that item's checkout instead of removing
 it, so you can inspect exactly what the executor did:
 
 1. **Find it.** The preserved directory is
-   `<repo-root>/../<quick_id>-<slug>-wt/` (or wherever your runtime's
-   worktree layout places it) — the item's own quick directory,
+   `<main-parent>/.gsd-checkouts/<main-basename>/qb-<quick_id>/`, on branch
+   `gsd/qb-<quick_id>` (`gsd-tools checkout list` shows every executor
+   checkout GSD recorded) — the item's own quick directory,
    `.planning/quick/<quick_id>-<slug>/`, still has the `PLAN.md` the
    executor was given, which tells you what it was trying to do.
-2. **See what actually changed.** From the preserved worktree:
-   `git log <base>..HEAD` shows the executor's real commit(s);
-   `git diff <base>...HEAD --stat` shows exactly which files it touched
+2. **See what actually changed.** From the preserved checkout:
+   `fossil timeline -n 20 -b gsd/qb-<quick_id>` shows the executor's real
+   check-in(s); `fossil diff --from <base> --to current --brief` lists exactly
+   which files it touched
    (compare that against `PLAN.md`'s declared `files_modified` if you want
    to confirm whether the failure was a genuine conflict or an
    out-of-scope change).
@@ -161,16 +164,18 @@ it, so you can inspect exactly what the executor did:
 4. **Decide how to resolve it:**
    - If the work is good and only the automated merge failed (a real
      conflict, or a deletion that should have been declared): merge the
-     worktree's branch by hand (`git merge <branch> --no-ff`), resolve any
-     conflicts, then remove the worktree yourself
-     (`git worktree remove <path> --force`) and its branch
-     (`git branch -D <branch>`).
-   - If the work should be discarded: remove the worktree and branch the
-     same way, without merging.
+     checkout's branch by hand from the main checkout (`fossil merge <branch>`),
+     resolve any conflicts, `fossil commit`, then remove the checkout and close
+     its branch (`gsd-tools checkout remove --path <path> --close-branch`).
+     Fossil branches are closed, never deleted.
+   - If the work should be discarded: remove the checkout without merging
+     (`gsd-tools checkout remove --path <path> --force`). `--close-branch`
+     only closes a branch that was merged, so close an abandoned one yourself
+     (`fossil branch close gsd/qb-<quick_id>`) if you want it out of the list.
    - If a coordinator crash left the item's `SUMMARY.md` written but its
      `BATCH.json` status still `pending` (the executor finished before the
      coordinator process crashed, before the merge step ran) — this is NOT
-     a preserved-worktree failure and needs no manual merge. `--resume`
+     a preserved-checkout failure and needs no manual merge. `--resume`
      recognizes the on-disk `SUMMARY.md` and routes the item straight to
      the merge step on its own; it will not re-dispatch a second executor
      for it.

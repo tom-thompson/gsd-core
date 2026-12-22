@@ -21,16 +21,16 @@ const lineHasAll = (text, words) => text.split('\n').some((line) => words.every(
 // Some line holds `first` and one of `others`.
 const lineHasAny = (text, first, others) => text.split('\n').some((line) => line.includes(first) && others.some((word) => line.includes(word)));
 
-// The first `npm test` and the first `git commit` from the first `fix-loop` on, tests first (a missing fix-loop counts from
+// The first `npm test` and the first `vcs commit` from the first `fix-loop` on, tests first (a missing fix-loop counts from
 // the start of the file, as indexOf with -1 does).
 function testBeforeCommit(text) {
   const start = text.indexOf('fix-loop');
   const testAt = text.indexOf('npm test', start);
-  const commitAt = text.indexOf('git commit', start);
+  const commitAt = text.indexOf('vcs commit', start);
   // No `npm test` anywhere is reported by the assertion that asks for it; one only before the fix loop is reported here.
   if (testAt === -1) return !text.includes('npm test') || 'no `npm test` in the fix loop';
-  if (commitAt === -1) return 'no `git commit` in the fix loop';
-  return testAt < commitAt || '`npm test` comes after `git commit`';
+  if (commitAt === -1) return 'no `vcs commit` in the fix loop';
+  return testAt < commitAt || '`npm test` comes after `vcs commit`';
 }
 
 // The first dry-run precedes the first fix-loop. No dry-run, or no fix-loop, is reported by the assertion that asks for it.
@@ -95,9 +95,9 @@ module.exports = {
       .has('npm test', 'the workflow must run npm test as part of the fix loop')
       .satisfies(testBeforeCommit, 'npm test must appear before the commit in the fix loop (test-then-commit)')
       .has('tests pass', 'the commit must be conditional on the tests passing')
-      .satisfies((text) => text.includes('git checkout') || text.includes('revert'), 'the workflow must revert the changes on a test failure')
+      .satisfies((text) => text.includes('vcs revert') || text.includes('revert'), 'the workflow must revert the changes on a test failure')
       .has('fix-failed', 'the workflow must mark failed fixes as fix-failed')
       .satisfies((text) => !text.includes('fix-failed') || lineHasAll(text, ['stop', 'fix-failed']), 'the workflow must stop the pipeline after the first test failure, on the line that marks fix-failed')
-      .has('git checkout -- {changed_files}', 'the workflow must use git checkout -- {changed_files} to clean partial changes on failure');
+      .has('gsd_run vcs revert --files {changed_files}', 'the workflow must use gsd_run vcs revert --files {changed_files} to clean partial changes on failure');
   },
 };

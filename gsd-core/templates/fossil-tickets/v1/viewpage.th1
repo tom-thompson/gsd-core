@@ -1,0 +1,210 @@
+<table cellpadding="5">
+<tr><td class="tktDspLabel">Ticket&nbsp;Hash:</td>
+<th1>
+if {[info exists tkt_uuid]} {
+  html "<td class='tktDspValue' colspan='3'>"
+  copybtn hash-tk 0 $tkt_uuid 2
+  if {[hascap s]} {
+    puts " ($tkt_id)"
+  }
+  html "</td></tr>\n"
+} else {
+  if {[hascap s]} {
+    html "<td class='tktDspValue' colspan='3'>Deleted "
+    html "(0)</td></tr>\n"
+  } else {
+    html "<td class='tktDspValue' colspan='3'>Deleted</td></tr>\n"
+  }
+}
+
+if {[capexpr {n}]} {
+  submenu link "Copy Ticket" $baseurl/tktnew/$tkt_uuid
+}
+if {[capexpr {nk}]} {
+  submenu link "Edit Wiki" $baseurl/wikiedit?name=ticket/$tkt_uuid
+}
+</th1>
+<tr><td class="tktDspLabel">Title:</td>
+<td class="tktDspValue" colspan="3">
+$<title>
+</td></tr>
+<tr><td class="tktDspLabel">Status:</td><td class="tktDspValue">
+$<status>
+</td>
+<td class="tktDspLabel">Type:</td><td class="tktDspValue">
+$<type>
+</td></tr>
+<tr><td class="tktDspLabel">Severity:</td><td class="tktDspValue">
+$<severity>
+</td>
+<td class="tktDspLabel">Priority:</td><td class="tktDspValue">
+$<priority>
+</td></tr>
+<tr><td class="tktDspLabel">Subsystem:</td><td class="tktDspValue">
+$<subsystem>
+</td>
+<td class="tktDspLabel">Resolution:</td><td class="tktDspValue">
+$<resolution>
+</td></tr>
+<tr><td class="tktDspLabel">Assigned&nbsp;To:</td><td class="tktDspValue">
+$<assigned_to>
+</td>
+<td class="tktDspLabel">Opened&nbsp;By:</td><td class="tktDspValue">
+$<opened_by>
+</td></tr>
+<tr><td class="tktDspLabel">Scope:</td><td class="tktDspValue">
+$<gsd_scope>
+</td>
+<td class="tktDspLabel">Kind:</td><td class="tktDspValue">
+$<gsd_kind> $<gsd_category>
+</td></tr>
+<tr><td class="tktDspLabel">Milestone:</td><td class="tktDspValue">
+$<gsd_milestone>
+</td>
+<td class="tktDspLabel">Phase&nbsp;/&nbsp;Plan:</td><td class="tktDspValue">
+$<gsd_phase> $<gsd_plan>
+</td></tr>
+<th1>
+proc gsd_link_row {label value href} {
+  html "<tr><td class='tktDspLabel'>$label</td><td class='tktDspValue' colspan='3'>"
+  if {[string length $value]>0} {
+    html "<a href='$href'>"
+    puts $value
+    html "</a>"
+  }
+  html "</td></tr>\n"
+}
+if {[info exists gsd_parent]} {
+  gsd_link_row Parent: $gsd_parent "$baseurl/tktview/[httpize $gsd_parent]"
+}
+if {[info exists gsd_wiki]} {
+  gsd_link_row Wiki: $gsd_wiki "$baseurl/wiki?name=[httpize $gsd_wiki]"
+}
+if {[info exists gsd_branch]} {
+  gsd_link_row Branch: $gsd_branch "$baseurl/timeline?r=[httpize $gsd_branch]"
+}
+if {[info exists gsd_checkin]} {
+  gsd_link_row Check-in: $gsd_checkin "$baseurl/info/[httpize $gsd_checkin]"
+}
+</th1>
+<tr><td class="tktDspLabel">Last&nbsp;Modified:</td><td class="tktDspValue">
+<th1>
+if {[info exists tkt_datetime]} {
+  puts $tkt_datetime
+}
+if {[info exists tkt_mage]} {
+  html "<br>[htmlize $tkt_mage] ago"
+}
+</th1>
+</td>
+<td class="tktDspLabel">Created:</td><td class="tktDspValue">
+<th1>
+if {[info exists tkt_datetime_creation]} {
+  puts $tkt_datetime_creation
+}
+if {[info exists tkt_cage]} {
+  html "<br>[htmlize $tkt_cage] ago"
+}
+</th1>
+</td></tr>
+<th1>enable_output [hascap e]</th1>
+  <tr>
+  <td class="tktDspLabel">Contact:</td><td class="tktDspValue" colspan="3">
+  $<private_contact>
+  </td>
+  </tr>
+<th1>enable_output 1</th1>
+<tr><td class="tktDspLabel">Version&nbsp;Found&nbsp;In:</td>
+<td colspan="3" valign="top" class="tktDspValue">
+<th1>
+set versionlink ""
+set urlfoundin [httpize $foundin]
+set tagpattern {^[-0-9A-Za-z_\\.]+$}
+if [regexp $tagpattern $foundin] {
+  query {SELECT count(*) AS match FROM tag
+         WHERE tagname=concat('sym-',$foundin)} {
+    if {$match} {set versionlink "timeline?t=$urlfoundin"}
+  }
+}
+set hashpattern {^[0-9a-f]+$}
+if [regexp $hashpattern $foundin] {
+  set pattern $foundin*
+  query {SELECT count(*) AS match FROM blob WHERE uuid GLOB $pattern} {
+    if {$match} {set versionlink "info/$urlfoundin"}
+  }
+}
+if {$versionlink eq ""} {
+  puts $foundin
+} else {
+  html "<a href=\""
+  puts $versionlink
+  html "\">"
+  puts $foundin
+  html "</a>"
+}
+</th1>
+</td></tr>
+</table>
+
+<th1>
+wiki_assoc "ticket" $tkt_uuid
+</th1>
+
+<table cellpadding="5" style="min-width:100%">
+<th1>
+if {[info exists comment]} {
+  if {[string length $comment]>10} {
+    html {
+      <tr><td class="tktDspLabel">Description:</td></tr>
+      <tr><td colspan="5" class="tktDspValue">
+    }
+    if {[info exists plaintext]} {
+      set r [randhex]
+      wiki "<verbatim-$r links>\n$comment\n</verbatim-$r>"
+    } else {
+      wiki $comment
+    }
+  }
+}
+set seenRow 0
+set alwaysPlaintext [info exists plaintext]
+query {SELECT datetime(tkt_mtime,toLocal()) AS xdate, login AS xlogin,
+              mimetype as xmimetype, icomment AS xcomment,
+              username AS xusername
+         FROM ticketchng
+        WHERE tkt_id=$tkt_id AND length(icomment)>0} {
+  if {$seenRow} {
+    html "<hr>\n"
+  } else {
+    html "<tr><td class='tktDspLabel' style='text-align:left'>\n"
+    html "User Comments:</td></tr>\n"
+    html "<tr><td colspan='5' class='tktDspValue'><div class='tktCommentArea'>\n"
+    set seenRow 1
+  }
+  html "<div class='tktCommentEntry'>"
+  html "<span class='tktDspCommenter'>"
+  puts $xlogin
+  if {$xlogin ne $xusername && [string length $xusername]>0} {
+    puts " (claiming to be $xusername)"
+  }
+  puts " added on $xdate:"
+  html "</span>\n"
+  if {$alwaysPlaintext || $xmimetype eq "text/plain"} {
+    set r [randhex]
+    if {$xmimetype ne "text/plain"} {puts "($xmimetype)\n"}
+    wiki "<verbatim-$r>[string trimright $xcomment]</verbatim-$r>\n"
+  } elseif {$xmimetype eq "text/x-fossil-wiki"} {
+    wiki "<p>\n[string trimright $xcomment]\n</p>\n"
+  } elseif {$xmimetype eq "text/x-markdown"} {
+    html [lindex [markdown $xcomment] 1]
+  } elseif {$xmimetype eq "text/html"} {
+    wiki "<p><nowiki>\n[string trimright $xcomment]\n</nowiki>\n"
+  } else {
+    set r [randhex]
+    wiki "<verbatim-$r links>[string trimright $xcomment]</verbatim-$r>\n"
+  }
+  html "</div>"; # .tktCommentEntry
+}
+if {$seenRow} {html "</div></td></tr>\n"}
+</th1>
+</table>

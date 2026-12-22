@@ -4,10 +4,11 @@
  * Tool-owned .gsd directory owner (#5757).
  *
  * Seam: gsd-core/bin/lib/gsd-tool-dir.cjs (built from src/gsd-tool-dir.cts)
- * Interface: ensureToolOwnedGsdDir(cwd, { marker, rules }) -> .gsd dir path | throws
+ * Interface: ensureToolOwnedGsdDir(cwd, { deps?, ignoreLocal? }) -> .gsd dir path | throws
  *
- * The link-refusal rows and the sentinel/probe parity case live in
- * tests/gsd-tool-dir.platform.test.cjs (they need real links and real git).
+ * The ignore glob goes into the checkout's local Fossil ignore-glob (vcs.ignoreLocal);
+ * these rows stub that call. The link-refusal rows, the real-Fossil row and the
+ * sentinel writer policy live in tests/gsd-tool-dir.platform.test.cjs.
  */
 
 const { describe, test } = require('node:test');
@@ -16,113 +17,78 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const fc = require('./helpers/fast-check-setup.cjs');
 const { cleanup } = require('./helpers.cjs');
 
-const { ensureToolOwnedGsdDir } = require(
+const { ensureToolOwnedGsdDir, GSD_IGNORE_GLOB, IGNORE_SEEDED_STAMP } = require(
   path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'gsd-tool-dir.cjs'),
 );
-
-const { splitLines } = require(
-  path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'text-lines.cjs'),
-);
-
-const MARKER = '# gsd-core test owner';
-const RULES = ['/thing.json', '/thing.json.tmp-*', '/.gitignore'];
-const OPTIONS = { marker: MARKER, rules: RULES };
-// #5856: the owner appends the rule for its own staging name for every caller.
-const OWNER_RULE = '/.gitignore.tmp-*';
-const ALL_RULES = [...RULES, OWNER_RULE];
 
 function tmp(prefix) {
   return fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
 }
 
+/** A recording ignoreLocal stub answering `result`. */
+function stub(result) {
+  const calls = [];
+  return { calls, ignoreLocal: (cwd, glob) => { calls.push({ cwd, glob }); return result; } };
+}
+
+const OK = { ok: true, value: undefined };
+const NOT_A_CHECKOUT = { ok: false, reason: 'not inside a fossil checkout', indeterminate: false };
+const TIMED_OUT = { ok: false, reason: 'fossil timed out', indeterminate: true };
+
 describe('ensureToolOwnedGsdDir (#5757)', () => {
-  test('creates .gsd with a catch-all .gitignore and returns its path', (t) => {
+  test('creates .gsd, seeds the .gsd/* ignore glob once, and returns its path', (t) => {
     const root = tmp('gsd-5757-owner-');
     t.after(() => cleanup(root));
-    const dir = ensureToolOwnedGsdDir(root, OPTIONS);
+    const s = stub(OK);
+    const dir = ensureToolOwnedGsdDir(root, { ignoreLocal: s.ignoreLocal });
     assert.strictEqual(dir, path.join(root, '.gsd'));
-    assert.strictEqual(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), '*\n');
+    assert.deepStrictEqual(s.calls, [{ cwd: root, glob: '.gsd/*' }]);
+    assert.strictEqual(GSD_IGNORE_GLOB, '.gsd/*');
+    assert.ok(fs.existsSync(path.join(dir, IGNORE_SEEDED_STAMP)), 'the stamp records the seeding');
+    assert.ok(!fs.existsSync(path.join(dir, '.gitignore')), 'Fossil never reads a .gitignore, so none is written');
+
+    ensureToolOwnedGsdDir(root, { ignoreLocal: s.ignoreLocal });
+    assert.strictEqual(s.calls.length, 1, 'a stamped .gsd does not spawn fossil again');
   });
 
-  test('does not rewrite an ignore file that already carries the marker and every rule (case 9)', (t) => {
+  test('outside a checkout nothing is stamped, so the next writer retries', (t) => {
     const root = tmp('gsd-5757-owner-');
     t.after(() => cleanup(root));
-    const ignorePath = path.join(root, '.gsd', '.gitignore');
-    fs.mkdirSync(path.join(root, '.gsd'));
-    const body = `user-rule\n${MARKER}\n${RULES.join('\n')}\n`;
-    fs.writeFileSync(ignorePath, body);
-    const before = fs.statSync(ignorePath);
-    ensureToolOwnedGsdDir(root, OPTIONS);
-    const after = fs.statSync(ignorePath);
-    assert.strictEqual(fs.readFileSync(ignorePath, 'utf8'), body);
-    assert.strictEqual(after.ino, before.ino, 'no replace-by-rename happened');
-    assert.strictEqual(after.mtimeMs, before.mtimeMs);
+    const s = stub(NOT_A_CHECKOUT);
+    ensureToolOwnedGsdDir(root, { ignoreLocal: s.ignoreLocal });
+    ensureToolOwnedGsdDir(root, { ignoreLocal: s.ignoreLocal });
+    assert.strictEqual(s.calls.length, 2);
+    assert.ok(!fs.existsSync(path.join(root, '.gsd', IGNORE_SEEDED_STAMP)));
   });
 
-  test('appends only the missing rule when the marker is present (case 10)', (t) => {
+  test('an indeterminate fossil call is retried even when the project versions its ignore-glob', (t) => {
     const root = tmp('gsd-5757-owner-');
     t.after(() => cleanup(root));
-    const ignorePath = path.join(root, '.gsd', '.gitignore');
-    fs.mkdirSync(path.join(root, '.gsd'));
-    const body = `${MARKER}\n/thing.json\n/.gitignore\n`;
-    fs.writeFileSync(ignorePath, body);
-    ensureToolOwnedGsdDir(root, OPTIONS);
-    assert.strictEqual(fs.readFileSync(ignorePath, 'utf8'), `${body}/thing.json.tmp-*\n${OWNER_RULE}\n`);
+    fs.mkdirSync(path.join(root, '.fossil-settings'));
+    fs.writeFileSync(path.join(root, '.fossil-settings', 'ignore-glob'), 'build/*\n');
+    ensureToolOwnedGsdDir(root, { ignoreLocal: stub(TIMED_OUT).ignoreLocal });
+    assert.ok(!fs.existsSync(path.join(root, '.gsd', IGNORE_SEEDED_STAMP)));
   });
 
-  test('inserts a newline before the appended block when the file lacks a trailing newline (case 11)', (t) => {
+  test('a refusal because the project versions .fossil-settings/ignore-glob is final (stamped, file untouched)', (t) => {
     const root = tmp('gsd-5757-owner-');
     t.after(() => cleanup(root));
-    const ignorePath = path.join(root, '.gsd', '.gitignore');
-    fs.mkdirSync(path.join(root, '.gsd'));
-    fs.writeFileSync(ignorePath, 'user-rule');
-    ensureToolOwnedGsdDir(root, OPTIONS);
-    assert.strictEqual(
-      fs.readFileSync(ignorePath, 'utf8'),
-      `user-rule\n${MARKER}\n${ALL_RULES.join('\n')}\n`,
-    );
+    fs.mkdirSync(path.join(root, '.fossil-settings'));
+    const versioned = path.join(root, '.fossil-settings', 'ignore-glob');
+    fs.writeFileSync(versioned, 'build/*\n');
+    const s = stub({ ok: false, reason: 'versioned', indeterminate: false });
+    ensureToolOwnedGsdDir(root, { ignoreLocal: s.ignoreLocal });
+    ensureToolOwnedGsdDir(root, { ignoreLocal: s.ignoreLocal });
+    assert.strictEqual(s.calls.length, 1);
+    assert.strictEqual(fs.readFileSync(versioned, 'utf8'), 'build/*\n');
   });
 
-  test('property: any user ignore text without a catch-all is preserved as a prefix, gains every rule, and merging is idempotent (case 12)', (t) => {
+  test('a throwing ignore call never prevents the caller write', (t) => {
     const root = tmp('gsd-5757-owner-');
     t.after(() => cleanup(root));
-    const ignorePath = path.join(root, '.gsd', '.gitignore');
-    fs.mkdirSync(path.join(root, '.gsd'));
-    const randomLineArb = fc.string({ maxLength: 8 }).filter((s) => !/[\r\n]/.test(s) && s !== '*');
-    // Mix in the marker and rule lines themselves so partial-presence and
-    // marker-present paths are reached, not only the all-missing path.
-    const lineArb = fc.oneof(fc.constantFrom(MARKER, ...ALL_RULES), randomLineArb);
-    const textArb = fc.tuple(fc.array(lineArb, { maxLength: 6 }), fc.boolean())
-      .map(([lines, trailing]) => lines.join('\n') + (trailing && lines.length ? '\n' : ''));
-    fc.assert(fc.property(textArb, (userText) => {
-      fs.writeFileSync(ignorePath, userText);
-      ensureToolOwnedGsdDir(root, OPTIONS);
-      const once = fs.readFileSync(ignorePath, 'utf8');
-      ensureToolOwnedGsdDir(root, OPTIONS);
-      const twice = fs.readFileSync(ignorePath, 'utf8');
-      const lines = splitLines(once);
-      // The owner rule rides along whenever the merge writes; a text that already
-      // carried every caller rule is left alone (no write, so no owner rule added).
-      const wrote = once !== userText;
-      return once.startsWith(userText) &&
-        once === twice &&
-        RULES.every((rule) => lines.includes(rule)) &&
-        (!wrote || lines.includes(OWNER_RULE));
-    }));
-  });
-
-  test('boundary: a catch-all line in any position needs no additions', (t) => {
-    const root = tmp('gsd-5757-owner-');
-    t.after(() => cleanup(root));
-    const ignorePath = path.join(root, '.gsd', '.gitignore');
-    fs.mkdirSync(path.join(root, '.gsd'));
-    for (const body of ['*', '*\n', 'a\n*\nb\n', '*\r\n']) {
-      fs.writeFileSync(ignorePath, body);
-      ensureToolOwnedGsdDir(root, OPTIONS);
-      assert.strictEqual(fs.readFileSync(ignorePath, 'utf8'), body);
-    }
+    const dir = ensureToolOwnedGsdDir(root, { ignoreLocal: () => { throw new Error('boom'); } });
+    assert.strictEqual(dir, path.join(root, '.gsd'));
   });
 });

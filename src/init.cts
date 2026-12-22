@@ -9,7 +9,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { execGit, platformWriteSync, platformReadSync, toNativePath, posixNormalize } from './shell-command-projection.cjs';
+import { platformWriteSync, platformReadSync, toNativePath, posixNormalize } from './shell-command-projection.cjs';
+import { relativePrefix as vcsRelativePrefix, isClean as vcsIsClean, version as vcsVersion, findCheckoutRoot as vcsFindCheckoutRoot } from './vcs.cjs';
 import { realClock } from './clock.cjs';
 import { escapeRegex } from './pattern.cjs';
 import { isBoxCharChecked, isPhaseEntryChecked, phaseEntryRegExp, stripInsertedMarker } from './phase-entry-grammar.cjs';
@@ -36,8 +37,8 @@ import coreUtils = require('./core-utils.cjs');
 import phaseId = require('./phase-id.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- phase-id-display.cjs is an export= CommonJS module
 import phaseIdDisplayMod = require('./phase-id-display.cjs');
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- worktree-safety.cjs is an export= CommonJS module
-import worktreeSafety = require('./worktree-safety.cjs');
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- checkout-safety.cjs is an export= CommonJS module
+import checkoutSafety = require('./checkout-safety.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- #6530 CJS interop import, as in the sibling modules
 import quickResume = require('./quick-resume.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- planning-workspace.cjs is an export= CommonJS module
@@ -88,9 +89,9 @@ const { detectMonorepoWorkspaces } = docsMod;
 import workstreamInventoryMod = require('./workstream-inventory.cjs');
 const { getOtherActiveWorkstreamInventories } = workstreamInventoryMod;
 const { checkAgentsInstalled } = agentInstallCheck;
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- git-base-branch.cjs is an export= CommonJS module
-import gitBaseBranch = require('./git-base-branch.cjs');
-const { gitWorktreeInfoInternal } = gitBaseBranch;
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- vcs-default-branch.cjs is an export= CommonJS module
+import vcsDefaultBranch = require('./vcs-default-branch.cjs');
+const { checkoutInfoInternal: gitWorktreeInfoInternal } = vcsDefaultBranch;
 import { makeResolution } from './resolution.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- onboard-projection.cjs is an export= CommonJS module
 import onboardProjection = require('./onboard-projection.cjs');
@@ -145,7 +146,7 @@ const {
   buildPhaseHeadingScanRegex,
 } = phaseId;
 const { phaseToken } = phaseIdDisplayMod;
-const { pruneOrphanedWorktrees } = worktreeSafety;
+const { pruneStaleCheckouts: pruneOrphanedWorktrees } = checkoutSafety;
 
 const {
   planningPaths,
@@ -403,19 +404,15 @@ function getInitGitState(ctx: ProjectContext): GitState {
 
   let inNestedSubdir = false;
   if (info['inside']) {
-    let resolvedByGitPrefix = false;
-    try {
-      const prefixResult = execGit(['rev-parse', '--show-prefix'], { cwd, timeout: 5000 }) as unknown as Record<string, unknown>;
-      if (prefixResult['exitCode'] === 0) {
-        const prefix = posixNormalize((typeof prefixResult['stdout'] === 'string' ? prefixResult['stdout'] : '').trim());
-        inNestedSubdir = prefix.length > 0 && prefix !== '.' && prefix !== './';
-        resolvedByGitPrefix = true;
-      }
-    } catch {
-      /* intentionally empty */
+    let resolvedByPrefix = false;
+    const prefixResult = vcsRelativePrefix(cwd, { timeout: 5000 });
+    if (prefixResult.ok) {
+      const prefix = posixNormalize(prefixResult.value);
+      inNestedSubdir = prefix.length > 0 && prefix !== '.' && prefix !== './';
+      resolvedByPrefix = true;
     }
 
-    if (!resolvedByGitPrefix) {
+    if (!resolvedByPrefix) {
       const rootNorm = normalizeForCompare(worktreeRoot!);
       const cwdNorm = normalizeForCompare(cwd);
       if (rootNorm && cwdNorm) {
@@ -668,25 +665,25 @@ function detectFallowConfig(ctx: ProjectContext): {
  * `state:git-create-tag` ground truth (#2994): resolves `complete-milestone.md`'s
  * `git_tag` step config gate — previously re-derived INSIDE a `<config-check>`
  * sub-tag at the top of the step itself (`gsd-tools.cjs query config-get
- * git.create_tag 2>/dev/null || echo "true"`), gating the step's OWN inclusion
+ * vcs.create_tag 2>/dev/null || echo "true"`), gating the step's OWN inclusion
  * on a fact only that same step computed. Fail-OPEN default `true` (an unset
- * or missing `git.create_tag` key means "create the tag"), matching the
+ * or missing `vcs.create_tag` key means "create the tag"), matching the
  * pre-hoist resolver's `|| echo "true"` fallback exactly — this is
  * deliberately the inverse polarity of `detectFallowConfig`'s fail-closed
  * default, mirroring the two source resolvers' own opposite defaults.
  */
 function detectGitCreateTag(ctx: ProjectContext): boolean {
-  return readConfigJsonValue(ctx, ['git', 'create_tag']) !== false;
+  return readConfigJsonValue(ctx, ['vcs', 'create_tag']) !== false;
 }
 
 /**
- * `git.repo_tagging` ground truth (#5706, epic #3628): the milestone tagging
+ * `vcs.repo_tagging` ground truth (#5706, epic #3628): the milestone tagging
  * mode exposed to `complete-milestone.md`. Only the documented `per_repo`
  * opts in; an absent key or any other stored value reads as the default
  * `single` (today's behavior), matching `loadConfig`'s resolution.
  */
 function detectRepoTagging(ctx: ProjectContext): 'single' | 'per_repo' {
-  return readConfigJsonValue(ctx, ['git', 'repo_tagging']) === 'per_repo' ? 'per_repo' : 'single';
+  return readConfigJsonValue(ctx, ['vcs', 'repo_tagging']) === 'per_repo' ? 'per_repo' : 'single';
 }
 
 /**
@@ -1541,12 +1538,9 @@ function cmdInitNewProject(ctx: ProjectContext, raw: boolean, options: Record<st
     has_package_file: hasPackageFile,
     is_brownfield: isBrownfield,
     // #4458: new-project.md's Step 5.1 (Sub-Repo Detection) used to run its own
-    // narrower `find ... -exec test -d "{}/.git"` predicate, which requires
-    // .git to be a DIRECTORY and so silently excluded linked git worktree
-    // children (.git is a FILE there). detectSubRepos already handled this
-    // correctly (fs.existsSync, not isDirectory) but had zero callers anywhere
-    // in the codebase — reused here instead of leaving the workflow to
-    // maintain its own duplicate, narrower detection logic.
+    // narrower `find` predicate that missed some child checkouts. detectSubRepos
+    // is the one owner of sub-repo detection, reused here instead of leaving the
+    // workflow to maintain its own duplicate, narrower detection logic.
     sub_repos_detected: coreUtils.detectSubRepos(ctx),
     needs_codebase_map: isBrownfield && !hasCodebaseMap,
 
@@ -1659,10 +1653,10 @@ function cmdInitNewMilestone(ctx: ProjectContext, raw: boolean, options: Record<
     research_dir: toPosixPath(path.join(planningDir(ctx, null), 'research')),
     milestones_path: toPosixPath(path.join(planningDir(ctx), 'MILESTONES.md')),
     // #4456: new-milestone.md's Step 6 stages the phase-archive move
-    // (`git add .planning/milestones/ .planning/phases/`) — both
+    // (`fossil add .planning/milestones/ .planning/phases/`) — both
     // workstream-scoped (phases_dir mirrors the phasesDir local above;
     // archive_dir mirrors cmdInitCompleteMilestone's own field of the same
-    // name), so a literal root `git add` misses the actual files
+    // name), so a literal root `fossil add` misses the actual files
     // phases.clear just moved under an active workstream.
     phases_dir: toPosixPath(phasesDir),
     archive_dir: toPosixPath(path.join(planningDir(ctx), 'milestones')),
@@ -2579,7 +2573,7 @@ function cmdInitTodos(ctx: ProjectContext, area: string | undefined, raw: boolea
     // #2618: sorted so pending_todos_markdown's bullet order is stable across
     // runs — readdirSync's order is filesystem-dependent, not contractually
     // stable, and an unstable order would reorder every bullet on an
-    // unrelated re-render, turning a one-line git diff into a full-section
+    // unrelated re-render, turning a one-line diff into a full-section
     // rewrite (must-have #3). Filenames are `YYYY-MM-DD-slug.md`, so this
     // also yields a sensible chronological order as a side effect.
     const files = fs.readdirSync(pendingDir).filter((f) => f.endsWith('.md')).sort();
@@ -3198,7 +3192,7 @@ function cmdInitManager(ctx: ProjectContext, raw: boolean): void {
   // #4764/#4304: a phase reference in depends_on prose is a PHASE-SHAPED token in
   // context — directly following "Phase"/"Phases" — never a bare digit run.
   // The previous whole-field scrape matched the token grammar against every
-  // digit run, so calendar dates ("2026-09-14" → 2026, 09, 14), git shas
+  // digit run, so calendar dates ("2026-09-14" → 2026, 09, 14), check-in hashes
   // ("8bf403100d" → 8b, 403100d, …), bracketed ledger ids (WINDOWS #1843) and
   // the row's OWN number all became "dependencies", and deps_satisfied came
   // back false for phases whose prose declares none (50 of 92 phases in the
@@ -3459,7 +3453,7 @@ function cmdInitManager(ctx: ProjectContext, raw: boolean): void {
  * (readiness/phase-projection, `cmdInitManager` above — CRITICAL blast
  * radius, never modified) and `init.execute-phase` (branching-strategy
  * fields) calls; `cmdInitCompleteMilestone` carries NO phase-listing logic
- * of its own to delegate — its only job is the `git.create_tag` config-gate
+ * of its own to delegate — its only job is the `vcs.create_tag` config-gate
  * fact the `git_tag` step's `<config-check>` sub-tag used to re-derive
  * inline (gating the step's own inclusion on a fact only that step
  * computed), now hoisted here and exposed as `git_create_tag`, plus the
@@ -3512,13 +3506,13 @@ function cmdInitCompleteMilestone(
   // ground: respects project-namespacing, ignores workstream-namespacing.
   const projectPath = path.join(planningDir(ctx, null), 'PROJECT.md');
   // REQUIREMENTS.md is workstream-scoped the same way (planningPaths(ctx).requirements,
-  // src/planning-workspace.cts) — the git-rm-after-archive step needs the
+  // src/planning-workspace.cts) — the remove-after-archive step needs the
   // resolved path too, not the literal root file.
   const requirementsPath = path.join(planningBase, 'REQUIREMENTS.md');
 
   const result: Record<string, unknown> = {
     // #2994: hoisted from complete-milestone.md's git_tag step
-    // <config-check> resolver (git.create_tag, fail-open default true).
+    // <config-check> resolver (vcs.create_tag, fail-open default true).
     git_create_tag: gitCreateTag,
     state_path: fs.existsSync(statePath) ? toPosixPath(statePath) : null,
     roadmap_path: fs.existsSync(roadmapPath) ? toPosixPath(roadmapPath) : null,
@@ -4126,15 +4120,10 @@ function detectChildRepos(ctx: ProjectContext): { name: string; path: string; ha
     if (!entry.isDirectory()) continue;
     if (entry.name.startsWith('.')) continue;
     const fullPath = path.join(dir, entry.name);
-    const gitDir = path.join(fullPath, '.git');
-    if (fs.existsSync(gitDir)) {
-      const statusResult = execGit(['status', '--porcelain'], {
-        cwd: fullPath,
-        timeout: 5000,
-      }) as unknown as Record<string, unknown>;
-      const hasUncommitted =
-        statusResult['exitCode'] === 0 &&
-        (statusResult['stdout'] as string).length > 0;
+    // A child repo is a directory holding its own Fossil checkout (not one nested in the parent's).
+    if (vcsFindCheckoutRoot(fullPath) === fullPath) {
+      const clean = vcsIsClean(fullPath, { timeout: 5000 });
+      const hasUncommitted = clean.ok && !clean.value;
       repos.push({ name: entry.name, path: fullPath, has_uncommitted: hasUncommitted });
     }
   }
@@ -4149,15 +4138,16 @@ function cmdInitNewWorkspace(ctx: ProjectContext, raw: boolean): void {
 
   const childRepos = detectChildRepos(ctx);
 
-  const gitVersion = execGit(['--version'], { timeout: 5000 }) as unknown as Record<string, unknown>;
-  const worktreeAvailable = gitVersion['exitCode'] === 0;
+  // Executor checkouts need only a working fossil binary. The `worktree_available` and
+  // `is_git_repo` keys are the workflow's shipped contract; they describe Fossil here.
+  const worktreeAvailable = vcsVersion({ timeout: 5000 }).ok;
 
   const result: Record<string, unknown> = {
     default_workspace_base: defaultBase,
     child_repos: childRepos,
     child_repo_count: childRepos.length,
     worktree_available: worktreeAvailable,
-    is_git_repo: pathExistsInternal(ctx, '.git'),
+    is_git_repo: vcsFindCheckoutRoot(cwd) !== null,
     cwd_repo_name: path.basename(cwd),
   };
 
@@ -4267,16 +4257,8 @@ function cmdInitRemoveWorkspace(ctx: ProjectContext, name: string | undefined, r
   for (const repo of repos) {
     const repoPath = path.join(wsPath, repo.name);
     if (!fs.existsSync(repoPath)) continue;
-    const statusResult = execGit(['status', '--porcelain'], {
-      cwd: repoPath,
-      timeout: 5000,
-    }) as unknown as Record<string, unknown>;
-    if (
-      statusResult['exitCode'] === 0 &&
-      (statusResult['stdout'] as string).length > 0
-    ) {
-      dirtyRepos.push(repo.name);
-    }
+    const clean = vcsIsClean(repoPath, { timeout: 5000 });
+    if (clean.ok && !clean.value) dirtyRepos.push(repo.name);
   }
 
   const result: Record<string, unknown> = {

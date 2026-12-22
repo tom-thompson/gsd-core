@@ -297,19 +297,20 @@ This hook has two legs with two deliberately different failure postures. The
 edit leg is **advisory**: when `hooks.workflow_guard` is enabled it warns on
 edits made outside a GSD workflow, and on any internal error it fails open
 (exit 0) — a broken advisory must never wedge a session's tool calls. The
-Bash leg carries the hook's one **hard block**: `git add -f` / `git add
---force` on an `agent-*` or `worktree-agent-*` branch is blocked outright
-(`WORKTREE_AGENT_FORCE_ADD_FORBIDDEN`, exit 2), enforcing the
-skipped-gitignored contract. When the guard is enabled, this block leg
-**fails closed** (#3504): if an internal error strikes before the block
-decision and the blocking context can be re-derived from the payload (a Bash
-tool call, the guard enabled, the branch determinably an agent branch), the
-hook exits 2 rather than silently allowing. What it cannot establish — an
-unparseable payload, a non-Bash tool, the guard disabled, or a branch it
-cannot determine — still fails open. The known trade-off: on an agent branch
-with the guard enabled, a Bash call that trips an internal error is blocked
-even when it was not a force-add; that is the conservative direction for the
-one hard block this hook owns.
+Bash leg carries the hook's one **hard block**: `fossil add -f` / `--force`
+(or `--ignore`, which overrides the `ignore-glob`) inside a GSD executor
+checkout — a checkout whose `.gsd-checkout.json` marker names a different
+main checkout — is blocked outright (`WORKTREE_AGENT_FORCE_ADD_FORBIDDEN`,
+exit 2), so ignored files stay unmanaged. When the guard is enabled, this
+block leg **fails closed** (#3504): if an internal error strikes before the
+block decision and the blocking context can be re-derived from the payload (a
+Bash tool call, the guard enabled, the working directory determinably an
+executor checkout), the hook exits 2 rather than silently allowing. What it
+cannot establish — an unparseable payload, a non-Bash tool, the guard
+disabled, or a checkout it cannot identify — still fails open. The known
+trade-off: in an executor checkout with the guard enabled, a Bash call that
+trips an internal error is blocked even when it was not a force-add; that is
+the conservative direction for the one hard block this hook owns.
 
 ---
 
@@ -340,7 +341,7 @@ hide malicious content in diffs.
 
 ## Layer 4 — Subprocess execution
 
-GSD starts external programs constantly: git, npm, reviewer CLIs declared by
+GSD starts external programs constantly: fossil, npm, reviewer CLIs declared by
 capabilities, and whatever a gate predicate names. Every one of those is a
 place where an argument could become a command. One module owns the whole
 question — `src/shell-command-projection.cts`, the single platform seam.

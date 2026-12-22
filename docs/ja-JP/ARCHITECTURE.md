@@ -170,7 +170,7 @@ eager なスキルリストはターンごとの 2 つの主要コストの一�
 - `verification-patterns.md` — 各種アーティファクトの検証方法
 - `verification-overrides.md` — アーティファクトごとの検証オーバーライドルール
 - `planning-config.md` — 完全な設定スキーマと動作
-- `git-integration.md` — git コミット、ブランチ、履歴のパターン
+- `git-integration.md` — Fossil のコミット、ブランチ、履歴のパターン（ファイル名は歴史的なまま）
 - `git-planning-commit.md` — planning ディレクトリのコミット規約
 - `questioning.md` — プロジェクト初期化のためのドリーム抽出フィロソフィー
 - `tdd.md` — テスト駆動開発の統合パターン
@@ -327,7 +327,7 @@ Wave Analysis:
 
 同一ウェーブ内で複数のエグゼキューターが実行される場合、2 つの仕組みで競合を防止します：
 
-1. **`--no-verify` コミット** — 並列エージェントはプリコミットフックをスキップします（ビルドロックの競合を引き起こす可能性があるため。例：Rust プロジェクトでの cargo lock ファイルの競合）。オーケストレーターは各ウェーブ完了後に `git hook run pre-commit` を 1 回実行します。
+1. **チェックアウト分離とコミットフック** — 並列エグゼキューターは同じリポジトリファイルの別々の Fossil チェックアウト（`gsd-tools checkout create`、ブランチ `gsd/<phase>-<plan>`）で作業し、trunk へのマージ（`checkout merge`）は計画ロックの下で直列化されます。before-commit フックはデフォルトでコミットごとに実行されます。プロジェクトが `workflow.worktree_skip_hooks=true` でオプトアウトした場合のみ（ビルドロックの競合を避けるため。例：Rust プロジェクトでの cargo lock ファイルの競合）、エグゼキューターは `--no-verify` でコミットし、オーケストレーターは各ウェーブ完了後にメインチェックアウトで `fossil hook test` を 1 回実行します。
 
 2. **STATE.md ファイルロック** — すべての `writeStateMd()` 呼び出しはロックファイルベースの相互排他（`STATE.md.lock`、`O_EXCL` によるアトミック作成）を使用します。これにより、2 つのエージェントが STATE.md を読み取り、異なるフィールドを変更し、最後の書き込みが他方の変更を上書きする read-modify-write 競合状態を防止します。古いロックの検出（10 秒タイムアウト）とジッター付きのスピンウェイトを含みます。
 

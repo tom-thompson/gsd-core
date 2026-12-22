@@ -80,6 +80,7 @@ export const CLUSTERS: ClusterMap = Object.freeze({
     'thread',
     'capture',
     'inbox',
+    'tickets',
   ]),
 
   docs: Object.freeze([

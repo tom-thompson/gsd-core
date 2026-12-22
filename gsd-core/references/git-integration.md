@@ -1,12 +1,12 @@
 <overview>
-Git integration for GSD framework.
+Fossil version-control integration for the GSD framework (the file keeps its historical name). GSD manages Fossil projects only: there is no staging index, so every commit names its files explicitly.
 </overview>
 
 <core_principle>
 
 **Commit outcomes, not process.**
 
-The git log should read like a changelog of what shipped, not a diary of planning activity.
+The Fossil timeline should read like a changelog of what shipped, not a diary of planning activity.
 </core_principle>
 
 <commit_points>
@@ -23,14 +23,14 @@ The git log should read like a changelog of what shipped, not a diary of plannin
 
 </commit_points>
 
-<git_check>
+<vcs_check>
 
 ```bash
-[ -d .git ] && echo "GIT_EXISTS" || echo "NO_GIT"
+gsd_run vcs root --raw >/dev/null 2>&1 && echo "FOSSIL_CHECKOUT" || echo "NO_CHECKOUT"
 ```
 
-If NO_GIT: Run `git init` silently. GSD projects always get their own repo.
-</git_check>
+If NO_CHECKOUT: create the repository beside the project directory and open it here (`fossil init ../<name>.fossil && fossil open --force ../<name>.fossil`; `/gsd:new-project` § Fossil init also covers importing an existing git project with `fossil import --git`). GSD projects always get their own repository.
+</vcs_check>
 
 <commit_formats>
 
@@ -62,11 +62,11 @@ gsd_run query commit "docs: initialize [project-name] ([N] phases)" --files .pla
 Each task gets its own commit immediately after completion.
 
 > **Parallel agents:** When running as a parallel executor (spawned by execute-phase),
-> run commits normally — let pre-commit hooks run. Do NOT pass `--no-verify` by default
-> (#2924). Hooks should fire on the introducing commit; silent bypass violates project
-> CLAUDE.md guidance. If a project explicitly opts out via
-> `workflow.worktree_skip_hooks=true`, the orchestrator surfaces that flag in the
-> executor prompt; absent that signal, hooks run normally.
+> commit normally with `gsd_run vcs commit` from your checkout — let the before-commit hooks
+> run; never bypass them by default (#2924). Hooks should fire on the introducing commit; silent
+> bypass violates project CLAUDE.md guidance. If a project explicitly opts out with
+> `workflow.worktree_skip_hooks=true` (read it with `gsd_run query config-get workflow.worktree_skip_hooks --raw --default false`),
+> pass `--no-verify` to `gsd_run vcs commit` and `gsd_run vcs commit-merge`; otherwise hooks run normally.
 
 ```
 {type}({phase}-{plan}): {task-name}
@@ -87,9 +87,8 @@ Each task gets its own commit immediately after completion.
 **Examples:**
 
 ```bash
-# Standard task
-git add src/api/auth.ts src/types/user.ts
-git commit -m "feat(08-02): create user registration endpoint
+# Standard task (--add-new puts new files under version control first)
+gsd_run vcs commit --files src/api/auth.ts,src/types/user.ts --add-new --user clanker --message "feat(08-02): create user registration endpoint
 
 - POST /auth/register validates email and password
 - Checks for duplicate users
@@ -97,8 +96,7 @@ git commit -m "feat(08-02): create user registration endpoint
 "
 
 # TDD task - RED phase
-git add src/__tests__/jwt.test.ts
-git commit -m "test(07-02): add failing test for JWT generation
+gsd_run vcs commit --files src/__tests__/jwt.test.ts --add-new --user clanker --message "test(07-02): add failing test for JWT generation
 
 - Tests token contains user ID claim
 - Tests token expires in 1 hour
@@ -106,8 +104,7 @@ git commit -m "test(07-02): add failing test for JWT generation
 "
 
 # TDD task - GREEN phase
-git add src/utils/jwt.ts
-git commit -m "feat(07-02): implement JWT generation
+gsd_run vcs commit --files src/utils/jwt.ts --user clanker --message "feat(07-02): implement JWT generation
 
 - Uses jose library for signing
 - Includes user ID and expiry claims
@@ -207,7 +204,7 @@ a7f2d1 feat(checkout): Stripe payments with webhook verification
 5c6d7e docs: initialize ecommerce-app (5 phases)
 ```
 
-Each plan produces 2-4 commits (tasks + metadata). Clear, granular, bisectable.
+Each plan produces 2-4 check-ins (tasks + metadata). Clear, granular, bisectable.
 
 </example_log>
 
@@ -234,9 +231,9 @@ Each plan produces 2-4 commits (tasks + metadata). Clear, granular, bisectable.
 ## Why Per-Task Commits?
 
 **Context engineering for AI:**
-- Git history becomes primary context source for future Claude sessions
-- `git log --grep="{phase}-{plan}"` shows all work for a plan
-- `git diff <hash>^..<hash>` shows exact changes per task
+- Fossil history becomes primary context source for future Claude sessions
+- `gsd_run vcs log --limit 200 --raw | grep -F "({phase}-{plan})"` shows all work for a plan
+- `fossil diff --checkin <hash>` shows exact changes per task
 - Less reliance on parsing SUMMARY.md = more context for actual work
 
 **Failure recovery:**
@@ -245,13 +242,13 @@ Each plan produces 2-4 commits (tasks + metadata). Clear, granular, bisectable.
 - Task 1's commit is the known-good point to resume from
 
 **Debugging:**
-- `git bisect` finds exact failing task, not just failing plan
-- `git blame` traces line to specific task context
-- Each commit is independently revertable
+- `fossil bisect` finds exact failing task, not just failing plan
+- `fossil blame` traces line to specific task context
+- Each check-in is independently revertable (`fossil merge --backout`, as `/gsd:undo` does)
 
 **Observability:**
 - Solo developer + Claude workflow benefits from granular attribution
-- Atomic commits are git best practice
+- Atomic check-ins are version-control best practice
 - "Commit noise" irrelevant when consumer is Claude, not humans
 
 </commit_strategy_rationale>
@@ -260,7 +257,7 @@ Each plan produces 2-4 commits (tasks + metadata). Clear, granular, bisectable.
 
 ## Multi-Repo Workspace Support (sub_repos)
 
-For workspaces with separate git repos (e.g., `backend/`, `frontend/`, `shared/`), GSD routes commits to each repo independently.
+For workspaces with separate Fossil repos (e.g., `backend/`, `frontend/`, `shared/`), GSD routes commits to each repo independently.
 
 ### Configuration
 
@@ -279,9 +276,9 @@ Set `commit_docs: false` so planning docs stay local and are not committed to an
 
 ### How It Works
 
-1. **Auto-detection:** During `/gsd:new-project`, directories with their own `.git` folder are detected and offered for selection as sub-repos. On subsequent runs, `loadConfig` auto-syncs the `sub_repos` list with the filesystem — adding newly created repos and removing deleted ones. This means `config.json` may be rewritten automatically when repos change on disk.
+1. **Auto-detection:** During `/gsd:new-project`, directories that are the root of their own Fossil checkout (`.fslckout` / `_FOSSIL_`) are detected and offered for selection as sub-repos. On subsequent runs, `loadConfig` auto-syncs the `sub_repos` list with the filesystem — adding newly created repos and removing deleted ones. This means `config.json` may be rewritten automatically when repos change on disk.
 2. **File grouping:** Code files are grouped by their sub-repo prefix (e.g., `backend/src/api/users.ts` belongs to the `backend/` repo).
-3. **Independent commits:** Each sub-repo receives its own atomic commit via `gsd_run commit-to-subrepo`. File paths are made relative to the sub-repo root before staging.
+3. **Independent commits:** Each sub-repo receives its own atomic commit via `gsd_run commit-to-subrepo`. File paths are made relative to the sub-repo root before committing.
 4. **Planning stays local:** The `.planning/` directory is not committed; it acts as cross-repo coordination.
 
 ### Commit Routing
@@ -293,19 +290,19 @@ gsd_run query commit-to-subrepo "feat(02-01): add user API" \
   --files backend/src/api/users.ts backend/src/types/user.ts frontend/src/components/UserForm.tsx
 ```
 
-This stages `src/api/users.ts` and `src/types/user.ts` in the `backend/` repo, and `src/components/UserForm.tsx` in the `frontend/` repo, then commits each independently with the same message.
+This commits `src/api/users.ts` and `src/types/user.ts` in the `backend/` repo, and `src/components/UserForm.tsx` in the `frontend/` repo, each independently with the same message.
 
 Files that don't match any configured sub-repo are reported as unmatched.
 
 ### Milestone Tagging Across Sub-Repos
 
-A GSD milestone version names planned work in `.planning/`; it is not any repository's release version. With `git.repo_tagging: "per_repo"` and a non-empty `sub_repos`, `/gsd:complete-milestone` records one release map entry per repository (status, release, reference, environment, tag choice) instead of creating one `v[X.Y]` tag in the current directory:
+A GSD milestone version names planned work in `.planning/`; it is not any repository's release version. With `vcs.repo_tagging: "per_repo"` and a non-empty `sub_repos`, `/gsd:complete-milestone` records one release map entry per repository (status, release, reference, environment, tag choice) instead of creating one `v[X.Y]` tag in the current directory:
 
-1. `gsd_run query milestone release-tags --map <tags.json> --dry-run` checks every requested tag (repository listed in `sub_repos`, ref resolves, tag name valid, no tag at a different commit) before anything is written.
-2. After one consolidated confirmation, `gsd_run query milestone release-tags --map <tags.json>` creates the annotated tags, each with the target repository as its working directory. Re-running the same map is idempotent (`already_tagged`).
+1. `gsd_run query milestone release-tags --map <tags.json> --dry-run` checks every requested tag (repository listed in `sub_repos`, ref resolves, tag name valid, no tag at a different check-in) before anything is written.
+2. After one consolidated confirmation, `gsd_run query milestone release-tags --map <tags.json>` creates the tags, each with the target repository as its working directory. Re-running the same map is idempotent (`already_tagged`).
 3. `milestone complete <version> --release-map <file>` archives the map by recorded value.
-4. Nothing is pushed by default. Each repository's tag has its own confirmation naming the repository and its remote.
+4. Nothing is pushed by default. Each repository's push has its own confirmation naming the repository and its remote (a Fossil push sends every unsynced artifact, not one tag).
 
-With `git.create_tag: false` the map is still recorded and no tag is created. See [How to tag a multi-repository milestone](../../docs/how-to/tag-a-multi-repo-milestone.md).
+With `vcs.create_tag: false` the map is still recorded and no tag is created. See [How to tag a multi-repository milestone](../../docs/how-to/tag-a-multi-repo-milestone.md).
 
 </sub_repos_support>

@@ -24,7 +24,7 @@ op    ∈ ==  !=  >=  >  <=  <
 
 - `HEAD` is what the command prints now; `EXPECT` is what it must print after the change. `HEAD` is the printed value regardless of the counting flag that produced it (`-c`, `-Fc`, `rg --count`).
 - `<integer>` is an optionally signed integer of at most 15 digits. `error:<exit-code>` carries a literal exit code from 1 to 255. A `grep -c` over a missing path exits 2 and prints nothing, which is not zero matches. The two kinds never compare equal, and an `error` or presence value never satisfies an ordering operator.
-- `@<sha>` records the commit the baseline was measured at, as 7–40 lowercase hex characters. `UNPINNED` says no revision was recorded. The two exclude each other.
+- `@<sha>` records the check-in the baseline was measured at, as 7–64 lowercase hex characters (Fossil mixes SHA1 and SHA3 hashes). `UNPINNED` says no revision was recorded. The two exclude each other.
 - The grammar is case-sensitive and closed. It has no expressions, no references to other plans, and no execution.
 
 The notation may sit in `<acceptance_criteria>`, `<automated>` (inside a shell comment), or `<verify>`. These are the zones `scanQuantitativeCriteria` already judges.

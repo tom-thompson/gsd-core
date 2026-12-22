@@ -164,7 +164,7 @@ module.exports = {
       .satisfies(stateReading('{phase_dir}/{plan_file} (Plan'), 'the process-spawn executor prompt must not list STATE.md as required reading')
       .lacks('{state_rel}', 'no {state_rel} placeholder may be left to substitute')
       .satisfies(oneWorkstreamLine, 'the process-spawn executor prompt must carry the workstream line')
-      .has("`{worker_note}` and `{GSD_WS}` (your own `GSD_WS`", 'the isolation dispatch must list {GSD_WS} with the placeholders it substitutes');
+      .has("`{checkout_branch}` (the plan's checkout from `gsd_run checkout create`) and `{GSD_WS}` (your own `GSD_WS`", 'the isolation dispatch must list {GSD_WS} with the placeholders it substitutes');
     ctx.doc(QUICK)
       .satisfies(stateReading('${QUICK_DIR}/${quick_id}-PLAN.md (Plan)'), 'the quick executor prompt must not list STATE.md as required reading')
       .satisfies(oneWorkstreamLine, 'the quick executor prompt must carry the workstream line')

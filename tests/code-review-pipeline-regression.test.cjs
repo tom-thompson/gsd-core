@@ -4815,7 +4815,7 @@ describe('gsd-code-fixer TypeScript Tier-2 check is project-aware (#5213)', () =
 
 // ─── #5640: helper modules resolve from the installed runtime, not the cwd ───────────────────────────────
 //
-// code-review.md (flags, depth, fallow normalizer), review.md (plan-coverage pattern helper) and
+// code-review.md (flags, fallow normalizer), code-review/steps/resolve-depth.md (depth), review.md (plan-coverage pattern helper) and
 // code-review/steps/structural-pre-pass.md (fallow binary) loaded their helpers with a cwd-relative
 // require('./gsd-core/bin/lib/X.cjs'). In a global install no ./gsd-core exists in the project, so --fix,
 // --all, --auto, --depth and --files were dropped silently, the depth step halted, and plan-coverage JSON
@@ -4824,7 +4824,7 @@ describe('gsd-code-fixer TypeScript Tier-2 check is project-aware (#5213)', () =
 
 const RESOLVER_SITES = [
   { file: WORKFLOW_PATH, module: 'code-review-flags.cjs', fatal: true },
-  { file: WORKFLOW_PATH, module: 'code-review-depth.cjs', fatal: true },
+  { file: path.join(ROOT, 'gsd-core', 'workflows', 'code-review', 'steps', 'resolve-depth.md'), module: 'code-review-depth.cjs', fatal: true },
   { file: WORKFLOW_PATH, module: 'fallow-runner.cjs', fatal: false },
   { file: path.join(ROOT, 'gsd-core', 'workflows', 'review.md'), module: 'pattern.cjs', fatal: true },
   { file: PRE_PASS_STEP_PATH, module: 'fallow-runner.cjs', fatal: true, shim: false },

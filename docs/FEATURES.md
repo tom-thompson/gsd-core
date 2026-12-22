@@ -57,7 +57,7 @@
   - [Settings Management](#32-settings-management)
   - [Test Generation](#33-test-generation)
 - [Infrastructure Features](#infrastructure-features)
-  - [Git Integration](#34-git-integration)
+  - [Fossil Integration](#34-fossil-integration)
   - [CLI Tools](#35-cli-tools)
   - [Multi-Runtime Support](#36-multi-runtime-support)
   - [Hook System](#37-hook-system)
@@ -69,7 +69,6 @@
   - [Cross-AI Peer Review](#42-cross-ai-peer-review)
   - [Backlog Parking Lot](#43-backlog-parking-lot)
   - [Persistent Context Threads](#44-persistent-context-threads)
-  - [PR Branch Filtering](#45-pr-branch-filtering)
   - [Security Hardening](#46-security-hardening)
   - [Multi-Repo Workspace Support](#47-multi-repo-workspace-support)
   - [Discussion Audit Trail](#48-discussion-audit-trail)
@@ -190,7 +189,7 @@
   - [Embeddable Orchestration System (Host-Integration Interface)](#149-embeddable-orchestration-system-host-integration-interface)
   - [Discoverability Registries](#150-discoverability-registries)
   - [Companion MCP Server](#151-companion-mcp-server)
-  - [Statusline Token Count & Git Segment](#152-statusline-token-count--git-segment)
+  - [Statusline Token Count & Checkout Segment](#152-statusline-token-count--checkout-segment)
   - [Model Catalog Advances](#153-model-catalog-advances)
   - [Claude Orchestration Capability (BETA)](#154-claude-orchestration-capability-beta)
   - [External-Job Capability](#155-external-job-capability)
@@ -400,10 +399,10 @@
 - REQ-EXEC-01: System MUST analyze plan dependencies and group into execution waves
 - REQ-EXEC-02: System MUST spawn independent plans in parallel within each wave
 - REQ-EXEC-03: System MUST give each executor a fresh context window (200K tokens)
-- REQ-EXEC-04: System MUST produce atomic git commits per task
+- REQ-EXEC-04: System MUST produce atomic Fossil check-ins per task
 - REQ-EXEC-05: System MUST produce a SUMMARY.md for each completed plan
 - REQ-EXEC-06: System MUST run post-execution verifier to check phase goals were met
-- REQ-EXEC-07: System MUST support git branching strategies (`none`, `phase`, `milestone`)
+- REQ-EXEC-07: System MUST support branching strategies (`vcs.branching_strategy`) (`none`, `phase`, `milestone`)
 - REQ-EXEC-08: System MUST invoke node repair operator on task verification failure (when enabled)
 - REQ-EXEC-09: System MUST run prior phases' test suites before verification to catch cross-phase regressions
 
@@ -412,7 +411,7 @@
 |----------|-------------|
 | `{phase}-{N}-SUMMARY.md` | Execution outcomes per plan |
 | `{phase}-VERIFICATION.md` | Post-execution verification report |
-| Git commits | Atomic commits per task |
+| Fossil check-ins | Atomic check-ins per task |
 
 **Wave Execution:**
 - Plans with no dependencies → Wave 1 (parallel)
@@ -423,13 +422,14 @@
 **Executor Capabilities:**
 - Reads PLAN.md with full task instructions
 - Has access to PROJECT.md, STATE.md, CONTEXT.md, RESEARCH.md
-- Commits each task atomically with structured commit messages
-- Uses `--no-verify` on commits during parallel execution to avoid build lock contention
+- Commits each task atomically with structured commit messages (`gsd-tools vcs commit --files …`, an explicit file list, as the `clanker` user)
+- Runs in its own Fossil checkout during parallel execution (`gsd-tools checkout create`), merged back by the orchestrator
+- Adds `--no-verify` (skip Fossil before-commit hooks) during parallel execution only when `workflow.worktree_skip_hooks` is `true`
 - Handles checkpoint types: `auto`, `checkpoint:human-verify`, `checkpoint:decision`, `checkpoint:human-action`
 - Reports deviations from plan in SUMMARY.md
 
 **Parallel Safety:**
-- **Pre-commit hooks**: Skipped by parallel agents (`--no-verify`), run once by orchestrator after each wave
+- **Before-commit hooks**: Run on every executor check-in by default; with `workflow.worktree_skip_hooks: true` parallel agents skip them (`--no-verify`) and the orchestrator runs them once after each wave
 - **STATE.md locking**: File-level lockfile prevents concurrent write corruption across agents
 
 ---
@@ -454,22 +454,22 @@
 
 ### 6.5. Ship
 
-**Command:** `/gsd-ship [N] [--draft]`
+**Command:** `/gsd-ship [N]`
 
-**Purpose:** Bridge local completion → merged PR. After verification passes, push branch, create PR with auto-generated body from planning artifacts, optionally trigger review, and track in STATE.md.
+**Purpose:** Bridge local completion → shipped work in the Fossil repository. After verification passes, commit what is left (explicit file list), optionally review, merge the work branch into the default branch (`trunk`), run `fossil sync`, record the ship on the phase ticket, and track in STATE.md. Fossil has no pull requests: review happens before the merge, and the merge into `trunk` is the ship.
 
 **Requirements:**
 - REQ-SHIP-01: System MUST verify phase has passed verification before shipping
-- REQ-SHIP-02: System MUST push branch and create PR via `gh` CLI
-- REQ-SHIP-03: System MUST auto-generate PR body from SUMMARY.md, VERIFICATION.md, and REQUIREMENTS.md
-- REQ-SHIP-04: System MUST update STATE.md with shipping status and PR number
-- REQ-SHIP-05: System MUST support `--draft` flag for draft PRs
-- REQ-SHIP-06: System MUST support append-only project PR body sections configured with `ship.pr_body_sections`
-- REQ-SHIP-07: System MUST refuse a phase whose ROADMAP.md record (checklist entry, progress-table Status) does not read complete, has no record, or sits in an unreadable progress table, before any PR is created (`PHASE_NOT_COMPLETE`, `PHASE_NOT_RECORDED`, `ROADMAP_TABLE_UNREADABLE`; #5221)
+- REQ-SHIP-02: System MUST merge the work branch into `trunk` (`gsd-tools checkout merge` for `gsd/*` branches, `fossil merge` + `gsd-tools vcs commit-merge` otherwise) and `fossil sync` when a remote is configured; with `branching_strategy: none` shipping is commit + sync. A merge conflict stops the workflow and is never resolved silently
+- REQ-SHIP-03: System MUST auto-generate the ship note (the merge check-in comment) from SUMMARY.md, VERIFICATION.md, and REQUIREMENTS.md
+- REQ-SHIP-04: System MUST update STATE.md with shipping status
+- REQ-SHIP-05: System MUST record the merge check-in and ship note on the phase ticket when tickets are in use (best-effort)
+- REQ-SHIP-06: System MUST support append-only project ship-note sections configured with `ship.pr_body_sections`
+- REQ-SHIP-07: System MUST refuse a phase whose ROADMAP.md record (checklist entry, progress-table Status) does not read complete, has no record, or sits in an unreadable progress table, before anything is committed or merged (`PHASE_NOT_COMPLETE`, `PHASE_NOT_RECORDED`, `ROADMAP_TABLE_UNREADABLE`; #5221)
 
-**Prerequisites:** Phase verified and recorded complete in ROADMAP.md, `gh` CLI installed and authenticated, `jq` installed, work on feature branch
+**Prerequisites:** Phase verified and recorded complete in ROADMAP.md, `jq` installed
 
-**Produces:** GitHub PR with rich body, optional configured PRD-style sections, STATE.md updated
+**Produces:** a merge check-in on `trunk` carrying the ship note, optional configured PRD-style sections, a `fossil sync`, the phase ticket updated, STATE.md updated
 
 **User documentation:** [Custom PR Body Sections](ship-pr-body-sections.md)
 
@@ -484,7 +484,7 @@
 **Requirements:**
 - REQ-UIREVIEW-01: System MUST score each of the 6 pillars on a 1-4 scale
 - REQ-UIREVIEW-02: System MUST capture screenshots via Playwright CLI to `.planning/ui-reviews/`
-- REQ-UIREVIEW-03: System MUST create `.gitignore` for screenshot directory
+- REQ-UIREVIEW-03: System MUST add the screenshot directory's image patterns to the Fossil `ignore-glob` (the versioned `.fossil-settings/ignore-glob` when present, else the local setting) before any capture
 - REQ-UIREVIEW-04: System MUST identify top 3 priority fixes
 - REQ-UIREVIEW-05: System MUST work standalone (without UI-SPEC.md) using abstract quality standards
 
@@ -511,8 +511,8 @@
 - REQ-MILE-02: Audit MUST detect stubs, placeholder implementations, and untested code
 - REQ-MILE-03: Audit MUST check Nyquist validation compliance across phases
 - REQ-MILE-04: Complete MUST archive milestone data to MILESTONES.md
-- REQ-MILE-05: Complete MUST offer git tag creation for the release
-- REQ-MILE-06: Complete MUST offer squash merge or merge with history for branching strategies
+- REQ-MILE-05: Complete MUST offer Fossil tag creation for the release (`fossil tag add`, skipped when `vcs.create_tag` is `false`)
+- REQ-MILE-06: Complete MUST offer to merge and close, merge and keep open, close without merging, or keep the phase/milestone branches (Fossil has no squash merge; branches are closed, never deleted)
 - REQ-MILE-07: Complete MUST clean up UI review screenshots
 - REQ-MILE-08: New milestone MUST follow same flow as new-project (questions → research → requirements → roadmap)
 - REQ-MILE-09: New milestone MUST NOT reset existing workflow configuration
@@ -679,7 +679,7 @@ not migrated or flagged.
 
 **Behavior:**
 
-- **A receipt ends the wait; a fresh plan keeps it going.** A completion marker on the agent's return receipt ends the wait. The receipt is a file holding the agent's complete return (its marker line first), written as the agent's last action and renamed into place so it is never half-written, under a `<phase>/.gsd-returns/` directory that plan-phase creates and git-ignores. Plan-phase routes on that file without waiting for the host's completion result; the agent's final message carries the same return. When plan-phase cannot make the receipt safely (for example the phase directory is a symlink or resolves outside the project), it prints a `gsd_receipt_path: no receipt:` line naming the reason, and that dispatch has no receipt to wait on. A `*-PLAN.md` modified within the last check interval keeps plan-phase waiting. Plan-phase treats the agent as stalled only once `planner.stall_threshold_minutes` (default `10`) has passed since dispatch and the latest check found neither signal.
+- **A receipt ends the wait; a fresh plan keeps it going.** A completion marker on the agent's return receipt ends the wait. The receipt is a file holding the agent's complete return (its marker line first), written as the agent's last action and renamed into place so it is never half-written, under a `<phase>/.gsd-returns/` directory that plan-phase creates (it still writes a `.gitignore` of `*` there, which Fossil does not read; receipts stay out of check-ins because GSD commits name their files explicitly, and under `planning.store: "wiki"` all of `.planning` is in `ignore-glob`). Plan-phase routes on that file without waiting for the host's completion result; the agent's final message carries the same return. When plan-phase cannot make the receipt safely (for example the phase directory is a symlink or resolves outside the project), it prints a `gsd_receipt_path: no receipt:` line naming the reason, and that dispatch has no receipt to wait on. A `*-PLAN.md` modified within the last check interval keeps plan-phase waiting. Plan-phase treats the agent as stalled only once `planner.stall_threshold_minutes` (default `10`) has passed since dispatch and the latest check found neither signal.
 - **It checks on a fixed cadence.** Plan-phase looks every `planner.stall_detect_interval_minutes` (default `5`). Each check is one bounded wait, so a finished agent is noticed at most one interval late. That is the cost of never hanging.
 - **The threshold is the knob for slow models.** A model that is still working but takes longer than the threshold to write anything is flagged as stalled. Raising the threshold removes those false alarms. Lowering the interval notices a finished planner sooner, at the price of more checks.
 - **Both values are whole minutes, `1` or more.** A stored `0`, a negative, a non-number or a value of more than nine digits falls back to the default. An interval of `0` would make every check a zero-length wait, and a threshold of `0` would flag a healthy agent on the first check.
@@ -703,13 +703,13 @@ not migrated or flagged.
 - REQ-QB-02: System MUST reject `--discuss` and `--full` with a usage error before any dispatch
 - REQ-QB-03: System MUST reject a malformed `--jobs` value before any dispatch
 - REQ-QB-04: System MUST resolve effective concurrency as `min(task count, jobsN, capacity)` for `--jobs N`, or `capacity` alone for `--jobs auto`
-- REQ-QB-05: System MUST force a mutating (worktree/executor) wave's concurrency to 1 when isolation is `none`, without capping a non-mutating (research/planning-only) wave
+- REQ-QB-05: System MUST force a mutating (executor checkout) wave's concurrency to 1 when isolation is `none`, without capping a non-mutating (research/planning-only) wave
 - REQ-QB-06: System MUST dispatch a planner per eligible item per DAG layer, providing the full batch task catalog and always requiring `depends_on`/`files_modified` frontmatter
 - REQ-QB-07: System MUST recompute execution waves after each planning layer from the planners' declared dependencies/files
-- REQ-QB-08: System MUST serialize worktree create/merge/cleanup while allowing already-created worktrees to run concurrently
+- REQ-QB-08: System MUST serialize Fossil checkout create/merge/cleanup (`gsd-tools checkout create|merge|remove`) while allowing already-created checkouts to run concurrently
 - REQ-QB-09: System MUST merge items strictly in the deterministic wave order, never completion order
 - REQ-QB-10: System MUST NOT call the STATE.md completion primitive for an item routed to `human_needed`
-- REQ-QB-11: System MUST fail an item routed to `gaps_found`/`merge_failed`/`scope_violation` without rollback, without an automatic retry, and with its worktree preserved
+- REQ-QB-11: System MUST fail an item routed to `gaps_found`/`merge_failed`/`scope_violation` without rollback, without an automatic retry, and with its executor checkout preserved
 - REQ-QB-12: System MUST support `--resume <batch-id>` to re-derive eligibility and dispatch only still-runnable items, refusing closed on an unknown batch id or a diverged base revision
 
 
@@ -892,7 +892,7 @@ phase of the same epic.
 **Purpose:** Generate a structured post-session summary document capturing work performed, outcomes achieved, and estimated resource usage.
 
 **Requirements:**
-- REQ-REPORT-01: System MUST gather data from STATE.md, git log, and plan/summary files
+- REQ-REPORT-01: System MUST gather data from STATE.md, Fossil history (check-ins and `fossil diff --numstat`), and plan/summary files
 - REQ-REPORT-02: System MUST include commits made, plans executed, and phases progressed
 - REQ-REPORT-03: System MUST estimate token usage and cost based on session activity
 - REQ-REPORT-04: System MUST include active blockers and decisions made
@@ -1008,7 +1008,7 @@ it did before this feature existed.
 - REQ-AP-01: With `autopause.enabled` unset or false, the Stop and `SessionStart(clear)` hooks MUST produce no output and no write, and the context monitor's messages MUST be unchanged.
 - REQ-AP-02: With it on, at or above `autopause.threshold_used_pct` the Stop hook MUST ask the session to run `/gsd-pause-work` unattended, at most once per `autopause.request_interval_minutes`, never when `stop_hook_active` is set, and never when `guard_command` exits non-zero.
 - REQ-AP-03: Once the session's own role-keyed handoff pair is settled and newer than the session, the Stop hook MUST record `pending.<host_pid>.json` exclusively and start `clear_command` detached exactly once per pause; a `keep-session` request MUST prevent it. A session without a role has no role-keyed pair: it is still asked to pause, but it is never cleared, and `/gsd-pause-work` MUST say so when autopause is on.
-- REQ-AP-04: The `SessionStart(clear)` hook MUST claim only a fresh pending record addressed to its own Claude Code process, written by a different session, and MUST inject the handoff markdown (whole up to 32 KB, else its first 8 KB with the file left on disk) before the `STATE.md` excerpt and the `context_command` output. Its record MUST report the commit of the consumed handoff as `requested` only when `query commit` committed it, as `skipped` with the reason when `commit_docs`, `.gitignore` or an empty change made it commit nothing, and as `failed` with the reason, plus a note to the session, when the commit itself failed, even if `query commit` exited 0.
+- REQ-AP-04: The `SessionStart(clear)` hook MUST claim only a fresh pending record addressed to its own Claude Code process, written by a different session, and MUST inject the handoff markdown (whole up to 32 KB, else its first 8 KB with the file left on disk) before the `STATE.md` excerpt and the `context_command` output. Its record MUST report the commit of the consumed handoff as `requested` only when `query commit` committed it, as `skipped` with the reason when `commit_docs`, the Fossil `ignore-glob` or an empty change made it commit nothing, and as `failed` with the reason, plus a note to the session, when the commit itself failed, even if `query commit` exited 0.
 - REQ-AP-05: Neither hook MUST ever exit non-zero or block a session on an internal error (crash policy ALLOW).
 - REQ-AP-06: `autopause.*_command` keys MUST be honored only from `~/.gsd/defaults.json` and the environment, never from a project's `.planning/config.json`.
 - REQ-AP-07: `/gsd-pause-work --request-now` MUST arm a pause for the session's next stop (the Stop hook acts on it unless the context reading is missing or stale, a request was made within `request_interval_minutes`, or `guard_command` vetoes it) and write no handoff itself, and the Stop hook MUST retire that request once it acts on it, whether by asking for the pause or by writing the pending record and attempting to start `clear_command` (even if it cannot start); `--keep-session` MUST pause without the clear; with autopause off or not installed the workflow MUST print the activation hint (Claude Code) or nothing (other runtimes).
@@ -1051,7 +1051,7 @@ to the listed repo-relative prefixes instead of scanning the whole tree.
 This is the pathway used by the post-execute codebase-drift gate to refresh
 only the subtrees the phase actually changed. Each produced document carries
 `last_mapped_commit` in its YAML frontmatter so drift can be measured
-against the mapping point, not HEAD.
+against the mapping point, not the current check-in.
 
 **Staleness is measured against all seven documents (#5134):** the drift gate
 treats a directory as mapped when its path appears in any of the seven
@@ -1125,12 +1125,12 @@ dropped silently. If no safe path remains, `auto-remap` does not spawn the
 mapper. See [`verify codebase-drift`](CLI-TOOLS.md#verify-codebase-drift-structural-drift-of-the-codebase-map-2003-5134).
 
 **Non-blocking guarantee:** any internal failure (missing STRUCTURE.md,
-git errors, mapper spawn failure) logs a single line and the phase
+Fossil errors, mapper spawn failure) logs a single line and the phase
 continues. Drift detection cannot fail verification.
 
 **Requirements:**
-- REQ-DRIFT-01: System MUST detect the six drift categories from `git diff
-  --name-status last_mapped_commit..HEAD`
+- REQ-DRIFT-01: System MUST detect the six drift categories from the Fossil diff
+  between the `last_mapped_commit` check-in and the current check-in
 - REQ-DRIFT-02: Action fires only when element count ≥ `workflow.drift_threshold`
 - REQ-DRIFT-03: `warn` action MUST NOT spawn any agent
 - REQ-DRIFT-04: `auto-remap` action MUST pass sanitized `--paths` to the mapper
@@ -1179,12 +1179,12 @@ continues. Drift detection cannot fail verification.
 
 **Command:** `/gsd-stats`
 
-**Purpose:** Display project metrics — phases, plans, requirements, git history, and timeline.
+**Purpose:** Display project metrics — phases, plans, requirements, Fossil history, and timeline.
 
 **Requirements:**
 - REQ-STATS-01: System MUST show phase/plan completion counts
 - REQ-STATS-02: System MUST show requirement coverage
-- REQ-STATS-03: System MUST show git commit metrics
+- REQ-STATS-03: System MUST show Fossil check-in metrics (reported in the JSON fields `git_commits` / `git_first_commit_date`, names kept for compatibility)
 - REQ-STATS-04: System MUST support multiple output formats (json, table, bar)
 
 ---
@@ -1237,10 +1237,10 @@ continues. Drift detection cannot fail verification.
 | `workflow.ui_safety_gate` | boolean | `true` | Prompt for ui-phase on frontend phases |
 | `workflow.node_repair` | boolean | `true` | Autonomous task repair |
 | `workflow.node_repair_budget` | number | `2` | Max repair attempts per task |
-| `planning.commit_docs` | boolean | `true` | Commit `.planning/` files to git |
+| `planning.commit_docs` | boolean | `true` | Commit `.planning/` files to the Fossil repository (moot under `planning.store: "wiki"`, where `.planning/` is a local mirror of the wiki and never committed) |
 | `planning.search_gitignored` | boolean | `false` | Include gitignored files in searches |
 | `parallelization.enabled` | boolean | `true` | Run independent plans simultaneously |
-| `git.branching_strategy` | enum | `none` | `none`, `phase`, or `milestone` |
+| `vcs.branching_strategy` | enum | `none` | `none`, `phase`, or `milestone` |
 
 ---
 
@@ -1262,19 +1262,25 @@ continues. Drift detection cannot fail verification.
 
 > **Looking for a third-party add-on instead?** See the [GSD Community Capability Registry & EoS Registry](registries/README.md) — non-endorsing discoverability catalogs for community-contributed Capabilities and EoS host integrations.
 
-### 34. Git Integration
+### 34. Fossil Integration
 
-**Purpose:** Atomic commits, branching strategies, and clean history management.
+**Purpose:** Atomic check-ins, branching strategies, and clean history management in the project's Fossil repository. GSD manages Fossil projects only (`fossil` 2.29 or later on `PATH`); a git project is migrated once with `fossil import --git` and `gsd-tools planning import` — see [Migrating a GSD project from git to Fossil](migration/git-to-fossil.md).
 
 **Requirements:**
-- REQ-GIT-01: Each task MUST get its own atomic commit
+- REQ-GIT-01: Each task MUST get its own atomic check-in: `fossil commit` with an explicit file list (Fossil has no staging index; new files are `fossil add`ed first, agent check-ins carry `--user-override clanker`)
 - REQ-GIT-02: Commit messages MUST follow structured format: `type(scope): description`
-- REQ-GIT-03: System MUST support 3 branching strategies: `none`, `phase`, `milestone`
+- REQ-GIT-03: System MUST support 3 branching strategies (`vcs.branching_strategy`): `none`, `phase`, `milestone`
 - REQ-GIT-04: Phase strategy MUST create one branch per phase
 - REQ-GIT-05: Milestone strategy MUST create one branch per milestone
-- REQ-GIT-06: Complete-milestone MUST offer squash merge (recommended) or merge with history
+- REQ-GIT-06: Complete-milestone MUST offer to merge and close the branches (recommended), merge and keep them open, close without merging, or keep them. Fossil has no squash merge and never deletes a branch: every merge is a merge check-in, and a branch is closed
 - REQ-GIT-07: System MUST respect `commit_docs` setting for `.planning/` files
-- REQ-GIT-08: System MUST auto-detect `.planning/` in `.gitignore` and skip commits
+- REQ-GIT-08: System MUST auto-detect `.planning` in the Fossil `ignore-glob` setting and skip commits
+
+**VCS surface:** prompts reach Fossil through `gsd-tools vcs <op>` (add, commit, diff, log, status, sync, tag, …) and parallel executors run in separate Fossil checkouts managed by `gsd-tools checkout …` — see [CLI Tools](CLI-TOOLS.md). The default branch is `trunk`. Configuration lives under `vcs.*` (a legacy `git.*` section is moved there automatically the first time the config loads).
+
+**Planning docs in the Fossil wiki:** with `planning.store: "wiki"` (the default for new Fossil projects) the wiki is the source of truth for planning documents: `.planning/<path>.md` maps to the page `GSD/<path>`, and `.planning/` is a local mirror excluded through `ignore-glob`, so planning docs are never committed. `gsd-tools planning pull` fills the mirror, the `gsd-planning-wiki-sync` hook pushes each edit, and `planning import` moves an existing `.planning/` tree into the wiki. Existing projects stay on `"files"` until they import.
+
+**Fossil tickets:** phase and plan work is tracked as Fossil tickets on a versioned GSD schema, installed and checked with `/gsd-tickets`. Tickets assigned to `clanker` are the agent's work queue; `/gsd-inbox` triages unassigned and external tickets.
 
 **Commit Format:**
 ```
@@ -1496,7 +1502,7 @@ When verification returns `human_needed`, items are persisted as a trackable HUM
 
 **Requirements:**
 - REQ-FAST-01: System MUST execute the task directly in the current context without subagents
-- REQ-FAST-02: System MUST produce an atomic git commit for the change
+- REQ-FAST-02: System MUST produce an atomic Fossil check-in for the change (an explicit file list)
 - REQ-FAST-03: System MUST track the task in `.planning/quick/` for state consistency
 - REQ-FAST-04: System MUST NOT be used for tasks requiring research, multi-step planning, or verification
 
@@ -1579,25 +1585,6 @@ The reason each review records the model that produced it (#2295) is in [Cross-A
 
 ---
 
-### 45. PR Branch Filtering
-
-**Command:** `/gsd-pr-branch [target branch]`
-
-**Purpose:** Create a clean branch suitable for pull requests by filtering out `.planning/` commits. Reviewers see only code changes, not GSD planning artifacts.
-
-**Requirements:**
-- REQ-PRBRANCH-01: System MUST identify commits that only modify `.planning/` files
-- REQ-PRBRANCH-02: System MUST create a new branch with planning commits filtered out
-- REQ-PRBRANCH-03: Code changes MUST be preserved exactly as committed
-- REQ-PRBRANCH-04: System MUST NOT delete a `.planning/` path the target branch already tracks
-- REQ-PRBRANCH-05: Verification MUST assert against the active filter mode's contract, not an unconditional zero
-
-**Filter modes.** `planning.pr_strict` selects what "filtered" means. The default mode treats `.planning/` as two populations: structural state that belongs in review (`STATE.md`, `ROADMAP.md`, `MILESTONES.md`, `PROJECT.md`, `REQUIREMENTS.md`, `milestones/**`) and transient per-phase artifacts that do not (`phases/`, `quick/`, `research/`, `threads/`, `todos/`, `debug/`, `seeds/`, `codebase/`, `ui-reviews/`). Strict mode collapses that distinction: nothing under `.planning/` reaches the PR branch, and a commit is carried over only when it touches at least one file outside `.planning/`.
-
-Both modes filter by forcing the excluded paths back to whatever the target branch already tracks, in the index and the working tree. Strict mode leaves planning committed, so worktrees and revert paths keep working. See [Why PR-branch filtering has a strict mode](explanation/pr-branch-filtering-design.md) and [Publish PRs without planning artifacts](how-to/publish-prs-without-planning-artifacts.md).
-
----
-
 ### 46. Security Hardening
 
 **Purpose:** Defense-in-depth security for GSD's planning artifacts. Because GSD generates markdown files that become LLM system prompts, user-controlled text flowing into these files is a potential indirect prompt injection vector.
@@ -1638,7 +1625,7 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 - REQ-MULTIREPO-02: System MUST resolve project root across repository boundaries
 - REQ-MULTIREPO-03: Executor MUST record per-repo commit hashes in multi-repo mode
 
-**Root resolution:** One resolver, `resolveProjectContext`, answers every "which directory is the project" question. It finds the `.planning` store by walking up from the start directory (or from `--project-dir`), applies the `planning.sub_repos` workspace layout when the checkout sits inside a workspace, and, for a linked git worktree that has no `.planning` of its own, falls back to the main checkout's. It also reports the git facts behind that answer (worktree top level, main checkout, common git dir) and a provenance record, printed by `gsd-tools query project-context`. Inside a linked worktree of a `planning.sub_repos` workspace, GSD resolves the workspace's `.planning` rather than the repository's main checkout. `gsd-tools commit` commits only in the checkout it runs in: it refuses with `outside_worktree` when the working directory, a declared path, or the planning project it would write to lies outside that checkout, and with `not_git_repo` outside a git repository. See [Resolve the project root in a worktree](how-to/resolve-the-project-root-in-a-worktree.md).
+**Root resolution:** One resolver, `resolveProjectContext`, answers every "which directory is the project" question. It finds the `.planning` store by walking up from the start directory (or from `--project-dir`), applies the `planning.sub_repos` workspace layout when the checkout sits inside a workspace, and, for a GSD executor checkout (a separate `fossil open` of the same repository, marked by `.gsd-checkout.json`) that has no `.planning` of its own, falls back to the main checkout's. It also reports the Fossil facts behind that answer (the checkout's top level and the main checkout named by the marker) and a provenance record, printed by `gsd-tools query project-context`. Inside an executor checkout of a `planning.sub_repos` workspace, GSD resolves the workspace's `.planning` rather than the repository's main checkout. `gsd-tools commit` commits only in the checkout it runs in: it refuses with `outside_worktree` when the working directory, a declared path, or the planning project it would write to lies outside that checkout, and with `not_checkout` outside a Fossil checkout. See [Resolve the project root in a worktree](how-to/resolve-the-project-root-in-a-worktree.md).
 
 ---
 
@@ -1663,10 +1650,10 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 **Purpose:** Post-mortem investigation of failed or stuck GSD workflows.
 
 **Requirements:**
-- REQ-FORENSICS-01: System MUST analyze git history for anomalies (stuck loops, long gaps, repeated commits)
+- REQ-FORENSICS-01: System MUST analyze Fossil history (`gsd-tools vcs log`) for anomalies (stuck loops, long gaps, repeated commits)
 - REQ-FORENSICS-02: System MUST check artifact integrity (completed phases have expected files)
 - REQ-FORENSICS-03: System MUST generate a markdown report saved to `.planning/forensics/`
-- REQ-FORENSICS-04: System MUST offer to create a GitHub issue with findings
+- REQ-FORENSICS-04: System MUST offer to file the findings as a GitHub issue on the gsd-core repository (`gh issue create --repo open-gsd/gsd-core`)
 - REQ-FORENSICS-05: System MUST NOT modify project files (read-only investigation)
 
 **Produces:**
@@ -1675,10 +1662,10 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 | `.planning/forensics/report-{timestamp}.md` | Post-mortem investigation report |
 
 **Process:**
-1. **Scan** — Analyze git history for anomalies: stuck loops, long gaps between commits, repeated identical commits
+1. **Scan** — Analyze Fossil history for anomalies: stuck loops, long gaps between commits, repeated identical commits
 2. **Integrity Check** — Verify completed phases have expected artifact files
 3. **Report** — Generate markdown report with findings, saved to `.planning/forensics/`
-4. **Issue** — Offer to create a GitHub issue with findings for team visibility
+4. **Issue** — Offer to file a GitHub issue with the findings against gsd-core itself (a GSD bug report, not a project ticket)
 
 ---
 
@@ -2002,17 +1989,17 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 
 **Config:** `workflow.use_worktrees: false`
 
-**Purpose:** Disable git worktree isolation for users who prefer sequential execution.
+**Purpose:** Disable executor isolation for users who prefer sequential execution. Isolated executors each run in their own Fossil checkout (`fossil open` of the one repository file, on its own `gsd/<phase>-<plan>` branch) that GSD creates with `gsd-tools checkout create` and merges back to `trunk` with `gsd-tools checkout merge`; the key keeps its historical `worktrees` name.
 
 **Requirements:**
 - REQ-WORKTREE-01: System MUST respect `workflow.use_worktrees` setting when deciding isolation strategy
-- REQ-WORKTREE-02: System MUST default to `true` (worktrees enabled) for backward compatibility
-- REQ-WORKTREE-03: System MUST fall back to sequential execution when worktrees are disabled
+- REQ-WORKTREE-02: System MUST default to `true` (executor checkouts enabled) for backward compatibility
+- REQ-WORKTREE-03: System MUST fall back to sequential execution when executor checkouts are disabled
 
 **Config:**
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `workflow.use_worktrees` | boolean | `true` | When `false`, disables git worktree isolation |
+| `workflow.use_worktrees` | boolean | `true` | When `false`, disables per-executor Fossil checkouts (sequential execution in the main checkout) |
 
 ---
 
@@ -2324,7 +2311,7 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 
 **Flag:** `/gsd-autonomous --interactive`
 
-**Purpose:** Lean-context autonomous mode that keeps discuss-phase interactive (user answers questions) while dispatching plan and execute as background agents on runtimes that support nested background dispatch; on Claude Code, plan and execute run inline to preserve worktree isolation and independent verification.
+**Purpose:** Lean-context autonomous mode that keeps discuss-phase interactive (user answers questions) while dispatching plan and execute as background agents on runtimes that support nested background dispatch; on Claude Code, plan and execute run inline to preserve executor checkout isolation and independent verification.
 
 **Requirements:**
 - REQ-INTERACT-01: `--interactive` MUST run discuss-phase inline with interactive questions (not auto-answered)
@@ -2341,12 +2328,12 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 
 ### 87. Commit-Docs Guard Hook
 
-**Hook:** `gsd-commit-docs.js`
+**Hook:** Fossil `before-commit` hook, registered with `gsd-tools commit-docs-guard enable` (removed with `commit-docs-guard disable`); it runs `gsd-tools check-commit`
 
-**Purpose:** PreToolUse hook that enforces the `commit_docs` configuration, preventing `.planning/` files from being committed when `planning.commit_docs` is `false`.
+**Purpose:** Repository hook that enforces the `commit_docs` configuration (including any `phase_commit_docs.<phase-id>` override), preventing `.planning/` files from being committed when `planning.commit_docs` is `false`.
 
 **Requirements:**
-- REQ-COMMITDOCS-01: Hook MUST intercept git commit commands that stage `.planning/` files
+- REQ-COMMITDOCS-01: Hook MUST inspect every `fossil commit` for `.planning/` files, reading the files being committed from the commit description Fossil hands the hook (Fossil has no staging index)
 - REQ-COMMITDOCS-02: Hook MUST block commits containing `.planning/` files when `commit_docs` is `false`
 - REQ-COMMITDOCS-03: Hook MUST be advisory — does not block when `commit_docs` is `true` or absent
 
@@ -2356,11 +2343,11 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 
 **Hooks:** `gsd-validate-commit.sh`, `gsd-session-state.sh`, `gsd-phase-boundary.sh`
 
-**Purpose:** Optional git and session hooks for GSD projects, gated behind `hooks.community: true` in config.
+**Purpose:** Optional commit and session hooks for GSD projects, gated behind `hooks.community: true` in config.
 
 **Requirements:**
 - REQ-COMMUNITY-01: All community hooks MUST be no-ops unless `hooks.community` is `true` in `.planning/config.json`
-- REQ-COMMUNITY-02: `gsd-validate-commit.sh` MUST enforce Conventional Commits format on git commit messages
+- REQ-COMMUNITY-02: `gsd-validate-commit.sh` MUST enforce Conventional Commits format on `fossil commit` messages (`fossil commit`, `fossil ci` or any unique prefix, with global options, env prefixes or a full path)
 - REQ-COMMUNITY-03: `gsd-session-state.sh` MUST track session state transitions
 - REQ-COMMUNITY-04: `gsd-phase-boundary.sh` MUST enforce phase boundary checks
 
@@ -2473,7 +2460,7 @@ Test suite that scans all agent, workflow, and command files for embedded inject
 **Purpose:** Structured review of source files changed during a phase, with a separate auto-fix pass that commits each fix atomically.
 
 **Requirements:**
-- REQ-REVIEW-01: `gsd-code-review` MUST scope files to the phase using SUMMARY.md and git diff fallback
+- REQ-REVIEW-01: `gsd-code-review` MUST scope files to the phase using SUMMARY.md and a Fossil diff fallback (`gsd-tools vcs diff`)
 - REQ-REVIEW-02: Review MUST support three depth levels: `quick`, `standard`, `deep`
 - REQ-REVIEW-03: Findings MUST be severity-classified: Critical, Warning, Info
 - REQ-REVIEW-04: `gsd-code-review --fix` MUST read REVIEW.md and fix Critical + Warning findings by default
@@ -2509,7 +2496,7 @@ flows — the same way every other wave-scoped capability step already behaves f
 
 **Path-scoped code review depth overrides**
 
-`workflow.code_review_depth_overrides` matches rules against the review's changed-file set by whole-segment directory-path prefix — `src/auth` matches `src/auth/token.ts` and `src/auth` itself, never `src/authfoo/x.ts` or `docs/src/auth/x.ts` — and is case-sensitive, following git.
+`workflow.code_review_depth_overrides` matches rules against the review's changed-file set by whole-segment directory-path prefix — `src/auth` matches `src/auth/token.ts` and `src/auth` itself, never `src/authfoo/x.ts` or `docs/src/auth/x.ts` — and is case-sensitive, matching the paths as Fossil reports them.
 
 Escalation is **whole-review, not per-file**: depth is a single scalar handed to the reviewer agent, not a per-file setting, so the strongest matching tier across the whole rule set applies to every file in the review (see [the design record](explanation/review-pipeline-design.md)).
 
@@ -2658,14 +2645,14 @@ See [Resolve CI/CD pipeline findings](how-to/resolve-cicd-pipeline-findings.md).
 
 **Command:** `/gsd-undo --last N | --phase NN | --plan NN-MM`
 
-**Purpose:** Roll back GSD phase or plan commits safely using the phase manifest and git log, with dependency checks and a hard confirmation gate before any revert is applied.
+**Purpose:** Roll back GSD phase or plan check-ins safely by backing them out with `fossil merge --backout` into one new check-in (history is never rewritten), with dependency checks and a hard confirmation gate before any backout is applied.
 
 **Requirements:**
-- REQ-UNDO-01: `--phase` mode MUST identify all commits for the phase via manifest and git log fallback
+- REQ-UNDO-01: `--phase` mode MUST identify all check-ins for the phase within the phase directory's own check-in window (from the first check-in that added anything under the phase directory to the current check-in), refusing rather than widening when no window resolves
 - REQ-UNDO-02: `--plan` mode MUST identify all commits for a specific plan
 - REQ-UNDO-03: `--last N` mode MUST display recent GSD commits for interactive selection
 - REQ-UNDO-04: System MUST check for dependent phases/plans before reverting
-- REQ-UNDO-05: A confirmation gate MUST be shown before any git revert is executed
+- REQ-UNDO-05: A confirmation gate MUST be shown before any backout is executed
 
 ---
 
@@ -3025,7 +3012,7 @@ dispatch, so running the gates on different models means two dispatches. When th
 differ, `execute-phase` (`gsd-core/workflows/execute-phase/steps/tdd-gate-split-dispatch.md`) dispatches the
 executor for the RED gate only, checks that the RED commit exists, then dispatches it again for GREEN
 and REFACTOR. The second dispatch writes `SUMMARY.md`. A split plan runs in the orchestrator's own
-tree rather than a worktree, because a worktree is removed when its executor returns and GREEN must
+checkout rather than a separate executor checkout, because an executor checkout is removed when its executor returns and GREEN must
 start from the RED commit. Effort is not switched per gate; per-gate effort needs an amendment to
 ADR-443 first. See [Configuration](CONFIGURATION.md#tdd-gate-models-executortdd-red-executortdd-green-refactor).
 
@@ -3072,7 +3059,7 @@ two together): `*.test.*`, `*.spec.*`, `tests/` or `test/` and `__tests__/` dire
 `*_test.go`, `test_*.py`, `*_test.py`, `*_test.exs`, `*_spec.rb` and `*_test.rb`. The gate also
 matches a nested twin of each root-anchored entry (`tests/`, `__tests__/`, `test_*.py`), as the
 router does (#5181). Letter case is ignored on both sides: the router folds case itself and the
-gate passes the list behind git's `:(icase)` pathspec magic, so a RED commit made only of
+gate passes the list behind the `:(icase)` pathspec magic (git's syntax, which `check evaluation-scope` evaluates itself over Fossil's changed-file lists), so a RED commit made only of
 `Tests/foo.rs` or `Foo.TEST.js` is found (#5766).
 
 The upstream parsers (`tap-parser` and `saxes`) ship as reproducible bundles,
@@ -3375,19 +3362,19 @@ No new commands or daemon process — purely a documentation artifact that maps 
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `built_at_commit` | string | Commit SHA the graph was built from |
-| `current_commit` | string | Current `git HEAD` |
-| `commits_behind` | number | How many commits behind HEAD the graph is |
-| `commit_stale` | boolean \| null | `true`=stale, `false`=current, `null`=unavailable (pre-v0.7, non-git) |
+| `built_at_commit` | string | Check-in hash the graph was built from (first 7 characters) |
+| `current_commit` | string | The check-in the Fossil checkout is on (first 7 characters) |
+| `commits_behind` | number | How many check-ins behind the current check-in the graph is |
+| `commit_stale` | boolean \| null | `true`=stale, `false`=current, `null`=unavailable (pre-v0.7, no Fossil checkout, or unreachable check-in) |
 
 **Rendered output (when signal is available):**
 ```
-Source commit: abc1234 (3 commits behind HEAD)
+Source commit: abc1234 (3 check-ins behind current)
 ```
 
-**Security:** `built_at_commit` validated as 4–40 hex chars before reaching `git` — a hostile `graph.json` cannot inject dashed options into argv.
+**Security:** `built_at_commit` validated as 4–64 hex chars (Fossil mixes SHA1 and SHA3 hashes) before reaching `fossil` — a hostile `graph.json` cannot inject dashed options into argv.
 
-**Fallback:** pre-v0.7 graphs and non-git checkouts return `commit_stale: null`; callers fall back to the existing mtime-based `stale` flag. No behavior change for existing users.
+**Fallback:** pre-v0.7 graphs and directories outside a Fossil checkout return `commit_stale: null`; callers fall back to the existing mtime-based `stale` flag. No behavior change for existing users.
 
 **Reference issue:** [#3170](https://github.com/open-gsd/gsd-core/issues/3170)
 
@@ -3464,14 +3451,14 @@ Source commit: abc1234 (3 commits behind HEAD)
 
 **Config key:** `ship.pr_body_sections`
 
-**Purpose:** Add project-specific PRD-style sections to generated PR bodies without editing GSD workflow files.
+**Purpose:** Add project-specific PRD-style sections to the generated ship note (the merge check-in comment; the key keeps its historical `pr_body` name) without editing GSD workflow files.
 
 **Behavior:** Configured sections append after the required `Summary`, `Changes`, `Requirements Addressed`, `Verification`, and `Key Decisions` sections. They can copy from artifact headings, render templates, or fall back to static text.
 
 **Requirements:**
-- REQ-SHIP-SECTIONS-01: Custom sections MUST NOT replace, remove, or reorder required PR sections.
+- REQ-SHIP-SECTIONS-01: Custom sections MUST NOT replace, remove, or reorder required ship-note sections.
 - REQ-SHIP-SECTIONS-02: Unknown template tokens MUST be rejected by config validation.
-- REQ-SHIP-SECTIONS-03: Disabled sections MUST stay in config without appearing in PR output.
+- REQ-SHIP-SECTIONS-03: Disabled sections MUST stay in config without appearing in the ship note.
 
 **Reference:** [Custom PR Body Sections](ship-pr-body-sections.md)
 
@@ -3576,11 +3563,11 @@ explicit reviewer flags -> --all -> review.default_reviewers -> all detected rev
 
 **Command:** `/gsd-complete-milestone`
 
-**Config key:** `git.create_tag`
+**Config key:** `vcs.create_tag`
 
-**Purpose:** Let projects with external release automation complete milestones without creating local git tags.
+**Purpose:** Let projects with external release automation complete milestones without creating Fossil tags.
 
-**Behavior:** `git.create_tag: false` skips milestone tag creation. The workflow still updates milestone artifacts and state.
+**Behavior:** `vcs.create_tag: false` skips milestone tag creation (otherwise the milestone tag is added to the current check-in with `gsd-tools vcs tag`, i.e. `fossil tag add`). The workflow still updates milestone artifacts and state.
 
 **Requirements:**
 - REQ-MILESTONE-TAG-01: Missing config MUST preserve automatic tag creation.
@@ -3790,14 +3777,14 @@ A `test`-tier prohibition may carry an optional, fail-closed `check` descriptor 
 
 **Command:** `gsd capability install | update | remove | list | outdated | disable | enable`
 
-**Purpose:** The user-facing CLI for the ADR-1244 capability ecosystem — install, upgrade, remove, list, check for updates, and toggle GSD capabilities (first-party and third-party overlays) from a registry / git / npm / tarball / local source. Wires the Phase-3/4 lifecycle library (source resolver, install ledger, trust gate) to a command users actually run.
+**Purpose:** The user-facing CLI for the ADR-1244 capability ecosystem — install, upgrade, remove, list, check for updates, and toggle GSD capabilities (first-party and third-party overlays) from a registry / npm / tarball / local source. Wires the Phase-3/4 lifecycle library (source resolver, install ledger, trust gate) to a command users actually run.
 
 **Behavior:**
 - `install <spec> [--integrity sha512-…] [--scope global|project] [--yes] [--shared-file <rel>]…` — resolve (copy-only) → verify integrity / SHA pin → `engines.gsd` gate → disclose executable surfaces → consent (`--yes` grants; without it an executable install aborts after printing the disclosure and writes nothing) → validate → extract → record the ledger.
 - `update [<id> | --all] [--scope] [--yes]` — re-resolve the capability's recorded source and upgrade via atomic stage-then-swap; re-consent when the executable set changed; `--all` reports a per-capability outcome and exits non-zero on any partial failure.
 - `remove <id> [--purge-data] [--scope]` — strip the ledger-recorded files + marker-isolated shared edits; first-party capabilities are rejected (use the product uninstaller).
 - `list [--json]` — first-party + installed overlay capabilities (both scopes) as a JSON array.
-- `outdated [--json] [--scope]` — light remote peek of each installed overlay's recorded source (ADR-1244 D6 per-source matrix: git `ls-remote --tags`, npm `view … version` resolving the highest version matching the recorded range, local re-read; tarball → `manual`, registry → `unknown`) reporting `outdated` / `current` / `pinned` / `manual` / `unknown` per capability. A source pinned to an immutable ref (git `#sha:` or `#tag:`, or an exact npm version) is reported `pinned`. A bare git `#<ref>` is classified at the remote: if it resolves exclusively under `refs/tags/` it is an immutable tag → `pinned`; if it resolves to a mutable branch (or is ambiguous) it is `unknown`. Bounded subprocesses (git ≤30s, npm ≤60s) and a failing peek degrades that row to `unknown` without crashing the command. `--json` for machine output, default for a table.
+- `outdated [--json] [--scope]` — light remote peek of each installed overlay's recorded source (ADR-1244 D6 per-source matrix: npm `view … version` resolving the highest version matching the recorded range, local re-read; tarball → `manual`, registry and git sources recorded before the Fossil port → `unknown`) reporting `outdated` / `current` / `pinned` / `manual` / `unknown` per capability. An exact npm version is reported `pinned`. Failures, timeouts, and unsupported kinds degrade to `unknown` per row, never crashing the command.
 - `disable | enable <id>` — toggle activation state (equivalent to `gsd capability set <id> --off` / `--on`).
 
 **Trust boundary:** install never executes capability code (copy-only staging); executable surfaces require explicit consent; sources are gated by the **project-scoped** `capabilities.strict_known_registries` policy (fail-closed on a malformed/unparseable value); every shared-config write/delete is realpath-confined to the scope root, and a name collision with a user's `mcpServers` entry is never clobbered.
@@ -3864,7 +3851,7 @@ A notation the checker cannot parse or evaluate is a status in `baseline_statuse
 **How it works:**
 - The command is the backtick span before the notation, or the text before the trailing `#` of an `<automated>` command.
 - It runs as direct argv with no shell, from the project root.
-- Only `grep`, and `git` with `grep`, `ls-files`, `rev-parse` or `rev-list`, may run. Anything else is a `disallowed` status and does not run.
+- Only `grep`, and `fossil` with `grep` or `ls`, may run. Anything else is a `disallowed` status and does not run.
 - Each command gets 10 s and 64 KiB of output. A run replays at most 50 commands within 60 s.
 
 **Output:** a `replay` key, `{ head_sha, results, mismatch_count, statuses }`. Results carry the recorded and observed values, never the raw output.
@@ -3912,11 +3899,11 @@ A notation the checker cannot parse or evaluate is a status in `baseline_statuse
 
 ---
 
-### 152. Statusline Token Count & Git Segment
+### 152. Statusline Token Count & Checkout Segment
 
 **Purpose:** Opt-in statusline additions surfacing more session context.
 
-**Behavior:** An absolute token count on the context meter (#2161) and a git branch + working-state segment (#2163), both opt-in. A companion opt-in **compact GSD-state format** condenses the GSD state segment (#2162).
+**Behavior:** An absolute token count on the context meter (#2161) and a Fossil checkout segment (#2163) — the checkout's branch plus compact work-state markers (`trunk+2~1?3`: changes scheduled with `fossil add`/`rm`/`mv` / edited / unmanaged, or `trunk✓` when clean; Fossil has no staging area or upstream branch, so there are no ahead/behind markers) — both opt-in. The segment is enabled with `statusline.show_git: true` (the key predates the Fossil port) and is absent outside a checkout, without `fossil`, or when the bounded `fossil changes` read times out. A companion opt-in **compact GSD-state format** condenses the GSD state segment (#2162).
 
 **Configuration:** `statusline.*`
 
@@ -4032,7 +4019,7 @@ The reason this is a recognizer and not a shell parser is in [Why plan verify co
 
 **Known limits:**
 - Only `cd <literal>` and `npm --prefix <literal>` are recognized. `pushd`, `make -C`, `yarn --cwd`, `pnpm -C`, and `cargo --manifest-path` report `unresolvable`.
-- Verdicts are relative to the *checker's* project root. Under parallel worktree execution the executor's root differs, so a bare ancestor climb (`cd ../..`) and an absolute target outside that root (#4767) are both reported `outside_root` as a warning rather than asserted about — an absolute target is pinned to one checkout, so its existence proves nothing. An absolute path *inside* the checker's root still passes the probe and still misfires under isolation; the planner's root-relative authoring rule and the executor's pre-`<automated>` containment guard cover that case.
+- Verdicts are relative to the *checker's* project root. Under parallel execution in separate Fossil executor checkouts the executor's root differs, so a bare ancestor climb (`cd ../..`) and an absolute target outside that root (#4767) are both reported `outside_root` as a warning rather than asserted about — an absolute target is pinned to one checkout, so its existence proves nothing. An absolute path *inside* the checker's root still passes the probe and still misfires under isolation; the planner's root-relative authoring rule and the executor's pre-`<automated>` containment guard cover that case.
 - `script_missing` is advisory only — this phase may be adding the script — so a genuinely mistyped npm script still reaches the executor.
 
 See [Resolve verify-command path findings](how-to/resolve-verify-command-path-findings.md) and [`gsd-tools check verify-command-paths`](COMMANDS.md#gsd-tools-check-verify-command-paths).
@@ -4045,13 +4032,13 @@ See [Resolve verify-command path findings](how-to/resolve-verify-command-path-fi
 
 **Purpose:** A solo developer returning to a project after time away reads "Phase 4, executing" in `STATE.md` and acts on it — without noticing the codebase has moved 40 commits since that line was written. `/gsd-health` reports this as `W024`, but only if the user thinks to run it. The statusline is the one surface seen continuously without asking (#2734).
 
-**Behavior:** Renders `state ~N commits back` inside the GSD-state segment when `STATE.md` carries a `state_head` stamp (#2573) and `HEAD` is at least `STATE_HEAD_ADVISORY_COMMITS` (20) commits past it. Both statusline formats carry it — the default renderer and the compact `statusline.state_format` one.
+**Behavior:** Renders `state ~N commits back` inside the GSD-state segment when `STATE.md` carries a `state_head` stamp (#2573) and the check-in the Fossil checkout is on is at least `STATE_HEAD_ADVISORY_COMMITS` (20) check-ins past it. Both statusline formats carry it — the default renderer and the compact `statusline.state_format` one.
 
 **The threshold is 20, deliberately not 1.** The reasoning is in [Read the statusline freshness marker](how-to/read-the-statusline-freshness-marker.md).
 
-**It degrades to silence rather than to a wrong answer.** The marker is absent — never "fresh" — when the stamp is malformed, when the project root does not own its `.git` (an enclosing unrelated repo would otherwise answer), in a `planning.sub_repos` workspace (the outer `HEAD` never advances when code lands in children), when history was rewound past the stamp, and when git is unavailable or slow. A freshness claim the project cannot substantiate degrades to *unknown*.
+**It degrades to silence rather than to a wrong answer.** The marker is absent — never "fresh" — when the stamp is malformed, when the project root does not hold its own checkout database (`.fslckout` / `_FOSSIL_`; an enclosing unrelated checkout would otherwise answer), in a `planning.sub_repos` workspace (the outer checkout never advances when code lands in children), when the stamp is not an ancestor of the current check-in, and when `fossil` is unavailable or slow. A freshness claim the project cannot substantiate degrades to *unknown*.
 
-**Cost:** exactly one bounded `git rev-list` call per render, and only when enabled *and* a stamp is present — `rev-list --left-right --count` answers ancestry and distance together, and repo pinning is a filesystem check rather than a subprocess. Disabled (the default) it adds none.
+**Cost:** exactly one bounded `fossil sql` call per render, and only when enabled *and* a stamp is present — the one query answers ancestry and distance together, and repo pinning is a filesystem check rather than a subprocess. Disabled (the default) it adds none.
 
 **A proxy, never a drift measurement.** The count includes commits that touched nothing `STATE.md` describes, and the stamp restamps on every state write — so a low count means "something wrote STATE recently", not "STATE is accurate". Rendered with a `~`; never gate on it.
 
@@ -4141,7 +4128,7 @@ The reason `planning inspect` maps into its own flat schema rather than serializ
 
 The reason the contract does not reuse `planning inspect`'s schema is in [Why the planning read surfaces have separate schemas](explanation/planning-surface-schemas.md#why-the-state-contract-does-not-reuse-planning-inspects-schema).
 
-**It costs up to three bounded git calls per boundary.** Deriving `next` from the smart-entry classifier means inheriting its git signals — `git status --porcelain`, and `git log @{u}..HEAD`. Each is timeout-bounded and swallows every error, so nothing can hang or fail because of it, but a command like `phase add` did not previously touch git at all. "Invisible to the parent command" is exact about exit code and output; it is not a claim about latency.
+**It costs up to two bounded `fossil` calls per boundary.** Deriving `next` from the smart-entry classifier means inheriting its VCS signals — `fossil changes` (the checkout probe and dirty check in one) and a `fossil sql` count of artifacts not yet sent to the remote. Each swallows every error, so nothing can fail because of it, but a command like `phase add` did not previously touch the VCS at all. "Invisible to the parent command" is exact about exit code and output; it is not a claim about latency.
 
 **Known limits:** an empty `phases: []` cannot be told apart from "no `ROADMAP.md`" or "roadmap unreadable" — the `1.0` schema carries no diagnostic channel, and `planning inspect` is the surface that does. `status` is read from the roadmap's Progress-table Status cell by its leading word (prose after it is ignored): `Complete` (also spelled `Completed`) → `complete`, `In Progress` / `Planned` → `in_progress`, and `Not started`, `Deferred` or no recognized word → `pending`. A roadmap phase marked `Deferred` is reported as `pending`, because the roadmap vocabulary has five words and this contract has three values; inventing a fourth wire value would break every existing reader. `phases[]` is not milestone-scoped, so a long-running project lists every phase it has ever had.
 
@@ -4204,8 +4191,8 @@ See [State a failing direction](how-to/state-a-failing-direction.md) and [`gsd-t
 
 **Purpose:** Warns (or optionally blocks) before `/gsd-plan-phase` reuses an existing
 `RESEARCH.md`, `PATTERNS.md`, `VALIDATION.md`, or `SPEC.md` that predates a decision added to the
-phase's `CONTEXT.md` after that artifact was derived from it. Deterministic — compares git commit
-time (falling back to mtime for uncommitted edits), no model call. Sibling to the existing
+phase's `CONTEXT.md` after that artifact was derived from it. Deterministic — compares Fossil check-in
+time (falling back to mtime for uncommitted edits, and for planning docs kept in the Fossil wiki), no model call. Sibling to the existing
 codebase-drift and schema-drift gates in the `drift` capability. Configure with
 `workflow.context_drift_precheck` (on/off) and `workflow.context_drift_action` (`warn`/`block`).
 
@@ -4215,15 +4202,15 @@ codebase-drift and schema-drift gates in the `drift` capability. Configure with
 
 **Command:** `/gsd-complete-milestone`
 
-**Config key:** `git.repo_tagging` (`single` default, `per_repo`)
+**Config key:** `vcs.repo_tagging` (`single` default, `per_repo`)
 
 **Purpose:** A milestone that ships across several independently versioned repositories cannot be described by one `v[X.Y]` tag. A GSD milestone version names planned work in `.planning/`; each repository has its own release version, and some repositories may not be released at all. This feature records what each repository actually released against the milestone ([ADR-3628](adr/3628-milestone-release-mapping.md), epic #3628).
 
-**Behavior:** With `git.repo_tagging: per_repo` and a non-empty `planning.sub_repos`, milestone completion collects one release map entry per repository (status, release, reference, environment, tag choice), checks every requested tag before writing anything, shows one consolidated confirmation, creates the local annotated tags with `milestone release-tags`, and archives the map with `milestone complete --release-map`. No shared tag is created in the current directory on this path. Skipped and unreleased repositories stay in the archived map without receiving a tag.
+**Behavior:** With `vcs.repo_tagging: per_repo` and a non-empty `planning.sub_repos`, milestone completion collects one release map entry per repository (status, release, reference, environment, tag choice), checks every requested tag before writing anything, shows one consolidated confirmation, creates the local annotated tags with `milestone release-tags`, and archives the map with `milestone complete --release-map`. No shared tag is created in the current directory on this path. Skipped and unreleased repositories stay in the archived map without receiving a tag.
 
 **Push:** Nothing is pushed by default. Each repository's tag is a separate confirmation naming the repository, the tag, the remote and its URL; a decline or failed push affects that repository only.
 
-**Compatibility:** `single` keeps the existing step unchanged, and `git.create_tag` keeps its meaning. With `per_repo`, `git.create_tag: false` still records the map and creates no tags. Archives without a map continue to parse.
+**Compatibility:** `single` keeps the existing step unchanged, and `vcs.create_tag` keeps its meaning. With `per_repo`, `vcs.create_tag: false` still records the map and creates no tags. Archives without a map continue to parse.
 
 **Requirements:**
 - REQ-RELEASE-MAP-01: Tags MUST NOT be created before every requested tag has passed preflight.
@@ -4622,7 +4609,7 @@ ADR-3180's frozen `SCOPE` enum. The reasoning is in
 
 **Requirements:**
 - REQ-SECRET-EXEMPT-01: An unconfigured project MUST block exactly as before; the config is read only after a token has already been classified as a secret name.
-- REQ-SECRET-EXEMPT-02: An exemption MUST apply only to a path listed in `hooks.secret_read_exempt` that is committed in `HEAD` as a regular file (mode `100644`/`100755`) and is a regular file in the working tree. An unreadable or unsupported repository (SHA-256, a missing object, a corrupt pack) or a missing `HEAD` MUST leave the file blocked. The check reads `.git` directly — no subprocess, no timer — so the verdict depends only on the repository's bytes.
+- REQ-SECRET-EXEMPT-02: An exemption MUST apply only to a path listed in `hooks.secret_read_exempt` that is committed, as a non-symlink file, in the version the Fossil checkout is on (a file merely `fossil add`ed counts only after its check-in) and is a regular file in the working tree. A missing, unreadable or locked checkout database MUST leave the file blocked. The check reads the checkout database (`.fslckout` / `_FOSSIL_`) read-only — no subprocess, no timer — so the verdict depends only on the database's bytes.
 - REQ-SECRET-EXEMPT-03: Read and Grep `path` MAY resolve a relative path against the session directory; Bash MUST honor an exemption only for an absolute path, because a relative shell word can name a different file after `cd`, in `find -name`, or through `xargs`, and only when every command on the line (after wrapper resolution) is one of `cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `wc`, `diff`, `cmp`, `sort`, `uniq`, `cut`, `nl` or `od`, with no `$( )`, backtick or `<( )` body; any other command withdraws the exemption for the whole line.
 - REQ-SECRET-EXEMPT-04: An exempt operand MUST NOT end the scan: another secret named in the same command is still refused.
 - REQ-SECRET-EXEMPT-05: `config-set` and the guard MUST accept and reject the same entries (absolute, `..`, empty, non-string and directory-shaped entries refused; `\` read as `/`; leading `./` dropped).
@@ -4634,7 +4621,7 @@ ADR-3180's frozen `SCOPE` enum. The reasoning is in
 |---------|------|---------|-------------|
 | `hooks.secret_read_exempt` | array of strings | `[]` | Repo-relative paths of committed files the guard lets agents read. Exact paths only — no globs. See [CONFIGURATION.md](CONFIGURATION.md) and [the how-to](how-to/let-agents-read-a-committed-env-template.md). |
 
-**Known limits:** a Grep `glob` is not widened (use `path`); Bash needs the absolute path; a file must be committed before its exemption applies; the guard vouches for the path, not for working-tree bytes that differ from `HEAD`; an agent with Bash can rewrite local repository state (force-add and commit, `update-ref`) to make a file committed, the same class as the interpreter one-liner gap, so this is a guardrail, not a sandbox; a file inside a submodule cannot be exempted (the submodule's `.git` file is not followed); only the root project config is read.
+**Known limits:** a Grep `glob` is not widened (use `path`); Bash needs the absolute path; a file must be committed before its exemption applies; the guard vouches for the path, not for working-tree bytes that differ from the checked-out version; an agent with Bash can change local repository state (`fossil add --force` and commit) to make a file committed, the same class as the interpreter one-liner gap, so this is a guardrail, not a sandbox; a file inside a nested checkout cannot be exempted (only the checkout enclosing the project root is read); only the root project config is read.
 
 ---
 
@@ -4708,7 +4695,7 @@ default location.
 
 **Command:** `gsd_run lane-evidence-persist <review-path> <suffix> <auto|once>` (block on stdin), `gsd_run lane-evidence-read <review-path>`, `gsd_run lane-evidence-clear <review-path> [--keep-auto]`
 
-**Purpose:** `/gsd-code-review` carries the external-reviewer evidence into the `code-review-fix` workflow's `--auto` re-reviews. The evidence is kept under the temp directory, keyed to the review file, so nothing is written into the project or its git metadata; the three verbs are its single owner.
+**Purpose:** `/gsd-code-review` carries the external-reviewer evidence into the `code-review-fix` workflow's `--auto` re-reviews. The evidence is kept under the temp directory, keyed to the review file, so nothing is written into the project or its Fossil checkout; the three verbs are its single owner.
 
 **Behavior:** a `--fix --auto` `code-review` run persists the block at dispatch (a dispatch with no evidence persists nothing and removes its lane directory; a run without `--fix --auto` persists nothing and keeps its single lane-directory removal in `commit_review`), `code-review-fix` reads it back before each re-review, and both clear it: `code-review` at `check_empty_scope` (any `--fix` run), in `commit_review` (with `--keep-auto`, which keeps an `--auto` state for the fixer loop only when REVIEW.md is valid; otherwise it clears it), and when the reviewer agent fails; `code-review-fix` at every exit after `REVIEW_PATH` is computed. The state is `<suffix>\n<auto|once>\n<block>`, where only a 6-character alphanumeric suffix names a `$TMPDIR/gsd-review-lanes-<suffix>` (`/tmp` when unset, `os.tmpdir()` on Windows) directory. A symlinked or foreign-owned state, a malformed state, a state that is not `auto`, a state whose lane directory is missing, or one idle for 6 hours is not read; a rejected state read prints a warning, and only a usable read refreshes the mtime. Clearing a malformed state removes the state file but keeps the lane directory it may name, because its suffix cannot be trusted. The verbs exit 0 whether or not there was anything to do; non-zero only for a usage error and, for `lane-evidence-persist`, an unreadable stdin block (the lane directory is kept under a `once` state that `commit_review` then clears; `commit_review` also removes the lane directory when a `--fix --auto` run with a valid REVIEW.md finds no readable state, while its shell holds `LANE_RUN_DIR`).
 
@@ -4733,7 +4720,7 @@ default location.
 - `verify schema-drift` reads `files_modified` through the Frontmatter Module: a YAML block sequence and CRLF files now yield their files (#4562); before, only the inline array was seen and such a plan reported no drift.
 - `verify plan-structure` flags a `! grep -q 'LIT' f` negative gate whose literal also appears in the same task `<action>` (#4541).
 - A plan that exists but is empty is read: `verify artifacts` / `verify key-links` exit `66` instead of `File not found`; `verify plan-structure` reports it invalid (`1`).
-- `verify commits` outside a git work tree answers `{"error":"Not a git repository"}` with `69` instead of listing every hash as invalid.
+- `verify commits` outside a Fossil checkout answers `{"error":"Not a Fossil checkout"}` with `69` instead of listing every hash as invalid.
 - `scripts/run-tests.cjs` fails a chunk whose registered tests exceed its reported results, or whose accounting inputs are missing; it no longer drops executed tests under `--test-force-exit` (#4031).
 
 **Known limits:** `checkUiPresence` is a vocabulary check over prose and reads nothing; it stays outside the evidence type. Gates whose accepted-evidence model is narrower than GSD's producers (#4692, #4867, #4957) are out of scope.

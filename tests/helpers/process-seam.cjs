@@ -808,6 +808,15 @@ function resolveInterpreter(interpreter) {
  *   today); pass `'bash'` to run a shell script instead (on win32, Git Bash —
  *   see resolveInterpreter).
  */
+/**
+ * Run fossil through the seam (ADR-XXXX). stdin is closed by the sync seam, so a
+ * password or confirmation prompt reads EOF instead of hanging the test.
+ */
+function runFossil(args, options = {}) {
+  assertArgv(args);
+  return spawnSeamWith('fossil', args, options, args);
+}
+
 function runHook(target, args = [], options = {}) {
   const { interpreter = process.execPath, ...spawnOptions } = options;
   assertArgv(args);
@@ -830,6 +839,7 @@ function runHook(target, args = [], options = {}) {
 module.exports = {
   runNode,
   runGit,
+  runFossil,
   runHook,
   runSeamAsync,
   runGitAsync,

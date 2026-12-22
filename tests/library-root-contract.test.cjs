@@ -18,8 +18,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const fc = require('./helpers/fast-check-setup.cjs');
 
-const { createTempProject, createTempGitProject, cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { createTempProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, headOf, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 const state = require('../gsd-core/bin/lib/state.cjs');
@@ -259,7 +260,6 @@ const MODULES_6937 = Object.fromEntries([
   ["docs", "docs"],
   ["estimateCli", "estimate-cli"],
   ["frontmatter", "frontmatter"],
-  ["gitBaseBranch", "git-base-branch"],
   ["graphify", "graphify"],
   ["gsd2Import", "gsd2-import"],
   ["init", "init"],
@@ -275,6 +275,7 @@ const MODULES_6937 = Object.fromEntries([
   ["template", "template"],
   ["uat", "uat"],
   ["uiFrontendEvidence", "ui-frontend-evidence"],
+  ["vcsDefaultBranch", "vcs-default-branch"],
   ["verify", "verify"],
 ].map(([key, file]) => [key, require(`../gsd-core/bin/lib/${file}.cjs`)]));
 
@@ -323,15 +324,12 @@ const ROWS_6937 = [
   ['frontmatter', 'cmdFrontmatterSet', 0, false],
   ['frontmatter', 'cmdFrontmatterMerge', 0, false],
   ['frontmatter', 'cmdFrontmatterValidate', 0, false],
-  ['gitBaseBranch', 'trySymbolicRef', 0, false],
-  ['gitBaseBranch', 'tryRemoteShow', 0, false],
-  ['gitBaseBranch', 'tryLocalBranch', 0, false],
-  ['gitBaseBranch', 'resolveBaseBranchDiagnostics', 0, false],
-  ['gitBaseBranch', 'resolveBaseBranch', 0, false],
-  ['gitBaseBranch', 'resolveProtectedBranchStatus', 0, false],
-  ['gitBaseBranch', 'gitWorktreeInfoInternal', 0, false],
-  ['gitBaseBranch', 'phaseStartCommit', 0, false],
-  ['gitBaseBranch', 'changedFilesSince', 0, false],
+  ['vcsDefaultBranch', 'resolveBaseBranchDiagnostics', 0, false],
+  ['vcsDefaultBranch', 'resolveBaseBranch', 0, false],
+  ['vcsDefaultBranch', 'resolveProtectedBranchStatus', 0, false],
+  ['vcsDefaultBranch', 'checkoutInfoInternal', 0, false],
+  ['vcsDefaultBranch', 'phaseStartCommit', 0, false],
+  ['vcsDefaultBranch', 'changedFilesSince', 0, false],
   ['graphify', 'execGraphify', 0, false],
   ['graphify', 'graphifyQuery', 0, false],
   ['graphify', 'graphifyDiff', 0, false],
@@ -686,73 +684,80 @@ describe('the library exports of the 2c-3 program take the ProjectContext', () =
     });
   });
 
-  describe('readStateHeadFreshness measures against the context root', () => {
+  describe('readStateHeadFreshness measures against the context root', { skip: skipUnless('fossil') }, () => {
     let repo;
+    let n = 0;
 
     before(() => {
-      repo = createTempGitProject('gsd-6933-git-');
+      repo = createFossilProject({ prefix: 'gsd-6933-fossil-' });
     });
 
     after(() => {
-      cleanup(repo);
+      cleanupFossilProject(repo);
     });
 
+    const inEnv = (fn) => withFossilEnv(repo, fn);
+    const ctxOf = (dir) => inEnv(() => resolveProjectContext(dir));
+    const fresh = (c, stamp) => inEnv(() => state.readStateHeadFreshness(c, stamp));
     function commitAndHead(label) {
-      gitOrThrow(['commit', '--allow-empty', '-m', label], { cwd: repo });
-      return gitOrThrow(['rev-parse', 'HEAD'], { cwd: repo }).trim();
+      n += 1;
+      return commitFiles(repo, label, { [`c${n}.txt`]: `${label}\n` });
     }
 
     test('an absent context is the unknown answer, never fresh', () => {
-      const head = gitOrThrow(['rev-parse', 'HEAD'], { cwd: repo }).trim();
-      const result = state.readStateHeadFreshness(undefined, head);
+      const result = state.readStateHeadFreshness(undefined, headOf(repo));
       assert.equal(result.current_commit, null);
       assert.equal(result.commits_behind, null);
       assert.equal(result.commit_stale, null);
     });
 
-    test('commits_behind tracks HEAD at 0, 1 and 2 commits', () => {
-      const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: repo }).trim();
-      const repoCtx = resolveProjectContext(repo);
-      const at0 = state.readStateHeadFreshness(repoCtx, stamp);
+    test('commits_behind tracks the current check-in at 0, 1 and 2 commits', () => {
+      const stamp = headOf(repo);
+      const repoCtx = ctxOf(repo.dir);
+      const at0 = fresh(repoCtx, stamp);
       assert.equal(at0.commits_behind, 0);
       assert.equal(at0.commit_stale, false);
       commitAndHead('c1');
-      const at1 = state.readStateHeadFreshness(repoCtx, stamp);
+      const at1 = fresh(repoCtx, stamp);
       assert.equal(at1.commits_behind, 1);
       assert.equal(at1.commit_stale, true);
       commitAndHead('c2');
-      const at2 = state.readStateHeadFreshness(repoCtx, stamp);
+      const at2 = fresh(repoCtx, stamp);
       assert.equal(at2.commits_behind, 2);
       assert.equal(at2.commit_stale, true);
     });
 
-    test('a stamp that is not an ancestor of HEAD is unknown, not fresh', () => {
-      const first = gitOrThrow(['rev-parse', 'HEAD'], { cwd: repo }).trim();
+    test('a stamp that is not an ancestor of the current check-in is unknown, not fresh', () => {
+      const first = headOf(repo);
       const second = commitAndHead('divergent-a');
-      gitOrThrow(['reset', '--hard', first], { cwd: repo });
-      const result = state.readStateHeadFreshness(resolveProjectContext(repo), second);
-      assert.equal(result.commits_behind, null);
-      assert.equal(result.commit_stale, null);
+      inEnv(() => require('./helpers/fossil-repo.cjs').fossilOrThrow(repo, ['update', first, '--nosync']));
+      try {
+        const result = fresh(ctxOf(repo.dir), second);
+        assert.equal(result.commits_behind, null);
+        assert.equal(result.commit_stale, null);
+      } finally {
+        require('./helpers/fossil-repo.cjs').fossilOrThrow(repo, ['update', 'trunk', '--nosync']);
+      }
     });
 
-    test('a project that does not own its repo degrades to unknown', () => {
-      const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: repo }).trim();
-      const sub = path.join(repo, 'nested-project');
+    test('a project that does not own its checkout degrades to unknown', () => {
+      const stamp = headOf(repo);
+      const sub = path.join(repo.dir, 'nested-project');
       fs.mkdirSync(path.join(sub, '.planning'), { recursive: true });
-      const subCtx = resolveProjectContext(sub);
+      const subCtx = ctxOf(sub);
       assert.equal(subCtx.projectRoot, sub, 'precondition: the nested project is its own root');
-      const result = state.readStateHeadFreshness(subCtx, stamp);
+      const result = fresh(subCtx, stamp);
       assert.equal(result.current_commit, null);
       assert.equal(result.commit_stale, null);
     });
 
     test('a sub_repos workspace degrades to unknown', () => {
-      const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: repo }).trim();
-      const configPath = path.join(repo, '.planning', 'config.json');
+      const stamp = headOf(repo);
+      const configPath = path.join(repo.dir, '.planning', 'config.json');
       const before = fs.existsSync(configPath) ? fs.readFileSync(configPath, 'utf8') : null;
       fs.writeFileSync(configPath, JSON.stringify({ planning: { sub_repos: ['child'] } }));
       try {
-        const result = state.readStateHeadFreshness(resolveProjectContext(repo), stamp);
+        const result = fresh(ctxOf(repo.dir), stamp);
         assert.equal(result.current_commit, null);
         assert.equal(result.commit_stale, null);
       } finally {

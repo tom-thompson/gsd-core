@@ -21,7 +21,6 @@ const {
   formatGsdStateCompact,
   readGsdState,
   isInstalledAheadOfLatest,
-  GIT_STATUS_TIMEOUT_MS,
 } = require('../hooks/gsd-statusline.js');
 const { cleanup, saveSessionEnv, restoreSessionEnv, clearSessionEnv } = require('./helpers.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
@@ -75,7 +74,7 @@ function contextWindow(fields) {
 
 /**
  * A single hooks/gsd-statusline.js spawn, no fan-out -- the "long-lived
- * status renderer" class (renders context-window percentage, git
+ * status renderer" class (renders context-window percentage, VCS
  * branch/status, active-teams state), a distinct and heavier operation
  * than a trivial CLI query despite this file's own PROBE_TIMEOUT_MS-sized
  * sibling class norm elsewhere in the suite.
@@ -84,14 +83,14 @@ const STATUSLINE_HOOK_TIMEOUT_MS = 4000;
 
 /**
  * The same hooks/gsd-statusline.js hook as STATUSLINE_HOOK_TIMEOUT_MS, but
- * this one test rigs a custom PATH (a git shim directory) and
+ * this one test rigs a custom PATH (a fossil shim directory) and
  * CLAUDE_CONFIG_DIR override -- a heavier setup than the plain invocation,
  * hence the larger pre-existing bound. Coincides numerically with
  * tests/helpers/timeouts.cjs's SCAN_USAGE_ERROR_TIMEOUT_MS and
  * MALFORMED_INPUT_HOOK_TIMEOUT_MS (both 5000ms) but describes neither of
  * those operations -- kept local.
  */
-const STATUSLINE_HOOK_GIT_SHIM_TIMEOUT_MS = 5000;
+const STATUSLINE_HOOK_VCS_SHIM_TIMEOUT_MS = 5000;
 
 // ─── parseStateMd ───────────────────────────────────────────────────────────
 
@@ -2747,20 +2746,24 @@ test('config-set statusline.show_context_tokens yes → rejected', () => {
 }
 
 // ────────────────────────────────────────────────────────────────────────
-// Git segment (statusline.show_git)
+// VCS segment (statusline.show_git) — Fossil checkout state (ADR-XXXX)
 // ────────────────────────────────────────────────────────────────────────
 {
-  const { test, describe } = require('node:test');
+  const { test, describe, before, after } = require('node:test');
   const assert = require('node:assert/strict');
   const fs = require('node:fs');
   const os = require('node:os');
   const path = require('node:path');
   const { runHook: runHookSeam } = require('./helpers/process-seam.cjs');
-  const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+  const { skipUnless } = require('./helpers/bash-probe.cjs');
+  const {
+    createFossilRepo, cleanupFossilRepo, writeFile, commitAll, fossilOrThrow, withFossilEnv,
+  } = require('./helpers/fossil-repo.cjs');
   const { cleanup } = require('./helpers.cjs');
   const statusline = require('../hooks/gsd-statusline.js');
-  const { parseGitStatus, buildGitSegment, readGitStatus, composeStatusline } = statusline;
+  const { parseVcsStatus, buildVcsSegment, readVcsStatus, composeStatusline } = statusline;
   const { VALID_CONFIG_KEYS } = require('../gsd-core/bin/lib/config-schema.cjs');
+  const FOSSIL_SKIP = skipUnless('fossil');
 
   describe('config schema: statusline.show_git', () => {
     test('registers statusline.show_git', () => {
@@ -2771,303 +2774,207 @@ test('config-set statusline.show_context_tokens yes → rejected', () => {
     });
   });
 
-  describe('parseGitStatus', () => {
-    test('returns null for non-string / missing branch header', () => {
-      assert.equal(parseGitStatus(null), null);
-      assert.equal(parseGitStatus(undefined), null);
-      assert.equal(parseGitStatus(''), null);
-      assert.equal(parseGitStatus('? some-file\n'), null);
+  describe('parseVcsStatus', () => {
+    test('returns null for a missing / empty branch or a non-object', () => {
+      assert.equal(parseVcsStatus(null), null);
+      assert.equal(parseVcsStatus(undefined), null);
+      assert.equal(parseVcsStatus(''), null);
+      assert.equal(parseVcsStatus({ branch: null, files: [] }), null);
+      assert.equal(parseVcsStatus({ branch: '', files: [] }), null);
     });
 
-    test('parses a clean, in-sync branch', () => {
-      const text = [
-        '# branch.oid abc123',
-        '# branch.head main',
-        '# branch.upstream origin/main',
-        '# branch.ab +0 -0',
-        '',
-      ].join('\n');
-      assert.deepEqual(parseGitStatus(text), {
-        branch: 'main', ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0,
+    test('a clean checkout counts nothing', () => {
+      assert.deepEqual(parseVcsStatus({ branch: 'trunk', files: [] }), {
+        branch: 'trunk', scheduled: 0, edited: 0, unmanaged: 0,
       });
     });
 
-    test('counts staged, unstaged, untracked, ahead, behind', () => {
-      const text = [
-        '# branch.oid abc123',
-        '# branch.head feat/x',
-        '# branch.upstream origin/feat/x',
-        '# branch.ab +2 -1',
-        '1 M. N... 100644 100644 100644 aaa bbb staged-only.txt',
-        '1 .M N... 100644 100644 100644 aaa bbb unstaged-only.txt',
-        '1 MM N... 100644 100644 100644 aaa bbb both.txt',
-        '2 R. N... 100644 100644 100644 aaa bbb R100 new.txt\told.txt',
-        '? untracked-1.txt',
-        '? untracked-2.txt',
-        '',
-      ].join('\n');
-      assert.deepEqual(parseGitStatus(text), {
-        branch: 'feat/x', ahead: 2, behind: 1, staged: 3, unstaged: 2, untracked: 2,
+    test('scheduled (ADDED/DELETED/RENAMED...), edited and unmanaged (EXTRA) are counted apart', () => {
+      const files = [
+        { status: 'ADDED', path: 'a' },
+        { status: 'ADDED_BY_MERGE', path: 'b' },
+        { status: 'DELETED', path: 'c' },
+        { status: 'RENAMED', path: 'd' },
+        { status: 'EDITED', path: 'e' },
+        { status: 'MISSING', path: 'f' },
+        { status: 'CONFLICT', path: 'g' },
+        { status: 'EXTRA', path: 'h' },
+        { status: 'EXTRA', path: 'i' },
+      ];
+      assert.deepEqual(parseVcsStatus({ branch: 'feat/x', files }), {
+        branch: 'feat/x', scheduled: 4, edited: 3, unmanaged: 2,
       });
     });
 
-    test('counts unmerged (conflict) entries as unstaged', () => {
-      const text = [
-        '# branch.head main',
-        'u UU N... 100644 100644 100644 100644 aaa bbb ccc conflict.txt',
-        '',
-      ].join('\n');
-      const info = parseGitStatus(text);
-      assert.equal(info.unstaged, 1);
-      assert.equal(info.staged, 0);
-    });
-
-    test('detached HEAD passes through as "(detached)"', () => {
-      const text = '# branch.head (detached)\n';
-      assert.equal(parseGitStatus(text).branch, '(detached)');
-    });
-
-    test('no upstream (no branch.ab line) leaves ahead/behind at 0', () => {
-      const text = '# branch.head local-only\n? new.txt\n';
-      const info = parseGitStatus(text);
-      assert.deepEqual([info.ahead, info.behind, info.untracked], [0, 0, 1]);
+    test('malformed file entries are skipped, not thrown on', () => {
+      const info = parseVcsStatus({ branch: 'trunk', files: [null, 7, { status: 5 }, { status: 'EDITED' }] });
+      assert.deepEqual([info.scheduled, info.edited, info.unmanaged], [0, 1, 0]);
+      assert.equal(parseVcsStatus({ branch: 'trunk', files: 'nope' }).edited, 0);
     });
   });
 
-  describe('buildGitSegment', () => {
+  describe('buildVcsSegment', () => {
     const strip = (s) =>
       // eslint-disable-next-line no-control-regex -- stripping ANSI SGR sequences to assert on visible text
       s.replace(/\x1b\[[0-9;]*m/g, '');
 
     test('returns empty string for null info', () => {
-      assert.equal(buildGitSegment(null), '');
-      assert.equal(buildGitSegment({}), '');
+      assert.equal(buildVcsSegment(null), '');
+      assert.equal(buildVcsSegment({}), '');
     });
 
-    test('clean repo renders branch with a check mark', () => {
-      const seg = buildGitSegment({ branch: 'main', ahead: 0, behind: 0, staged: 0, unstaged: 0, untracked: 0 });
-      assert.equal(strip(seg), ' │ main✓');
+    test('clean checkout renders branch with a check mark', () => {
+      const seg = buildVcsSegment({ branch: 'trunk', scheduled: 0, edited: 0, unmanaged: 0 });
+      assert.equal(strip(seg), ' │ trunk✓');
     });
 
-    test('dirty repo renders each nonzero marker in order', () => {
-      const seg = buildGitSegment({ branch: 'feat/x', ahead: 2, behind: 1, staged: 3, unstaged: 2, untracked: 4 });
-      assert.equal(strip(seg), ' │ feat/x+3~2?4↑2↓1');
+    test('dirty checkout renders each nonzero marker in order', () => {
+      const seg = buildVcsSegment({ branch: 'feat/x', scheduled: 3, edited: 2, unmanaged: 4 });
+      assert.equal(strip(seg), ' │ feat/x+3~2?4');
     });
 
     test('omits zero markers', () => {
-      const seg = buildGitSegment({ branch: 'main', ahead: 1, behind: 0, staged: 0, unstaged: 0, untracked: 0 });
-      assert.equal(strip(seg), ' │ main↑1');
+      const seg = buildVcsSegment({ branch: 'trunk', scheduled: 0, edited: 1, unmanaged: 0 });
+      assert.equal(strip(seg), ' │ trunk~1');
     });
   });
 
-  describe('readGitStatus + parseGitStatus against a real repo', () => {
-    function makeGitRepo() {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-seg-'));
-      const run = (args) => gitOrThrow(['-C', dir, ...args], {
-        env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' },
-      });
-      run(['init', '-q', '-b', 'main']);
-      run(['config', 'user.email', 'test@test.invalid']);
-      run(['config', 'user.name', 'Test']);
-      return { dir, run };
-    }
-
-    test('non-repo directory yields null', () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-seg-plain-'));
-      try {
-        assert.equal(parseGitStatus(readGitStatus(dir)), null);
-      } finally {
-        cleanup(dir);
-      }
+  describe('readVcsStatus: injected faults degrade to null (segment absent)', () => {
+    const fakeVcs = (quickStatus) => ({
+      findCheckoutRoot: () => os.tmpdir(),
+      checkoutBranch: () => 'trunk',
+      quickStatus,
     });
 
-    // Deterministic IO-failure injection (repo convention, cf. the fs
-    // monkeypatch in ensure-runtime-build.test.cjs): readGitStatus shares the
-    // one cached child_process module object, so replacing execFileSync here
-    // injects the failure without a real hang or oversized repo.
-    test('maxBuffer overflow degrades to null (segment absent)', () => {
-      const childProcess = require('node:child_process');
-      const original = childProcess.execFileSync;
-      childProcess.execFileSync = () => {
-        const err = new RangeError('stdout maxBuffer length exceeded');
-        err.code = 'ERR_CHILD_PROCESS_STDOUT_MAXBUFFER';
-        throw err;
-      };
-      try {
-        assert.equal(readGitStatus('/tmp'), null);
-      } finally {
-        childProcess.execFileSync = original;
-      }
+    test('a timed-out / indeterminate status read yields null', () => {
+      const vcs = fakeVcs(() => ({ ok: false, indeterminate: true, reason: 'fossil timed out' }));
+      assert.equal(readVcsStatus(os.tmpdir(), { vcs }), null);
     });
 
-    test('spawn timeout degrades to null (segment absent)', () => {
-      const childProcess = require('node:child_process');
-      const original = childProcess.execFileSync;
-      childProcess.execFileSync = () => {
-        const err = new Error('spawnSync git ETIMEDOUT');
-        err.code = 'ETIMEDOUT';
-        err.errno = -110;
-        throw err;
-      };
-      try {
-        assert.equal(readGitStatus('/tmp'), null);
-      } finally {
-        childProcess.execFileSync = original;
-      }
+    test('a throwing library yields null', () => {
+      const vcs = fakeVcs(() => { throw new Error('boom'); });
+      assert.equal(readVcsStatus(os.tmpdir(), { vcs }), null);
     });
 
-    test('fresh repo with an untracked file is counted', () => {
-      const { dir } = makeGitRepo();
-      try {
-        fs.writeFileSync(path.join(dir, 'new.txt'), 'hello');
-        const info = parseGitStatus(readGitStatus(dir));
-        assert.equal(info.branch, 'main');
-        assert.equal(info.untracked, 1);
-        assert.equal(info.staged, 0);
-      } finally {
-        cleanup(dir);
-      }
+    test('no enclosing checkout yields null without a status call', () => {
+      let called = 0;
+      const vcs = { ...fakeVcs(() => { called++; return { ok: true, value: [] }; }), findCheckoutRoot: () => null };
+      assert.equal(readVcsStatus(os.tmpdir(), { vcs }), null);
+      assert.equal(called, 0, 'a non-checkout must not spend a fossil spawn');
     });
 
-    test('staged and committed states are reflected', () => {
-      const { dir, run } = makeGitRepo();
-      try {
-        fs.writeFileSync(path.join(dir, 'a.txt'), '1');
-        run(['add', 'a.txt']);
-        let info = parseGitStatus(readGitStatus(dir));
-        assert.equal(info.staged, 1);
-        run(['commit', '-q', '-m', 'init']);
-        info = parseGitStatus(readGitStatus(dir));
-        assert.deepEqual(
-          [info.staged, info.unstaged, info.untracked], [0, 0, 0]);
-      } finally {
-        cleanup(dir);
-      }
-    });
-
-    // #5048: the statusline spawns `git status` on EVERY render. Left at git's
-    // default, that read refreshes the index and takes an optional
-    // .git/index.lock to write the refreshed copy back, so a purely cosmetic
-    // render becomes a contender for the lock a real `git add`/`git commit`
-    // needs. GIT_OPTIONAL_LOCKS=0 turns off exactly that optional write and
-    // nothing else, so the segment still reports the same state.
-    describe('read-only git spawns opt out of the optional index lock (#5048)', () => {
-      // Deterministic env capture, same monkeypatch seam the two injection
-      // tests above use: readGitStatus shares the one cached child_process
-      // module object, so replacing execFileSync here records the options
-      // object without needing a real repo or a real lock race.
-      function captureGitStatusOptions() {
-        const childProcess = require('node:child_process');
-        const original = childProcess.execFileSync;
-        let captured = null;
-        childProcess.execFileSync = (file, args, options) => {
-          captured = { file, args, options };
-          return '';
-        };
-        try {
-          readGitStatus('/tmp');
-        } finally {
-          childProcess.execFileSync = original;
-        }
-        return captured;
-      }
-
-      test('readGitStatus passes GIT_OPTIONAL_LOCKS=0', () => {
-        const captured = captureGitStatusOptions();
-        assert.ok(captured, 'execFileSync was not called');
-        assert.equal(captured.file, 'git');
-        assert.equal(captured.options.env.GIT_OPTIONAL_LOCKS, '0');
-      });
-
-      test('the env inherits the parent environment, not a bare replacement', () => {
-        // A minimal { GIT_OPTIONAL_LOCKS } would drop PATH, HOME and the user's
-        // git config, breaking the spawn for reasons unrelated to the lock.
-        const captured = captureGitStatusOptions();
-        for (const key of Object.keys(process.env)) {
-          assert.deepEqual(
-            captured.options.env[key], process.env[key],
-            `env must inherit ${key} from the parent process`);
-        }
-      });
-
-      test('the command and its bounds are unchanged', () => {
-        // Only the env may change: a different argv or a dropped timeout /
-        // maxBuffer would be a behavior change smuggled in under this fix.
-        const captured = captureGitStatusOptions();
-        assert.deepEqual(captured.args, ['-C', '/tmp', 'status', '--porcelain=v2', '--branch']);
-        assert.equal(captured.options.encoding, 'utf8');
-        assert.equal(captured.options.timeout, GIT_STATUS_TIMEOUT_MS);
-        assert.equal(captured.options.maxBuffer, 8 * 1024 * 1024);
-        assert.equal(captured.options.windowsHide, true);
-      });
+    test('the status read gets the statusline bound', () => {
+      let seen;
+      const vcs = fakeVcs((dir, deps) => { seen = deps; return { ok: true, value: [] }; });
+      readVcsStatus(os.tmpdir(), { vcs });
+      assert.equal(seen.timeout, statusline.VCS_STATUS_TIMEOUT_MS);
     });
   });
 
-  describe('composeStatusline gitSuffix placement', () => {
-    test('git segment renders after the directory in end layout', () => {
+  describe('readVcsStatus + parseVcsStatus against a real fossil checkout', { skip: FOSSIL_SKIP }, () => {
+    let fx;
+    before(() => { fx = createFossilRepo({ prefix: 'vcs-seg-' }); });
+    after(() => cleanupFossilRepo(fx));
+    const read = () => withFossilEnv(fx, () => parseVcsStatus(readVcsStatus(fx.main)));
+
+    test('a directory outside every checkout yields null', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vcs-seg-plain-'));
+      try {
+        assert.equal(parseVcsStatus(readVcsStatus(dir)), null);
+      } finally {
+        cleanup(dir);
+      }
+    });
+
+    test('a clean checkout on trunk', () => {
+      assert.deepEqual(read(), { branch: 'trunk', scheduled: 0, edited: 0, unmanaged: 0 });
+    });
+
+    test('an unmanaged file, then added (scheduled), then committed', () => {
+      writeFile(fx, 'new.txt', 'hello');
+      assert.equal(read().unmanaged, 1);
+      fossilOrThrow(fx, ['add', 'new.txt']);
+      let info = read();
+      assert.deepEqual([info.scheduled, info.unmanaged], [1, 0]);
+      commitAll(fx, 'add new', ['new.txt']);
+      info = read();
+      assert.deepEqual([info.scheduled, info.edited, info.unmanaged], [0, 0, 0]);
+    });
+
+    test('an edited managed file counts as edited; the branch follows a new branch', () => {
+      writeFile(fx, 'README.md', '# changed\n');
+      assert.equal(read().edited, 1);
+      commitAll(fx, 'on a branch', ['README.md'], { branch: 'feat/x' });
+      assert.deepEqual(read(), { branch: 'feat/x', scheduled: 0, edited: 0, unmanaged: 0 });
+    });
+
+    test('the executor marker file is not reported as unmanaged', () => {
+      fs.writeFileSync(path.join(fx.main, '.gsd-checkout.json'), '{}');
+      try {
+        assert.equal(read().unmanaged, 0);
+      } finally {
+        fs.unlinkSync(path.join(fx.main, '.gsd-checkout.json'));
+      }
+    });
+  });
+
+  describe('composeStatusline vcsSuffix placement', () => {
+    test('VCS segment renders after the directory in end layout', () => {
       const out = composeStatusline({
         model: 'Claude', dirname: 'proj',
-        gitSuffix: ' │ main✓', ctx: ' CTX', lastCmdSuffix: ' │ last: /foo',
+        vcsSuffix: ' │ trunk✓', ctx: ' CTX', lastCmdSuffix: ' │ last: /foo',
       });
       assert.ok(
-        out.includes('proj\x1b[0m │ main✓ CTX │ last: /foo'),
-        `expected dir → git → ctx → last-cmd order; got: ${out}`,
+        out.includes('proj\x1b[0m │ trunk✓ CTX │ last: /foo'),
+        `expected dir → vcs → ctx → last-cmd order; got: ${out}`,
       );
     });
-    test('git segment renders after the directory in front layout', () => {
+    test('VCS segment renders after the directory in front layout', () => {
       const out = composeStatusline({
         model: 'Claude', dirname: 'proj',
-        gitSuffix: ' │ main✓', position: 'front',
+        vcsSuffix: ' │ trunk✓', position: 'front',
       });
-      assert.ok(out.endsWith('proj\x1b[0m │ main✓'), `got: ${out}`);
+      assert.ok(out.endsWith('proj\x1b[0m │ trunk✓'), `got: ${out}`);
     });
-    test('default (no gitSuffix) output is unchanged', () => {
+    test('default (no vcsSuffix) output is unchanged', () => {
       const a = composeStatusline({ model: 'Claude', dirname: 'proj' });
-      const b = composeStatusline({ model: 'Claude', dirname: 'proj', gitSuffix: '' });
+      const b = composeStatusline({ model: 'Claude', dirname: 'proj', vcsSuffix: '' });
       assert.equal(a, b);
     });
   });
 
-  describe('show_git e2e through the hook', () => {
+  describe('show_git e2e through the hook', { skip: FOSSIL_SKIP }, () => {
     const hookPath = path.join(__dirname, '..', 'hooks', 'gsd-statusline.js');
+    let fx;
+    before(() => { fx = createFossilRepo({ prefix: 'vcs-seg-e2e-', commit: false }); });
+    after(() => cleanupFossilRepo(fx));
 
     function runHook(dir) {
       const payload = JSON.stringify({
         model: { display_name: 'Claude' },
         workspace: { current_dir: dir },
-        session_id: `test-git-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        session_id: `test-vcs-${Date.now()}-${Math.random().toString(36).slice(2)}`,
       });
-      const r = runHookSeam(hookPath, [], { input: payload, timeoutMs: STATUSLINE_HOOK_TIMEOUT_MS });
+      const env = { ...process.env, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user };
+      const r = runHookSeam(hookPath, [], { input: payload, env, timeoutMs: STATUSLINE_HOOK_TIMEOUT_MS });
       // eslint-disable-next-line no-control-regex -- stripping ANSI SGR sequences from captured CLI output
       return r.stdout.replace(/\x1b\[[0-9;]*m/g, '');
     }
 
-    test('flag=true renders the branch segment', () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-seg-e2e-'));
-      try {
-        gitOrThrow(['-C', dir, 'init', '-q', '-b', 'main']);
-        fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
-        fs.writeFileSync(
-          path.join(dir, '.planning', 'config.json'),
-          JSON.stringify({ statusline: { show_git: true } }),
-        );
-        const out = runHook(dir);
-        assert.ok(out.includes('│ main'), `expected branch segment; got: ${out}`);
-      } finally {
-        cleanup(dir);
-      }
+    test('default (flag absent) has no VCS segment', () => {
+      fs.mkdirSync(path.join(fx.main, '.planning'), { recursive: true });
+      const out = runHook(fx.main);
+      assert.ok(!out.includes('│ trunk'), `expected no VCS segment; got: ${out}`);
     });
 
-    test('default (flag absent) has no git segment', () => {
-      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'git-seg-e2e-'));
-      try {
-        gitOrThrow(['-C', dir, 'init', '-q', '-b', 'main']);
-        fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
-        const out = runHook(dir);
-        assert.ok(!out.includes('│ main'), `expected no git segment; got: ${out}`);
-      } finally {
-        cleanup(dir);
-      }
+    test('flag=true renders the branch segment', () => {
+      fs.mkdirSync(path.join(fx.main, '.planning'), { recursive: true });
+      fs.writeFileSync(
+        path.join(fx.main, '.planning', 'config.json'),
+        JSON.stringify({ statusline: { show_git: true } }),
+      );
+      const out = runHook(fx.main);
+      assert.ok(out.includes('│ trunk'), `expected branch segment; got: ${out}`);
     });
   });
 }
@@ -3311,51 +3218,48 @@ describe('evaluateUpdateCache lineage guard', () => {
 // Design:      .gsd/phase/feat-2734-statusline-state-freshness/40-design.md
 //
 // This block binds the new hook contract (STATE_HEAD_ADVISORY_COMMITS,
-// isValidStateHeadStamp, parseRevListCounts, deriveStateFreshness,
+// isValidStateHeadStamp, parseDivergenceCounts, deriveStateFreshness,
 // formatStateFreshness, resolveStatuslineOptions, readGsdState's opts arg,
 // parseStateMd's stateHead field, and the renderers' freshness suffix) —
 // none of it is implemented yet, so every test below is expected to fail
 // (or error at call time) until the hook change lands.
 {
+  const { before, after } = require('node:test');
   const {
-    STATE_HEAD_ADVISORY_COMMITS, isValidStateHeadStamp, parseRevListCounts,
-    deriveStateFreshness, formatStateFreshness, resolveStatuslineOptions,
+    STATE_HEAD_ADVISORY_COMMITS, isValidStateHeadStamp, parseDivergenceCounts,
+    deriveStateFreshness, formatStateFreshness, resolveStatuslineOptions, readStateHeadDivergence,
   } = require('../hooks/gsd-statusline.js');
-  const { createTempGitProject, createTempProject } = require('./helpers.cjs');
-  const { gitOrThrow, GIT_FIXTURE_TIMEOUT_MS } = require('./helpers/git-fixture.cjs');
+  const { createTempProject } = require('./helpers.cjs');
   const { runHook: runHookSeam, OUTCOME } = require('./helpers/process-seam.cjs');
-  const childProcess = require('node:child_process');
+  const { skipUnless } = require('./helpers/bash-probe.cjs');
+  const {
+    createFossilRepo, cleanupFossilRepo, writeFile, commitAll, openCheckout, withFossilEnv,
+    FOSSIL_FIXTURE_TIMEOUT_MS,
+  } = require('./helpers/fossil-repo.cjs');
+  // The module object the hook's loadVcs() returns (same require cache entry):
+  // patching its stampDivergence is seen by every in-process render.
+  const vcsLib = require('../gsd-core/bin/lib/vcs.cjs');
+  const FOSSIL_SKIP = skipUnless('fossil');
 
-  // Deterministic IO-failure / fake-response injection (repo convention —
-  // never chmod 0o000, which root bypasses). Lives in a module-level helper,
+  // Deterministic fault / fake-response injection at the hook's one fossil
+  // seam (vcs.stampDivergence). `impl` returns a VcsResult (or throws); a
+  // string "L\tR" is shorthand for a successful answer. Lives in a helper,
   // never inline in a test body, per the repo's no-try/finally-in-tests rule.
-  function withSpawnSpy(impl, body) {
-    const original = childProcess.execFileSync;
+  function withDivergenceSpy(impl, body) {
+    const original = vcsLib.stampDivergence;
     const calls = [];
-    childProcess.execFileSync = (...args) => {
+    vcsLib.stampDivergence = (...args) => {
       calls.push(args);
-      return impl(...args);
+      const out = impl(...args);
+      if (typeof out !== 'string') return out;
+      const [left, right] = out.trim().split('\t').map(Number);
+      return { ok: true, value: { left, right } };
     };
     try {
       body(calls);
     } finally {
-      childProcess.execFileSync = original;
+      vcsLib.stampDivergence = original;
     }
-  }
-
-  // Returns HEAD's sha BEFORE writing n filler commits, so the returned sha
-  // is exactly n commits behind the new HEAD. Unique filenames per call so
-  // multiple commitN() invocations against the same repo (e.g. two branches,
-  // or a re-stamp mid-test) never collide.
-  function commitN(dir, n) {
-    const sha = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-    for (let i = 0; i < n; i++) {
-      const marker = `freshness-filler-${Date.now()}-${Math.random().toString(36).slice(2)}-${i}.txt`;
-      fs.writeFileSync(path.join(dir, marker), String(i));
-      gitOrThrow(['add', '-A'], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-      gitOrThrow(['commit', '-m', `filler ${i}`], { cwd: dir, timeoutMs: GIT_FIXTURE_TIMEOUT_MS });
-    }
-    return sha;
   }
 
   function writeConfig(dir, cfg) {
@@ -3381,76 +3285,93 @@ describe('evaluateUpdateCache lineage guard', () => {
     return content;
   }
 
+  // One shared "ladder" repository: trunk carries LADDER check-ins after the
+  // fixture's initial one, so a stamp exactly n check-ins behind the tip is
+  // behind(n). Tests that need their own config or STATE.md open a second
+  // checkout of the same repository (one spawn) at an explicit version
+  // instead of building another history; the read-only rows use ladder.main.
+  const LADDER = STATE_HEAD_ADVISORY_COMMITS + 2;
+  let ladder;
+  let trunkHashes = [];
+  let checkoutSeq = 0;
+  const behind = (n) => trunkHashes[trunkHashes.length - 1 - n];
+  const tip = () => behind(0);
+  function checkoutAt(version, label) {
+    checkoutSeq += 1;
+    return openCheckout(ladder, `co-${checkoutSeq}-${label}`, version);
+  }
+  const derive = (dir, stamp) => withFossilEnv(ladder, () => deriveStateFreshness(dir, stamp));
+
   describe('gsd-statusline.js: #2734 STATE.md freshness marker', () => {
+    before(() => {
+      if (FOSSIL_SKIP) return;
+      ladder = createFossilRepo({ prefix: 'gsd-freshness-ladder-' });
+      trunkHashes = [];
+      // The initial check-in holding README.md is behind(LADDER).
+      const first = withFossilEnv(ladder, () => vcsLib.headId(ladder.main));
+      trunkHashes.push(first.value);
+      for (let i = 0; i < LADDER; i++) {
+        const rel = `freshness-filler-${i}.txt`;
+        writeFile(ladder, rel, String(i));
+        trunkHashes.push(commitAll(ladder, `filler ${i}`, [rel]));
+      }
+    });
+    after(() => cleanupFossilRepo(ladder));
+
     // ─── rows 1-7: deriveStateFreshness threshold boundary ─────────────────
 
-    describe('deriveStateFreshness: advisory threshold boundary', () => {
-      test('rendersMarkerAtAdvisoryThreshold', (t) => {
-        const dir = createTempGitProject('gsd-freshness-at-threshold-');
-        t.after(() => cleanup(dir));
-        const stamp = commitN(dir, STATE_HEAD_ADVISORY_COMMITS);
-        const ir = deriveStateFreshness(dir, stamp);
+    describe('deriveStateFreshness: advisory threshold boundary', { skip: FOSSIL_SKIP }, () => {
+      test('rendersMarkerAtAdvisoryThreshold', () => {
+        const ir = derive(ladder.main, behind(STATE_HEAD_ADVISORY_COMMITS));
         assert.equal(ir.commits_behind, STATE_HEAD_ADVISORY_COMMITS);
         assert.equal(ir.commit_stale, true);
         assert.equal(formatStateFreshness(ir), `state ~${STATE_HEAD_ADVISORY_COMMITS} commits back`);
       });
 
-      test('omitsMarkerJustBelowThreshold', (t) => {
-        const dir = createTempGitProject('gsd-freshness-below-threshold-');
-        t.after(() => cleanup(dir));
+      test('omitsMarkerJustBelowThreshold', () => {
         const n = STATE_HEAD_ADVISORY_COMMITS - 1;
-        const stamp = commitN(dir, n);
-        const ir = deriveStateFreshness(dir, stamp);
+        const ir = derive(ladder.main, behind(n));
         assert.equal(ir.commits_behind, n);
         assert.equal(formatStateFreshness(ir), '');
       });
 
-      test('rendersMarkerExactlyAtThreshold', (t) => {
-        const dir = createTempGitProject('gsd-freshness-exact-threshold-');
-        t.after(() => cleanup(dir));
-        const stamp = commitN(dir, STATE_HEAD_ADVISORY_COMMITS);
-        const ir = deriveStateFreshness(dir, stamp);
+      test('rendersMarkerExactlyAtThreshold', () => {
+        const stamp = behind(STATE_HEAD_ADVISORY_COMMITS);
+        const ir = derive(ladder.main, stamp);
         assert.equal(ir.state_head, stamp.slice(0, 7));
         assert.equal(ir.commits_behind, STATE_HEAD_ADVISORY_COMMITS);
         assert.notEqual(formatStateFreshness(ir), '');
       });
 
-      test('rendersMarkerJustAboveThreshold', (t) => {
-        const dir = createTempGitProject('gsd-freshness-above-threshold-');
-        t.after(() => cleanup(dir));
+      test('rendersMarkerJustAboveThreshold', () => {
         const n = STATE_HEAD_ADVISORY_COMMITS + 1;
-        const stamp = commitN(dir, n);
-        const ir = deriveStateFreshness(dir, stamp);
+        const ir = derive(ladder.main, behind(n));
         assert.equal(ir.commits_behind, n);
         assert.equal(formatStateFreshness(ir), `state ~${n} commits back`);
       });
 
-      test('omitsMarkerWhenStampIsHead', (t) => {
-        const dir = createTempGitProject('gsd-freshness-stamp-is-head-');
-        t.after(() => cleanup(dir));
-        const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        const ir = deriveStateFreshness(dir, stamp);
+      test('omitsMarkerWhenStampIsHead', () => {
+        const ir = derive(ladder.main, tip());
         assert.equal(ir.commits_behind, 0);
         assert.equal(ir.commit_stale, false);
         assert.equal(formatStateFreshness(ir), '');
       });
 
-      test('omitsMarkerForCommitDocsOffByOne', (t) => {
-        const dir = createTempGitProject('gsd-freshness-off-by-one-');
-        t.after(() => cleanup(dir));
-        const stamp = commitN(dir, 1);
-        const ir = deriveStateFreshness(dir, stamp);
+      test('acceptsAnAbbreviatedStamp', () => {
+        const ir = derive(ladder.main, behind(3).slice(0, 12));
+        assert.equal(ir.commits_behind, 3);
+      });
+
+      test('omitsMarkerForCommitDocsOffByOne', () => {
+        const ir = derive(ladder.main, behind(1));
         assert.equal(ir.commits_behind, 1);
         assert.equal(ir.commit_stale, true);
         assert.equal(formatStateFreshness(ir), '', 'a single commit_docs restamp commit must not alarm');
       });
 
-      test('rendersLargeCountUncapped', (t) => {
-        const dir = createTempGitProject('gsd-freshness-large-count-');
-        t.after(() => cleanup(dir));
-        const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        withSpawnSpy(() => '0\t99999\n', () => {
-          const ir = deriveStateFreshness(dir, stamp);
+      test('rendersLargeCountUncapped', () => {
+        withDivergenceSpy(() => '0\t99999\n', () => {
+          const ir = deriveStateFreshness(ladder.main, tip());
           assert.equal(ir.commits_behind, 99999);
           assert.equal(formatStateFreshness(ir), 'state ~99999 commits back');
         });
@@ -3460,13 +3381,11 @@ describe('evaluateUpdateCache lineage guard', () => {
     // ─── rows 8-10: resolveStatuslineOptions flag gating ───────────────────
 
     describe('resolveStatuslineOptions: show_state_freshness gating', () => {
-      test('omitsMarkerAndSpawnsNothingWhenFlagOff', (t) => {
-        const dir = createTempGitProject('gsd-freshness-flag-off-');
-        t.after(() => cleanup(dir));
-        const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        writeStateHead(dir, stamp);
+      test('omitsMarkerAndSpawnsNothingWhenFlagOff', { skip: FOSSIL_SKIP }, () => {
+        const dir = checkoutAt(tip(), 'flag-off');
+        writeStateHead(dir, tip());
         assert.equal(resolveStatuslineOptions({}).showStateFreshness, false);
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const state = readGsdState(dir);
           assert.equal('freshness' in state, false);
           assert.equal(calls.length, 0);
@@ -3488,39 +3407,36 @@ describe('evaluateUpdateCache lineage guard', () => {
 
     // ─── rows 11-14: stamp-presence guards ──────────────────────────────────
 
-    describe('deriveStateFreshness wiring: stamp-absence guards', () => {
-      test('omitsMarkerWhenStampAbsent', (t) => {
-        const dir = createTempGitProject('gsd-freshness-no-stamp-');
-        t.after(() => cleanup(dir));
+    describe('deriveStateFreshness wiring: stamp-absence guards', { skip: FOSSIL_SKIP }, () => {
+      test('omitsMarkerWhenStampAbsent', () => {
+        const dir = checkoutAt(tip(), 'no-stamp');
         const content = ['---', 'status: executing', '---', '', '# State'].join('\n');
         fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
         fs.writeFileSync(path.join(dir, '.planning', 'STATE.md'), content);
         assert.equal(parseStateMd(content).stateHead, undefined);
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const state = readGsdState(dir, { stateFreshness: true });
           assert.equal(state.freshness, undefined);
           assert.equal(calls.length, 0);
         });
       });
 
-      test('treatsLiteralNullStampAsAbsent', (t) => {
-        const dir = createTempGitProject('gsd-freshness-null-stamp-');
-        t.after(() => cleanup(dir));
+      test('treatsLiteralNullStampAsAbsent', () => {
+        const dir = checkoutAt(tip(), 'null-stamp');
         const content = writeStateHead(dir, 'null');
         assert.equal(parseStateMd(content).stateHead, null);
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const state = readGsdState(dir, { stateFreshness: true });
           assert.equal(state.freshness, undefined);
           assert.equal(calls.length, 0);
         });
       });
 
-      test('treatsEmptyStampAsAbsent', (t) => {
-        const dir = createTempGitProject('gsd-freshness-empty-stamp-');
-        t.after(() => cleanup(dir));
+      test('treatsEmptyStampAsAbsent', () => {
+        const dir = checkoutAt(tip(), 'empty-stamp');
         const content = writeStateHead(dir, '""');
         assert.equal(parseStateMd(content).stateHead, null);
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const state = readGsdState(dir, { stateFreshness: true });
           assert.equal(state.freshness, undefined);
           assert.equal(calls.length, 0);
@@ -3534,6 +3450,7 @@ describe('evaluateUpdateCache lineage guard', () => {
     });
 
     // ─── rows 15-19: hash-fence boundaries ──────────────────────────────────
+    // Fossil mixes SHA1 (40 hex) and SHA3-256 (64 hex) artifact hashes.
 
     describe('isValidStateHeadStamp: hash-fence boundaries', () => {
       test('rejectsStampBelowFenceMinimum', () => {
@@ -3544,12 +3461,16 @@ describe('evaluateUpdateCache lineage guard', () => {
         assert.equal(isValidStateHeadStamp('abcd'), true);
       });
 
-      test('acceptsStampAtFenceMaximum', () => {
+      test('acceptsSha1LengthStamp', () => {
         assert.equal(isValidStateHeadStamp('a'.repeat(40)), true);
       });
 
+      test('acceptsStampAtFenceMaximum', () => {
+        assert.equal(isValidStateHeadStamp('a'.repeat(64)), true);
+      });
+
       test('rejectsStampAboveFenceMaximum', () => {
-        assert.equal(isValidStateHeadStamp('a'.repeat(41)), false);
+        assert.equal(isValidStateHeadStamp('a'.repeat(65)), false);
       });
 
       test('rejectsNonHexStamp', () => {
@@ -3558,93 +3479,79 @@ describe('evaluateUpdateCache lineage guard', () => {
       });
     });
 
-    // ─── rows 20-22: hostile stamps — negative proof (git never invoked) ───
+    // ─── rows 20-22: hostile stamps — negative proof (fossil never invoked) ─
 
-    describe('deriveStateFreshness: hostile stamps never reach git', () => {
-      test('rejectsFlagLookalikeStampBeforeSpawn', (t) => {
-        const dir = createTempGitProject('gsd-freshness-hostile-flag-');
-        t.after(() => cleanup(dir));
-        withSpawnSpy(() => '0\t20\n', (calls) => {
-          const ir = deriveStateFreshness(dir, '--upload-pack=/bin/sh');
+    describe('deriveStateFreshness: hostile stamps never reach fossil', { skip: FOSSIL_SKIP }, () => {
+      test('rejectsFlagLookalikeStampBeforeSpawn', () => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
+          const ir = deriveStateFreshness(ladder.main, '--args=/etc/passwd');
           assert.equal(ir.state_head, null);
           assert.equal(ir.commits_behind, null);
-          assert.equal(calls.length, 0, 'git must never be invoked for a flag-lookalike stamp');
+          assert.equal(calls.length, 0, 'fossil must never be invoked for a flag-lookalike stamp');
         });
       });
 
-      test('rejectsRevisionSyntaxStamp', (t) => {
-        const dir = createTempGitProject('gsd-freshness-hostile-revsyntax-');
-        t.after(() => cleanup(dir));
-        const hostileStamps = ['HEAD', '..', '@{u}', '-'];
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+      test('rejectsSymbolicNameStamp', () => {
+        const hostileStamps = ['current', 'tip', 'trunk', 'prev', '..', '-'];
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           for (const stamp of hostileStamps) {
-            const ir = deriveStateFreshness(dir, stamp);
+            const ir = deriveStateFreshness(ladder.main, stamp);
             assert.equal(ir.state_head, null, `expected state_head null for ${JSON.stringify(stamp)}`);
             assert.equal(ir.commits_behind, null, `expected commits_behind null for ${JSON.stringify(stamp)}`);
           }
-          assert.equal(calls.length, 0, 'git must never be invoked for revision-syntax stamps');
+          assert.equal(calls.length, 0, 'fossil must never be invoked for symbolic-name stamps');
         });
       });
 
-      test('rejectsShellMetacharacterStamp', (t) => {
-        const dir = createTempGitProject('gsd-freshness-hostile-shellmeta-');
-        t.after(() => cleanup(dir));
-        const hostileStamps = ['abcd1234\nrm -rf /', 'abcd1234;rm -rf /', '`touch /tmp/pwned`', '$(touch /tmp/pwned)'];
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+      test('rejectsShellAndSqlMetacharacterStamp', () => {
+        const hostileStamps = [
+          'abcd1234\nrm -rf /', 'abcd1234;rm -rf /', '`touch /tmp/pwned`', '$(touch /tmp/pwned)',
+          "abcd1234' OR 1=1 --", 'abcd1234%',
+        ];
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           for (const stamp of hostileStamps) {
-            const ir = deriveStateFreshness(dir, stamp);
+            const ir = deriveStateFreshness(ladder.main, stamp);
             assert.equal(ir.state_head, null, `expected state_head null for ${JSON.stringify(stamp)}`);
             assert.equal(ir.commits_behind, null, `expected commits_behind null for ${JSON.stringify(stamp)}`);
           }
-          assert.equal(calls.length, 0, 'git must never be invoked for shell-metacharacter stamps');
+          assert.equal(calls.length, 0, 'fossil must never be invoked for metacharacter stamps');
         });
       });
     });
 
     // ─── rows 23-30: ancestry + provenance degradation guards ──────────────
 
-    describe('deriveStateFreshness: ancestry and provenance guards', () => {
-      test('omitsMarkerForUnknownStamp', (t) => {
-        const dir = createTempGitProject('gsd-freshness-unknown-stamp-');
-        t.after(() => cleanup(dir));
-        const ir = deriveStateFreshness(dir, 'deadbeef');
+    describe('deriveStateFreshness: ancestry and provenance guards', { skip: FOSSIL_SKIP }, () => {
+      test('omitsMarkerForUnknownStamp', () => {
+        const ir = derive(ladder.main, 'deadbeef');
         assert.equal(ir.state_head, 'deadbee');
         assert.equal(ir.commits_behind, null);
         assert.equal(ir.commit_stale, null);
       });
 
-      test('omitsMarkerWhenStampIsNotAncestor', (t) => {
-        const dir = createTempGitProject('gsd-freshness-rewind-');
-        t.after(() => cleanup(dir));
-        const preSha = commitN(dir, 3);
-        const advancedSha = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        gitOrThrow(['reset', '--hard', preSha], { cwd: dir });
-        const ir = deriveStateFreshness(dir, advancedSha);
-        assert.equal(ir.state_head, advancedSha.slice(0, 7));
+      test('omitsMarkerWhenStampIsNotAncestor', () => {
+        // A checkout sitting 3 check-ins back, stamped with the tip.
+        const dir = checkoutAt(behind(3), 'rewound');
+        const ir = derive(dir, tip());
+        assert.equal(ir.state_head, tip().slice(0, 7));
         assert.equal(ir.commits_behind, null);
         assert.equal(ir.commit_stale, null);
       });
 
-      test('omitsMarkerForDivergedHistory', (t) => {
-        const dir = createTempGitProject('gsd-freshness-diverge-');
-        t.after(() => cleanup(dir));
-        const originalBranch = gitOrThrow(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: dir }).trim();
-        gitOrThrow(['checkout', '-b', 'gsd-freshness-side'], { cwd: dir });
-        commitN(dir, 2);
-        const divergedStamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        gitOrThrow(['checkout', originalBranch], { cwd: dir });
-        commitN(dir, 2);
-        const ir = deriveStateFreshness(dir, divergedStamp);
+      test('omitsMarkerForDivergedHistory', () => {
+        // A side branch forked 2 back, stamped while the checkout is on trunk's tip.
+        const side = checkoutAt(behind(2), 'side');
+        writeFile(ladder, 'side.txt', 'side', side);
+        const divergedStamp = commitAll(ladder, 'side work', ['side.txt'], { checkout: side, branch: 'gsd-freshness-side' });
+        const ir = derive(ladder.main, divergedStamp);
         assert.equal(ir.commits_behind, null);
         assert.equal(ir.commit_stale, null);
       });
 
-      test('omitsMarkerWhenProjectDoesNotOwnRepo', (t) => {
-        const outerDir = createTempGitProject('gsd-freshness-outer-');
-        t.after(() => cleanup(outerDir));
-        const nestedDir = path.join(outerDir, 'nested-project');
+      test('omitsMarkerWhenProjectDoesNotOwnCheckout', () => {
+        const nestedDir = path.join(ladder.main, 'nested-project');
         fs.mkdirSync(path.join(nestedDir, '.planning'), { recursive: true });
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const ir = deriveStateFreshness(nestedDir, 'abcd1234');
           assert.equal(ir.commits_behind, null);
           assert.equal(ir.commit_stale, null);
@@ -3652,11 +3559,10 @@ describe('evaluateUpdateCache lineage guard', () => {
         });
       });
 
-      test('omitsMarkerInSubReposWorkspace', (t) => {
-        const dir = createTempGitProject('gsd-freshness-subrepos-');
-        t.after(() => cleanup(dir));
+      test('omitsMarkerInSubReposWorkspace', () => {
+        const dir = checkoutAt(tip(), 'subrepos');
         writeConfig(dir, { planning: { sub_repos: ['child-a', 'child-b'] } });
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const ir = deriveStateFreshness(dir, 'abcd1234');
           assert.equal(ir.commits_behind, null);
           assert.equal(ir.commit_stale, null);
@@ -3664,94 +3570,79 @@ describe('evaluateUpdateCache lineage guard', () => {
         });
       });
 
-      test('omitsMarkerForFlatSubReposKey', (t) => {
-        const dir = createTempGitProject('gsd-freshness-subrepos-flat-');
-        t.after(() => cleanup(dir));
+      test('omitsMarkerForFlatSubReposKey', () => {
+        const dir = checkoutAt(tip(), 'subrepos-flat');
         writeConfig(dir, { 'planning.sub_repos': ['child-a'] });
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const ir = deriveStateFreshness(dir, 'abcd1234');
           assert.equal(ir.commits_behind, null);
           assert.equal(calls.length, 0);
         });
       });
 
-      test('allowsMarkerWhenSubReposEmpty', (t) => {
-        const dir = createTempGitProject('gsd-freshness-subrepos-empty-');
-        t.after(() => cleanup(dir));
+      test('allowsMarkerWhenSubReposEmpty', () => {
+        const dir = checkoutAt(tip(), 'subrepos-empty');
         writeConfig(dir, { planning: { sub_repos: [] } });
-        const stamp = commitN(dir, STATE_HEAD_ADVISORY_COMMITS);
-        const ir = deriveStateFreshness(dir, stamp);
+        const ir = derive(dir, behind(STATE_HEAD_ADVISORY_COMMITS));
         assert.equal(ir.commits_behind, STATE_HEAD_ADVISORY_COMMITS);
         assert.equal(formatStateFreshness(ir), `state ~${STATE_HEAD_ADVISORY_COMMITS} commits back`);
       });
 
-      test('ignoresNonArraySubRepos', (t) => {
-        const dir = createTempGitProject('gsd-freshness-subrepos-scalar-');
-        t.after(() => cleanup(dir));
+      test('ignoresNonArraySubRepos', () => {
+        const dir = checkoutAt(tip(), 'subrepos-scalar');
         writeConfig(dir, { planning: { sub_repos: 'child-a' } });
-        const stamp = commitN(dir, STATE_HEAD_ADVISORY_COMMITS);
-        const ir = deriveStateFreshness(dir, stamp);
+        const ir = derive(dir, behind(STATE_HEAD_ADVISORY_COMMITS));
         assert.equal(ir.commits_behind, STATE_HEAD_ADVISORY_COMMITS);
       });
     });
 
     // ─── rows 31-34: IO fault injection ─────────────────────────────────────
 
-    describe('deriveStateFreshness: never throws on git faults', () => {
-      test('degradesWhenGitMissing', (t) => {
-        const dir = createTempGitProject('gsd-freshness-enoent-');
-        t.after(() => cleanup(dir));
-        withSpawnSpy(() => {
-          const err = new Error('spawnSync git ENOENT');
-          err.code = 'ENOENT';
-          throw err;
-        }, () => {
+    describe('deriveStateFreshness: never throws on fossil faults', { skip: FOSSIL_SKIP }, () => {
+      test('degradesWhenFossilMissing', () => {
+        withDivergenceSpy(() => ({ ok: false, indeterminate: true, reason: 'fossil not found' }), () => {
           let ir;
-          assert.doesNotThrow(() => { ir = deriveStateFreshness(dir, 'abcd1234'); });
+          assert.doesNotThrow(() => { ir = deriveStateFreshness(ladder.main, 'abcd1234'); });
           assert.equal(ir.commits_behind, null);
           assert.equal(ir.commit_stale, null);
         });
       });
 
-      test('degradesOnGitTimeout', (t) => {
-        const dir = createTempGitProject('gsd-freshness-timeout-');
-        t.after(() => cleanup(dir));
-        withSpawnSpy(() => {
-          const err = new Error('spawnSync git ETIMEDOUT');
-          err.code = 'ETIMEDOUT';
-          err.errno = -110;
-          throw err;
-        }, () => {
+      test('degradesOnFossilTimeout', () => {
+        withDivergenceSpy(() => ({ ok: false, indeterminate: true, reason: 'fossil timed out' }), () => {
           let ir;
-          assert.doesNotThrow(() => { ir = deriveStateFreshness(dir, 'abcd1234'); });
+          assert.doesNotThrow(() => { ir = deriveStateFreshness(ladder.main, 'abcd1234'); });
           assert.equal(ir.commits_behind, null);
           assert.equal(ir.commit_stale, null);
         });
       });
 
-      test('degradesOnUnparseableRevListOutput', (t) => {
-        const dir = createTempGitProject('gsd-freshness-bad-stdout-');
-        t.after(() => cleanup(dir));
-        assert.equal(parseRevListCounts(null), null);
-        assert.equal(parseRevListCounts(''), null);
-        assert.equal(parseRevListCounts('garbage'), null);
-        assert.equal(parseRevListCounts('1'), null);
-        assert.equal(parseRevListCounts('a\tb'), null);
-        assert.equal(parseRevListCounts('\t'), null);
-        assert.equal(parseRevListCounts('not-a-count\n'), null);
-        withSpawnSpy(() => 'not-a-count\n', () => {
-          const ir = deriveStateFreshness(dir, 'abcd1234');
+      test('degradesOnUnparseableDivergenceOutput', () => {
+        assert.equal(parseDivergenceCounts(null), null);
+        assert.equal(parseDivergenceCounts(''), null);
+        assert.equal(parseDivergenceCounts('garbage'), null);
+        assert.equal(parseDivergenceCounts('1'), null);
+        assert.equal(parseDivergenceCounts('a\tb'), null);
+        assert.equal(parseDivergenceCounts('\t'), null);
+        assert.equal(parseDivergenceCounts('not-a-count\n'), null);
+        withDivergenceSpy(() => ({ ok: true, value: {} }), () => {
+          const ir = deriveStateFreshness(ladder.main, 'abcd1234');
           assert.equal(ir.commits_behind, null);
           assert.equal(ir.commit_stale, null);
         });
       });
 
-      test('neverThrowsFromDerivation', (t) => {
-        const dir = createTempGitProject('gsd-freshness-arbitrary-throw-');
-        t.after(() => cleanup(dir));
-        withSpawnSpy(() => { throw new TypeError('arbitrary failure'); }, () => {
-          assert.doesNotThrow(() => deriveStateFreshness(dir, 'abcd1234'));
+      test('neverThrowsFromDerivation', () => {
+        withDivergenceSpy(() => { throw new TypeError('arbitrary failure'); }, () => {
+          assert.doesNotThrow(() => deriveStateFreshness(ladder.main, 'abcd1234'));
         });
+      });
+
+      test('readStateHeadDivergence passes the statusline bound and degrades a missing library', () => {
+        let seen;
+        const vcs = { stampDivergence: (root, stamp, deps) => { seen = deps; return { ok: true, value: { left: 0, right: 2 } }; } };
+        assert.equal(readStateHeadDivergence(ladder.main, 'abcd1234', { vcs }), '0\t2');
+        assert.equal(seen.timeout, 1500);
       });
     });
 
@@ -3801,24 +3692,21 @@ describe('evaluateUpdateCache lineage guard', () => {
     // ─── row 40: todo-task gate (no wasted spawn while a task is active) ───
 
     describe('runStatusline wiring: todo-task gate', () => {
-      test('skipsFreshnessWorkWhenTodoTaskActive', { skip: process.platform === 'win32' ? 'POSIX-only git shim' : false }, (t) => {
-        const dir = createTempGitProject('gsd-freshness-todo-gate-');
-        t.after(() => cleanup(dir));
+      test('skipsFreshnessWorkWhenTodoTaskActive', { skip: FOSSIL_SKIP || (process.platform === 'win32' ? 'POSIX-only fossil shim' : false) }, (t) => {
+        const dir = checkoutAt(tip(), 'todo-gate');
         writeConfig(dir, { statusline: { show_state_freshness: true } });
-        const stamp = commitN(dir, STATE_HEAD_ADVISORY_COMMITS);
-        writeStateHead(dir, stamp);
+        writeStateHead(dir, behind(STATE_HEAD_ADVISORY_COMMITS));
 
-        // A `git` shim on PATH that appends a line to a marker file on
-        // EVERY invocation and always fails — proves the ONLY way to
-        // detect a spawn across a real subprocess boundary (an in-process
-        // execFileSync monkeypatch can't reach a child node process's own
-        // module cache). Asserting the marker file never exists is a
-        // filesystem fact, not a text match against rendered output.
+        // A `fossil` shim on PATH that appends a line to a marker file on
+        // EVERY invocation and always fails — the only way to detect a spawn
+        // across a real subprocess boundary (an in-process monkeypatch can't
+        // reach a child node process's own module cache). Asserting the marker
+        // file never exists is a filesystem fact, not a text match.
         const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-freshness-shim-'));
         t.after(() => cleanup(shimDir));
-        const marker = path.join(shimDir, 'git-was-invoked');
-        fs.writeFileSync(path.join(shimDir, 'git'), ['#!/bin/sh', `echo invoked >> "${marker}"`, 'exit 1', ''].join('\n'));
-        fs.chmodSync(path.join(shimDir, 'git'), 0o755);
+        const marker = path.join(shimDir, 'fossil-was-invoked');
+        fs.writeFileSync(path.join(shimDir, 'fossil'), ['#!/bin/sh', `echo invoked >> "${marker}"`, 'exit 1', ''].join('\n'));
+        fs.chmodSync(path.join(shimDir, 'fossil'), 0o755);
 
         const claudeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-freshness-todo-claude-'));
         t.after(() => cleanup(claudeDir));
@@ -3839,11 +3727,11 @@ describe('evaluateUpdateCache lineage guard', () => {
         const r = runHookSeam(hookPath, [], {
           input: payload,
           env: { ...process.env, PATH: `${shimDir}${path.delimiter}${process.env.PATH}`, CLAUDE_CONFIG_DIR: claudeDir },
-          timeoutMs: STATUSLINE_HOOK_GIT_SHIM_TIMEOUT_MS,
+          timeoutMs: STATUSLINE_HOOK_VCS_SHIM_TIMEOUT_MS,
         });
         assert.equal(r.outcome, OUTCOME.EXITED, `expected clean exit, got outcome=${r.outcome}`);
         assert.equal(r.exitCode, 0);
-        assert.equal(fs.existsSync(marker), false, 'git must never be invoked while a todo task is active');
+        assert.equal(fs.existsSync(marker), false, 'fossil must never be invoked while a todo task is active');
       });
     });
 
@@ -3881,26 +3769,22 @@ describe('evaluateUpdateCache lineage guard', () => {
     // ─── rows 46-52: independence + parity ──────────────────────────────────
 
     describe('independence + parity', () => {
-      test('defaultCallShapeIsUnchanged', (t) => {
-        const dir = createTempGitProject('gsd-freshness-default-shape-');
-        t.after(() => cleanup(dir));
-        const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        writeStateHead(dir, stamp);
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+      test('defaultCallShapeIsUnchanged', { skip: FOSSIL_SKIP }, () => {
+        const dir = checkoutAt(tip(), 'default-shape');
+        writeStateHead(dir, tip());
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const state = readGsdState(dir);
           assert.equal('freshness' in state, false);
           assert.equal(calls.length, 0);
         });
       });
 
-      test('spendsExactlyOneSpawnPerRender', (t) => {
-        const dir = createTempGitProject('gsd-freshness-spawn-count-');
-        t.after(() => cleanup(dir));
-        const stamp = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        writeStateHead(dir, stamp);
-        withSpawnSpy(() => '0\t20\n', (calls) => {
+      test('spendsExactlyOneSpawnPerRender', { skip: FOSSIL_SKIP }, () => {
+        const dir = checkoutAt(tip(), 'spawn-count');
+        writeStateHead(dir, tip());
+        withDivergenceSpy(() => '0\t20\n', (calls) => {
           const state = readGsdState(dir, { stateFreshness: true });
-          assert.equal(calls.length, 1, `expected exactly one git spawn, got ${calls.length}`);
+          assert.equal(calls.length, 1, `expected exactly one fossil call, got ${calls.length}`);
           assert.equal(state.freshness.commits_behind, 20);
         });
       });
@@ -3910,13 +3794,18 @@ describe('evaluateUpdateCache lineage guard', () => {
         assert.equal(STATE_HEAD_ADVISORY_COMMITS, healthConstant);
       });
 
+      test('checkoutDbNamesMatchTheVcsModule', () => {
+        const { CHECKOUT_DB_NAMES } = require('../hooks/gsd-statusline.js');
+        assert.deepEqual([...CHECKOUT_DB_NAMES].sort(), [...vcsLib.CHECKOUT_DB_NAMES].sort());
+      });
+
       test('fenceAgreesWithStateModule', (t) => {
         const { readStateHeadFreshness } = require('../gsd-core/bin/lib/state.cjs');
         const dir = createTempProject('gsd-freshness-fence-parity-');
         t.after(() => cleanup(dir));
         const candidates = [
-          'abcd', 'abcd1234', 'a'.repeat(40), 'a'.repeat(41), 'abc', 'zzzz', 'g1b2',
-          '', '   ', 'null', '--upload-pack=x', 'HEAD', '..', '@{u}', '-',
+          'abcd', 'abcd1234', 'a'.repeat(40), 'a'.repeat(41), 'a'.repeat(64), 'a'.repeat(65), 'abc', 'zzzz', 'g1b2',
+          '', '   ', 'null', '--args=x', 'current', 'tip', '..', '-',
           'abcd1234\nrm -rf /', 'abcd1234;rm -rf /', '`abcd1234`', '$(abcd1234)', '"abcd1234"',
         ];
         for (const candidate of candidates) {
@@ -3926,54 +3815,30 @@ describe('evaluateUpdateCache lineage guard', () => {
         }
       });
 
-      test('derivationAgreesWithStateModule', (t) => {
+      test('derivationAgreesWithStateModule', { skip: FOSSIL_SKIP }, (t) => {
         const { readStateHeadFreshness } = require('../gsd-core/bin/lib/state.cjs');
 
-        // Registers cleanup for THIS fixture's directory at scheduling time
-        // (captured as a function parameter, not a reused outer `dir`
-        // binding) so a throw partway through the fixture list still tears
-        // down every directory created up to that point.
-        function registerCleanup(fixtureDir) {
-          t.after(() => cleanup(fixtureDir));
+        function assertAgree(dir, stamp, label) {
+          withFossilEnv(ladder, () => {
+            const hookIr = deriveStateFreshness(dir, stamp);
+            const moduleIr = readStateHeadFreshness(resolveProjectContext(dir), stamp);
+            assert.equal(hookIr.state_head, moduleIr.state_head, `${label}: state_head mismatch`);
+            assert.equal(hookIr.commits_behind, moduleIr.commits_behind, `${label}: commits_behind mismatch`);
+            assert.equal(hookIr.commit_stale, moduleIr.commit_stale, `${label}: commit_stale mismatch`);
+          });
         }
 
-        function assertAgree(dir, stamp) {
-          const hookIr = deriveStateFreshness(dir, stamp);
-          const moduleIr = readStateHeadFreshness(resolveProjectContext(dir), stamp);
-          assert.equal(hookIr.state_head, moduleIr.state_head, 'state_head mismatch');
-          assert.equal(hookIr.commits_behind, moduleIr.commits_behind, 'commits_behind mismatch');
-          assert.equal(hookIr.commit_stale, moduleIr.commit_stale, 'commit_stale mismatch');
-        }
+        assertAgree(checkoutAt(tip(), 'parity-ancestor'), behind(5), 'ancestor 5 back');
+        assertAgree(checkoutAt(behind(3), 'parity-rewound'), tip(), 'rewound (non-ancestor)');
+        assertAgree(checkoutAt(tip(), 'parity-invalid'), 'zzzznothex', 'invalid stamp');
 
-        // Ancestor stamp, 5 commits behind.
-        let dir = createTempGitProject('gsd-freshness-parity-ancestor-');
-        registerCleanup(dir);
-        let stamp = commitN(dir, 5);
-        assertAgree(dir, stamp);
+        const plain = createTempProject('gsd-freshness-parity-nocheckout-');
+        t.after(() => cleanup(plain));
+        assertAgree(plain, 'abcd1234', 'no checkout');
 
-        // Rewound (non-ancestor) stamp.
-        dir = createTempGitProject('gsd-freshness-parity-rewound-');
-        registerCleanup(dir);
-        const preSha = commitN(dir, 3);
-        const advancedSha = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-        gitOrThrow(['reset', '--hard', preSha], { cwd: dir });
-        assertAgree(dir, advancedSha);
-
-        // Invalid (non-hex) stamp.
-        dir = createTempGitProject('gsd-freshness-parity-invalid-');
-        registerCleanup(dir);
-        assertAgree(dir, 'zzzznothex');
-
-        // .git-less root.
-        dir = createTempProject('gsd-freshness-parity-nogit-');
-        registerCleanup(dir);
-        assertAgree(dir, 'abcd1234');
-
-        // sub_repos workspace.
-        dir = createTempGitProject('gsd-freshness-parity-subrepos-');
-        registerCleanup(dir);
-        writeConfig(dir, { planning: { sub_repos: ['child-a'] } });
-        assertAgree(dir, 'abcd1234');
+        const sub = checkoutAt(tip(), 'parity-subrepos');
+        writeConfig(sub, { planning: { sub_repos: ['child-a'] } });
+        assertAgree(sub, 'abcd1234', 'sub_repos workspace');
       });
 
       test('bothEntryPointsResolveOptionsIdentically', () => {
@@ -3996,27 +3861,24 @@ describe('evaluateUpdateCache lineage guard', () => {
         assert.deepEqual(flat, nested, 'flat dotted-key and nested config forms must resolve identically');
       });
 
-      test('derivationIsNotMemoizedAcrossRenders', (t) => {
-        const dir = createTempGitProject('gsd-freshness-no-memo-');
-        t.after(() => cleanup(dir));
+      test('derivationIsNotMemoizedAcrossRenders', { skip: FOSSIL_SKIP }, () => {
+        const dir = checkoutAt(tip(), 'no-memo');
         // This row asserts non-memoization, not the timeout degrade: keep the
-        // real git spawn, lift only the hook's 1500 ms production bound so
+        // real fossil call, lift only the hook's 1500 ms production bound so
         // runner load cannot turn its designed `null` into a red (#4850).
-        const realExec = childProcess.execFileSync;
-        const unbounded = (file, args, opts) => realExec(file, args, { ...opts, timeout: GIT_FIXTURE_TIMEOUT_MS });
+        const real = vcsLib.stampDivergence;
+        const unbounded = (cwd, stamp, deps) => real(cwd, stamp, { ...deps, timeout: FOSSIL_FIXTURE_TIMEOUT_MS });
         const read = () => {
           let state;
-          withSpawnSpy(unbounded, () => { state = readGsdState(dir, { stateFreshness: true }); });
+          withFossilEnv(ladder, () => withDivergenceSpy(unbounded, () => { state = readGsdState(dir, { stateFreshness: true }); }));
           return state;
         };
 
-        const stampA = commitN(dir, 5);
-        writeStateHead(dir, stampA);
+        writeStateHead(dir, behind(5));
         const first = read();
         assert.equal(first.freshness.commits_behind, 5);
 
-        const stampB = commitN(dir, 10);
-        writeStateHead(dir, stampB);
+        writeStateHead(dir, behind(10));
         const second = read();
         assert.equal(second.freshness.commits_behind, 10);
         assert.notEqual(first.freshness.commits_behind, second.freshness.commits_behind);

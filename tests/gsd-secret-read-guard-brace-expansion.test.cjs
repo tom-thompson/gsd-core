@@ -717,23 +717,22 @@ describe('gsd-secret-read-guard: past the budget, a word judged as written must 
   });
 });
 
-describe('gsd-secret-read-guard: an exempt file reached through an alternative (#6142, #4432)', () => {
+describe('gsd-secret-read-guard: an exempt file reached through an alternative (#6142, #4432)', { skip: require('./helpers/bash-probe.cjs').skipUnless('fossil') }, () => {
   const fs = require('node:fs');
-  const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-  const { createTempGitProject, cleanup } = require('./helpers.cjs');
+  const { createFossilProject, cleanupFossilProject, commitFiles } = require('./helpers/fossil-project.cjs');
+  let fx;
   let repo;
 
   before(() => {
-    repo = fs.realpathSync(createTempGitProject('gsd-6142-hook-'));
-    fs.writeFileSync(path.join(repo, '.env.production'), 'KEY=CHANGE_ME\n');
-    gitOrThrow(['-c', 'commit.gpgsign=false', 'add', '-f', '.env.production'], { cwd: repo });
-    gitOrThrow(['-c', 'commit.gpgsign=false', '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-m', 'fixture'], { cwd: repo });
+    fx = createFossilProject({ prefix: 'gsd-6142-hook-' });
+    repo = fs.realpathSync(fx.dir);
+    commitFiles(fx, 'fixture', { '.env.production': 'KEY=CHANGE_ME\n' });
     fs.writeFileSync(path.join(repo, '.env'), 'KEY=real\n');
     fs.mkdirSync(path.join(repo, '.planning'), { recursive: true });
     fs.writeFileSync(path.join(repo, '.planning', 'config.json'), JSON.stringify({ hooks: { secret_read_exempt: ['.env.production'] } }));
   });
 
-  after(() => cleanup(repo));
+  after(() => { if (fx) cleanupFossilProject(fx); });
 
   // The directory is single-quoted: on Windows it holds backslashes, which an unquoted word reads as escapes.
   const dir = () => `'${repo}${path.sep}'`;

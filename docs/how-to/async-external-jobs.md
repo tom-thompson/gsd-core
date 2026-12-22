@@ -46,12 +46,14 @@ The command prints the job id, the manifest path, and reminds you the state is
 
 ## 2. Commit the manifest and a handoff
 
-The manifest is durable state — commit it:
+The manifest is durable state. When your planning docs are versioned files (`planning.store: "files"`), check it in, naming the file explicitly (Fossil has no staging area):
 
 ```bash
-git add .planning/async-jobs/<job_id>.json
-git commit -m "chore: externalize plan 3.1 to SLURM job <job_id>"
+fossil add .planning/async-jobs/<job_id>.json
+fossil commit -m "chore: externalize plan 3.1 to SLURM job <job_id>" .planning/async-jobs/<job_id>.json
 ```
+
+With `planning.store: "wiki"`, `.planning/` is a local mirror that Fossil ignores, and only markdown files are pushed to the wiki. The JSON manifest therefore stays on this machine: poll and resume the job from the same checkout.
 
 The executor then returns `external_job_waiting` and **does not** write
 `SUMMARY.md`. `execute-phase` safe-resume, `resume-project`, and `pause-work`

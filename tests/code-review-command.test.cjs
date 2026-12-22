@@ -75,7 +75,9 @@ describe('config template', () => {
 });
 
 describe('ship workflow code_review_command integration', () => {
-  const shipContent = fs.readFileSync(SHIP_MD_PATH, 'utf-8');
+  // The external-review body lives in ship/steps/external-review.md, loaded from ship.md (size budget).
+  const shipContent = fs.readFileSync(SHIP_MD_PATH, 'utf-8')
+    + fs.readFileSync(path.join(path.dirname(SHIP_MD_PATH), 'ship', 'steps', 'external-review.md'), 'utf-8');
 
   test('ship.md contains code_review_command config check', () => {
     assert.ok(
@@ -91,10 +93,10 @@ describe('ship workflow code_review_command integration', () => {
     );
   });
 
-  test('ship.md generates diff against base branch for review', () => {
+  test('ship.md generates the branch diff from its fork point for review', () => {
     assert.ok(
-      shipContent.includes('git diff') && shipContent.includes('BASE_BRANCH'),
-      'ship.md must generate a diff using BASE_BRANCH for the external review'
+      /gsd_run vcs diff --from "\$\{RANGE_BASE\}"/.test(shipContent) && shipContent.includes('vcs merge-base "${BASE_BRANCH}"'),
+      'ship.md must diff the branch against its merge-base with BASE_BRANCH for the external review'
     );
   });
 
@@ -130,10 +132,10 @@ describe('ship workflow code_review_command integration', () => {
     );
   });
 
-  test('ship.md includes diff stats in review prompt', () => {
+  test('ship.md includes the changed-file list in review prompt', () => {
     assert.ok(
-      shipContent.includes('diff --stat') || shipContent.includes('diffstat') || shipContent.includes('--stat'),
-      'ship.md must include diff stats in the review prompt'
+      shipContent.includes('--name-only') && shipContent.includes('${DIFF_STATS}'),
+      'ship.md must include the changed-file list in the review prompt'
     );
   });
 

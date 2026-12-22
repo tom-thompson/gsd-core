@@ -39,7 +39,7 @@ Versões por idioma: [English](../README.md) · [Português (pt-BR)](README.md) 
 ## Referência
 
 - [Comandos](COMMANDS.md) — todos os comandos com flags e exemplos
-- [Configuração](CONFIGURATION.md) — schema completo de configuração, perfis de modelo, estratégias de branching git
+- [Configuração](CONFIGURATION.md) — schema completo de configuração, perfis de modelo, estratégias de branching (`vcs.*`, Fossil), armazenamento de planejamento e tickets
 - [Ferramentas CLI](CLI-TOOLS.md) — API programática `gsd-tools.cjs` para workflows e agentes
 - [Funcionalidades](FEATURES.md) — índice completo de funcionalidades
 - [Inventário](INVENTORY.md) — skills instaladas e mapa de superfície

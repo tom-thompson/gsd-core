@@ -115,7 +115,7 @@ build/
 # #6796: new module (per-session pause store) — emitted artifact, never edited.
 /gsd-core/bin/lib/session-store.cjs
 # #5551: new module (git info/exclude helper) — emitted artifact, never edited.
-/gsd-core/bin/lib/git-info-exclude.cjs
+/gsd-core/bin/lib/vcs-local-ignore.cjs
 # #2657: these two (markdown-table.cjs, write-set.cjs) already had the
 # pattern below since #2248, but stayed tracked because `git rm --cached`
 # was never run — same untracking fix as the seven lines that follow.
@@ -235,10 +235,10 @@ build/
 /gsd-core/bin/lib/install-profiles.cjs
 /gsd-core/bin/lib/intel.cjs
 /gsd-core/bin/lib/installer-migrations.cjs
-/gsd-core/bin/lib/worktree-base-ref.cjs
+/gsd-core/bin/lib/checkout-base-ref.cjs
 /gsd-core/bin/lib/gsd-tool-dir.cjs
 /gsd-core/bin/lib/dispatch-isolation.cjs
-/gsd-core/bin/lib/worktree-safety.cjs
+/gsd-core/bin/lib/checkout-safety.cjs
 /gsd-core/bin/lib/planning-workspace.cjs
 /gsd-core/bin/lib/planning-scope.cjs
 /gsd-core/bin/lib/planning-snapshot.cjs
@@ -250,7 +250,13 @@ build/
 /gsd-core/bin/lib/pattern.cjs
 /gsd-core/bin/lib/text-lines.cjs
 /gsd-core/bin/lib/token-scanner.cjs
-/gsd-core/bin/lib/read-only-git-env.cjs
+/gsd-core/bin/lib/vcs.cjs
+/gsd-core/bin/lib/fossil-tickets.cjs
+/gsd-core/bin/lib/fossil-requirement.cjs
+/gsd-core/bin/lib/planning-store.cjs
+/gsd-core/bin/lib/planning-store-wiki.cjs
+/gsd-core/bin/lib/vcs-cli.cjs
+/gsd-core/bin/lib/vcs-init-project.cjs
 /gsd-core/bin/lib/health-diagnostic-types.cjs
 /gsd-core/bin/lib/health-diagnostic.cjs
 /gsd-core/bin/lib/health-diagnostic-rules/root-existence.cjs
@@ -383,14 +389,13 @@ build/
 /gsd-core/bin/lib/workstream.cjs
 /gsd-core/bin/lib/roadmap.cjs
 /gsd-core/bin/lib/audit.cjs
-/gsd-core/bin/lib/git-base-branch.cjs
-/gsd-core/bin/lib/git-commit-timeout.cjs
+/gsd-core/bin/lib/vcs-default-branch.cjs
+/gsd-core/bin/lib/vcs-commit-timeout.cjs
 /gsd-core/bin/lib/host-runtime-detection.cjs
 /gsd-core/bin/lib/task-content-resolution.cjs
 /gsd-core/bin/lib/tdd-red-evidence.cjs
 /gsd-core/bin/lib/report-parser.cjs
 /gsd-core/bin/lib/tdd-test-files.cjs
-/gsd-core/bin/lib/pr-branch-patterns.cjs
 /gsd-core/bin/lib/undo-commit-selection.cjs
 /gsd-core/bin/lib/criterion-baseline.cjs
 /gsd-core/bin/lib/criterion-replay.cjs

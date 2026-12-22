@@ -104,7 +104,7 @@ const ZONE_TAGS = ['acceptance_criteria', 'automated', 'verify'] as const;
 
 const INTEGER_RE = /^-?\d{1,15}$/;
 const ERROR_RE = /^error:(\d{1,3})$/;
-const REV_RE = /^[0-9a-f]{7,40}$/;
+const REV_RE = /^[0-9a-f]{7,64}$/;
 const HEAD_EXPECT_RE = /^\s*HEAD\s*=\s*(\S+)\s+EXPECT\s*(==|!=|>=|<=|>|<)\s*(\S+?)(?=\s|$)/;
 const OPENER_RE = /\[[ \t]*HEAD[ \t]*=/g;
 const LEGACY_RE = /#[ \t]*baseline[ \t]+at[ \t]+HEAD[ \t]*:/gi;
@@ -201,7 +201,7 @@ export function parseBaselineNotation(inner: string): BaselineParseResult {
     if (REV_RE.test(revMatch[1])) {
       rev = revMatch[1];
     } else {
-      statuses.push({ code: BASELINE_STATUS.BAD_REV, detail: `\`@${revMatch[1].slice(0, 60)}\` is not a 7-40 character lowercase hex sha` });
+      statuses.push({ code: BASELINE_STATUS.BAD_REV, detail: `\`@${revMatch[1].slice(0, 60)}\` is not a 7-64 character lowercase hex hash` });
     }
   }
   const guardMatch = /^GUARD(?=\s|$)/.exec(tail);

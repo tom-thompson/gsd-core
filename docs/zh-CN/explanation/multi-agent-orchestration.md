@@ -102,13 +102,13 @@ Plan 05 (depends: 03, 04) ─── Wave 3  (waits for Wave 2)
 - 接收其负责的特定 `PLAN.md`
 - 接收项目上下文（`PROJECT.md`、`STATE.md`）
 - 接收阶段上下文（`CONTEXT.md`、`RESEARCH.md`，如果可用）
-- 完成时生成原子 git 提交
+- 在自己的 Fossil checkout 中工作，完成时生成原子 Fossil 提交
 - 写入描述构建内容的 `SUMMARY.md`
 
-当一个波次内的所有执行员完成后，编排器对整个波次运行一次
-pre-commit 钩子。执行员使用 `--no-verify` 提交，以防止
-多个智能体并行提交时发生构建锁定争用（例如 Rust 项目中的 Cargo 锁定冲突）。
-因此，钩子每个波次运行一次，而非每次提交运行一次。
+默认情况下，仓库的 before-commit 钩子在每个执行员的每次提交上运行（#2924）。
+只有当项目设置 `workflow.worktree_skip_hooks=true` 明确选择退出时，执行员才使用
+`--no-verify` 提交（以避免多个智能体并行提交时的构建锁定争用，例如 Rust 项目中的 Cargo 锁定冲突），
+此时编排器在每个波次合并完成后，在主 checkout 中用 `fossil hook test` 对钩子统一运行一次。
 
 ### 并行提交安全性
 
@@ -119,9 +119,11 @@ pre-commit 钩子。执行员使用 `--no-verify` 提交，以防止
    两个智能体各自读取文件、修改不同字段、后写入者覆盖先写入者
    更改的读-改-写竞态条件。过期锁（超过 10 秒）会被自动清除。
 
-2. **每波次运行钩子** — 每个执行员独立运行 pre-commit 钩子
-   （这可能在共享构建工件上引发文件级争用），编排器在
-   每个波次完成后运行一次 `git hook run pre-commit`。
+2. **独立 checkout 与串行合并** — 每个执行员在各自的 Fossil checkout
+   （`gsd-tools checkout create`，分支 `gsd/<phase>-<plan>`）中工作，
+   合并回 trunk 的操作在规划锁下串行执行（`checkout merge`）。
+   若启用了 `workflow.worktree_skip_hooks`，编排器在每个波次完成后
+   运行一次 `fossil hook test` 验证 before-commit 钩子。
 
 ---
 

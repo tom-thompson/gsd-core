@@ -159,7 +159,7 @@ import contextComposer = require('./context-composer.cjs');
  * section — the fallow config-gate resolver, previously re-derived inside
  * the section body itself, is hoisted into `cmdInitCodeReview` and exposed
  * as top-level `fallow_*` init-bundle fields), and `state:git-create-tag`
- * (`git-tag` section — the `git.create_tag` config-gate resolver is hoisted
+ * (`git-tag` section — the `vcs.create_tag` config-gate resolver is hoisted
  * into `cmdInitCompleteMilestone`).
  *
  * A still further #2994 widening (epic #1671 Phase 6.3) adds 1 entry

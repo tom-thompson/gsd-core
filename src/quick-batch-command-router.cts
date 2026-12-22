@@ -310,17 +310,17 @@ function routeQuickBatchCommand({ args, cwd, raw, error, _quickBatch, _quickBatc
         const detail = argValue(args, '--detail');
         output(dispatch.routeMergeOutcome(detail !== undefined ? { kind, detail } : { kind }), raw);
       },
-      // `quick-batch cleanup-entry --agent-id <id|null> --worktree-path <p> --branch <b> --expected-base <b> [--allowed-bases <json-array>] --plan-content <text>`
+      // `quick-batch cleanup-entry --agent-id <id|null> --checkout-path <p> --branch <b> --expected-base <b> [--allowed-bases <json-array>] --plan-content <text>`
       'cleanup-entry': () => {
         const agentIdRaw = argValue(args, '--agent-id');
-        const worktreePath = argValue(args, '--worktree-path');
+        const checkoutPath = argValue(args, '--checkout-path');
         const branch = argValue(args, '--branch');
         const expectedBase = argValue(args, '--expected-base');
         const planContent = argValue(args, '--plan-content');
-        if (!worktreePath || !branch || !expectedBase || planContent === undefined) {
+        if (!checkoutPath || !branch || !expectedBase || planContent === undefined) {
           return makeInvalidArgs(
-            '--worktree-path/--branch/--expected-base/--plan-content',
-            'Usage: gsd-tools quick-batch cleanup-entry --worktree-path <p> --branch <b> --expected-base <b> --plan-content <text> [--agent-id <id>] [--allowed-bases <json-array>]',
+            '--checkout-path/--branch/--expected-base/--plan-content',
+            'Usage: gsd-tools quick-batch cleanup-entry --checkout-path <p> --branch <b> --expected-base <b> --plan-content <text> [--agent-id <id>] [--allowed-bases <json-array>]',
             ERROR_REASON.USAGE,
           );
         }
@@ -333,7 +333,7 @@ function routeQuickBatchCommand({ args, cwd, raw, error, _quickBatch, _quickBatc
         }
         output(dispatch.buildCleanupManifestEntry({
           agentId: agentIdRaw ?? null,
-          worktreePath,
+          checkoutPath,
           branch,
           expectedBase,
           allowedBases,

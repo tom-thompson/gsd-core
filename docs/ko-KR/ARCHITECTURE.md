@@ -88,7 +88,7 @@ GSD Core는 사용자와 AI 코딩 에이전트(Claude Code, Kimi CLI, OpenCode,
 
 - 컨텍스트 리셋(`/clear`) 이후에도 상태가 유지된다
 - 사람과 에이전트 모두 상태를 확인할 수 있다
-- 팀 가시성을 위해 git에 커밋할 수 있다
+- 팀 가시성을 위해 Fossil 위키에 저장하거나(`planning.store: "wiki"`, `.planning/`은 로컬 미러) Fossil에 커밋할 수 있다(`"files"`)
 
 ### 4. 부재 = 활성화
 
@@ -179,7 +179,8 @@ GSD Core는 사용자와 AI 코딩 에이전트(Claude Code, Kimi CLI, OpenCode,
 - `verification-patterns.md` — 다양한 결과물 유형 검증 방법
 - `verification-overrides.md` — 결과물별 검증 재정의 규칙
 - `planning-config.md` — 전체 config 스키마 및 동작
-- `git-integration.md` — git 커밋, 브랜칭, 이력 패턴
+- `git-integration.md` — Fossil 커밋, 브랜칭, 이력 패턴 (파일명은 역사적 이름 유지)
+- `ticketing.md` — Fossil 티켓 스키마, 상태, `clanker` 담당자 가이드라인
 - `git-planning-commit.md` — 계획 디렉터리 커밋 컨벤션
 - `questioning.md` — 프로젝트 초기화를 위한 꿈 추출 철학
 - `tdd.md` — 테스트 주도 개발 통합 패턴
@@ -250,6 +251,7 @@ GSD 워크플로우에 thinking 클래스 모델(o3, o4-mini, Gemini 2.5 Pro)을
 | `gsd-session-state.sh` | `SessionStart` | 쉘 기반 런타임을 위한 세션 상태 추적 |
 | `gsd-validate-commit.sh` | `PreToolUse` | 컨벤셔널 커밋 시행을 위한 커밋 검증 |
 | `gsd-phase-boundary.sh` | `PostToolUse` | 워크플로우 전환을 위한 단계 경계 감지 |
+| `gsd-planning-wiki-sync.js` | `SessionStart` / `PostToolUse` | `planning.store: "wiki"`일 때 세션 시작 시 위키에서 `.planning/` 미러를 채우고, `.planning/` 아래의 각 Write/Edit를 해당 Fossil 위키 페이지(`GSD/<path>`)로 푸시 |
 
 권위 있는 11개 훅 목록은 [`docs/INVENTORY.md`](INVENTORY.md#훅)를 참조하라.
 
@@ -366,7 +368,7 @@ CJS 명령어 패밀리 라우터는 `CommandRoutingHub`를 통해 디스패치�
 
 같은 웨이브 내에서 여러 실행기가 실행될 때 두 가지 메커니즘이 충돌을 방지한다:
 
-1. `--no-verify` 커밋 — 병렬 에이전트는 사전 커밋 훅을 건너뛴다 (빌드 잠금 경합을 유발할 수 있음, 예: Rust 프로젝트의 cargo lock 충돌). 오케스트레이터는 각 웨이브 완료 후 `git hook run pre-commit`을 한 번 실행한다.
+1. **체크아웃 격리와 커밋 훅** — 병렬 실행기는 같은 저장소 파일의 별도 Fossil 체크아웃(`gsd-tools checkout create`, 브랜치 `gsd/<phase>-<plan>`)에서 작업하고, trunk로의 병합(`checkout merge`)은 계획 잠금 아래에서 순차 처리된다. 실행기는 기본적으로 before-commit 훅을 그대로 실행한다. 프로젝트가 `workflow.worktree_skip_hooks=true`로 옵트아웃한 경우(빌드 잠금 경합, 예: Rust 프로젝트의 cargo lock 충돌) 실행기는 `--no-verify`로 커밋하고, 오케스트레이터는 각 웨이브 완료 후 메인 체크아웃에서 `fossil hook test`로 before-commit 훅을 한 번 실행한다.
 2. **STATE.md 파일 잠금** — 모든 `writeStateMd()` 호출은 lockfile 기반 상호 배제를 사용한다(`STATE.md.lock`, `O_EXCL` 원자적 생성). 이는 두 에이전트가 STATE.md를 읽고 서로 다른 필드를 수정하면 마지막 작성자가 다른 에이전트의 변경 사항을 덮어쓰는 읽기-수정-쓰기 경합 조건을 방지한다. 오래된 잠금 감지(10초 타임아웃)와 지터를 포함한 스핀 대기가 포함된다.
 
 ---
@@ -547,7 +549,7 @@ UI-SPEC.md (단계별) ───────────────────
 │   ├── *.md                # 활성 세션
 │   ├── resolved/           # 보관된 세션
 │   └── knowledge-base.md   # 영구 디버그 학습 내용
-├── ui-reviews/             # /gsd-ui-review의 스크린샷 (gitignored)
+├── ui-reviews/             # /gsd-ui-review의 스크린샷 (Fossil ignore-glob으로 제외)
 └── continue-here.md        # 컨텍스트 핸드오프 (pause-work에서)
 ```
 

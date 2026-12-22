@@ -77,19 +77,19 @@ v1.40 中，六个命名空间路由器作为第一阶段入口点随附发布�
 |------|-------------|
 | `--new` | 创建新工作区（与 `--name`、`--repos` 等配合使用） |
 | `--list` | 列出活动的 GSD 工作区及其状态 |
-| `--remove <name>` | 移除工作区并清理 git 工作树 |
+| `--remove <name>` | 移除工作区并关闭其 Fossil checkout（`fossil close`） |
 | `--name <name>` | 工作区名称（与 `--new` 配合使用） |
 | `--repos repo1,repo2` | 逗号分隔的仓库路径或名称（与 `--new` 配合使用） |
 | `--path /target` | 目标目录（默认：`~/gsd-workspaces/<name>`） |
-| `--strategy worktree\|clone` | 复制策略（默认：`worktree`） |
+| `--strategy worktree\|clone` | 复制策略（默认：`worktree`，即对同一仓库文件再执行一次 `fossil open`；`clone` 为 `fossil clone` 的独立仓库文件。策略名沿用历史名称） |
 | `--branch <name>` | 要检出的分支（默认：`workspace/<name>`） |
 | `--auto` | 跳过交互式问题 |
 
 **使用场景：**
 - 多仓库：在隔离的 GSD 状态下处理仓库子集
-- 功能隔离：`--repos .` 为当前仓库创建工作树
+- 功能隔离：`--repos .` 为当前仓库创建一个额外的 Fossil checkout
 
-**产出：** `WORKSPACE.md`、`.planning/`、仓库副本（工作树或克隆）
+**产出：** `WORKSPACE.md`、`.planning/`、仓库副本（Fossil checkout 或克隆）
 
 ```bash
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
@@ -259,7 +259,7 @@ v1.40 中，六个命名空间路由器作为第一阶段入口点随附发布�
 | `--no-cross-ai` | 否 | 即使配置中启用了跨 AI 也强制本地执行 |
 
 **前提条件：** 阶段已有 PLAN.md 文件
-**产出：** 每个计划的 `{phase}-{N}-SUMMARY.md`、git 提交，以及阶段完全完成时的 `{phase}-VERIFICATION.md`
+**产出：** 每个计划的 `{phase}-{N}-SUMMARY.md`、Fossil 提交，以及阶段完全完成时的 `{phase}-VERIFICATION.md`
 
 **包安装失败（v1.42.1）：** 如果计划的安装步骤失败，执行器会显示 `checkpoint:human-verify` 并停止。它不会自动安装名称相似的替代包。这是有意为之的 — 静默替换包名是 slopsquatting 传播的方式。在注册表页面验证包后再响应检查点。
 
@@ -294,22 +294,22 @@ v1.40 中，六个命名空间路由器作为第一阶段入口点随附发布�
 
 ### `/gsd-ship`
 
-从已完成的阶段工作创建带自动生成正文的 PR。
+把已验证的阶段工作发布到 Fossil 仓库：显式列出文件提交剩余内容，可选审查，把工作分支合并到默认分支（`trunk`），运行 `fossil sync`，并把发布记录到阶段工单上。
 
 | 参数 | 必填 | 描述 |
 |----------|----------|-------------|
 | `N` | 否 | 阶段编号或里程碑版本（例如 `4` 或 `v1.0`） |
-| `--draft` | 否 | 创建为草稿 PR |
 
-**前提条件：** 阶段已验证（`/gsd-verify-work` 通过），`gh` CLI 已安装并完成身份验证
-**产出：** 带有规划产物丰富正文的 GitHub PR，STATE.md 已更新
+**前提条件：** 阶段已验证（`/gsd-verify-work` 通过），已安装 `jq`，ROADMAP.md 中阶段已记录为完成
+**产出：** `trunk` 上的一个合并签入（其注释即发布说明）、配置了远程时的一次 `fossil sync`、已更新的阶段工单（使用工单时）、已更新的 STATE.md
+
+使用 `branching_strategy: none` 时工作已经在 `trunk` 上，发布即为提交 + 同步。Fossil 没有拉取请求：审查发生在合并之前（自审，或暂停并同步分支给队友审查）。`gsd-pr-branch` 已退役。
 
 ```bash
 /gsd-ship 4                         # 发布阶段 4
-/gsd-ship 4 --draft                 # 作为草稿 PR 发布
 ```
 
-**PR 正文包含：**
+**发布说明包含：**
 - ROADMAP.md 中的阶段目标
 - SUMMARY.md 文件中的变更摘要
 - 已解决的需求（REQ-IDs）
@@ -317,7 +317,7 @@ v1.40 中，六个命名空间路由器作为第一阶段入口点随附发布�
 - 关键决策
 - 来自 `ship.pr_body_sections` 的可选配置 PRD 风格章节
 
-自定义 PR 正文章节的入门指南、示例和验证规则，请参阅[自定义 PR 正文章节](../ship-pr-body-sections.md)。
+自定义发布说明章节（配置键沿用历史名称 `ship.pr_body_sections`）的入门指南、示例和验证规则，请参阅[自定义 PR 正文章节](../ship-pr-body-sections.md)。
 
 ---
 
@@ -372,7 +372,7 @@ v1.40 中，六个命名空间路由器作为第一阶段入口点随附发布�
 归档里程碑，标记发布版本。
 
 **前提条件：** 建议先完成里程碑审计
-**产出：** `MILESTONES.md` 条目，git 标签
+**产出：** `MILESTONES.md` 条目，Fossil 标签（`fossil tag add`）
 
 ```bash
 /gsd-complete-milestone
@@ -626,7 +626,7 @@ ROADMAP.md 中阶段的 CRUD 操作 — 通过单一合并命令添加、插入�
 
 ### `/gsd-undo`
 
-安全 git 回退 — 使用阶段清单并通过依赖检查和确认门回滚 GSD 阶段或计划提交。
+安全 Fossil 回退 — 通过 `fossil merge --backout` 把 GSD 阶段或计划的签入撤销为一个新的签入，带依赖检查和确认门。历史永不重写。
 
 | 标志 | 必填 | 描述 |
 |------|----------|-------------|
@@ -817,9 +817,9 @@ ROADMAP.md 中阶段的 CRUD 操作 — 通过单一合并命令添加、插入�
 
 ### `/gsd-cleanup`
 
-归档已完成里程碑中积累的阶段目录，并删除上游已删除的本地分支。
+归档已完成里程碑中积累的阶段目录，并关闭已合并到默认分支的执行器分支（`gsd/*`）。
 
-**行为：** 呈现要归档的阶段目录的演练摘要（从 `.planning/phases/` 移至 `.planning/milestones/v{X.Y}-phases/`）和上游已删除的本地分支（通过 `git fetch --prune` 删除）。写入任何变更前需要确认。当前检出的分支永远不会被删除。
+**行为：** 呈现要归档的阶段目录的演练摘要（从 `.planning/phases/` 移至 `.planning/milestones/v{X.Y}-phases/`）以及末端已是默认分支祖先的打开的 `gsd/*` 分支。写入任何变更前需要确认。确认的分支会被**关闭**（`fossil branch close`），而不是删除，其签入保留在仓库中；仍有执行器 checkout 的分支通过移除该 checkout 来关闭（`gsd-tools checkout remove --close-branch`，有未提交工作时拒绝）。关闭时会再次检查合并状态。默认分支和当前检出的分支永远不会被关闭。
 
 ```bash
 /gsd-cleanup
@@ -889,12 +889,12 @@ ROADMAP.md 中阶段的 CRUD 操作 — 通过单一合并命令添加、插入�
 **产出：** `.planning/forensics/report-{timestamp}.md`
 
 **调查内容包括：**
-- Git 历史分析（最近提交、卡滞模式、时间间隔）
+- Fossil 历史分析（最近签入、卡滞模式、时间间隔）
 - 产物完整性（已完成阶段的预期文件）
 - STATE.md 异常和会话历史
 - 未提交的工作、冲突、废弃的变更
 - 至少检查 4 种异常类型（卡滞循环、缺失产物、废弃工作、崩溃/中断）
-- 如果发现可操作的结果，提供创建 GitHub issue 的选项
+- 如果发现可操作的结果，提供向 GSD Core 项目创建 GitHub issue 的选项（GSD Core 自身托管在 GitHub 上）
 
 ```bash
 /gsd-forensics                              # 交互式 — 提示输入问题
@@ -974,7 +974,7 @@ ROADMAP.md 中阶段的 CRUD 操作 — 通过单一合并命令添加、插入�
 
 - **规划** — 研究、计划检查器、模式映射器、Nyquist、UI 阶段、UI 关卡、AI 阶段
 - **执行** — 验证器、TDD 模式、代码审查、代码审查深度 _（条件性 — 仅在代码审查开启时）_、UI 审查
-- **文档与输出** — 提交文档、跳过讨论、工作树
+- **文档与输出** — 提交文档、跳过讨论、执行器 checkout 隔离（`workflow.use_worktrees`）
 - **功能** — Intel、Graphify
 - **模型与流水线** — 模型配置、自动推进、分支
 - **杂项** — 上下文警告、研究问题
@@ -1004,7 +1004,7 @@ ROADMAP.md 中阶段的 CRUD 操作 — 通过单一合并命令添加、插入�
 | 执行调优 | `workflow.node_repair`、`workflow.node_repair_budget`、`workflow.auto_prune_state` |
 | 讨论调优 | `workflow.max_discuss_passes` |
 | 跨 AI 执行 | `workflow.cross_ai_execution`、`workflow.cross_ai_command`、`workflow.cross_ai_timeout` |
-| Git 定制 | `git.base_branch`、`git.phase_branch_template`、`git.milestone_branch_template` |
+| 版本控制定制 | `vcs.base_branch`、`vcs.phase_branch_template`、`vcs.milestone_branch_template` |
 | 运行时 / 输出 | `response_language`、`context_window`、`search_gitignored`、`graphify.build_timeout` |
 
 所有答案通过 `gsd-tools query config-set` 合并，保留不相关的键。API 密钥在所有输出中以掩码显示（`****<last-4>`）。
@@ -1163,12 +1163,12 @@ node gsd-tools.cjs intel api-surface              # 渲染 api-map.json → API-
 |----------|----------|-------------|
 | `N` | **是** | 要审查的阶段编号（例如 `2` 或 `02`） |
 | `--depth=quick\|standard\|deep` | 否 | 审查深度级别。同时覆盖 `workflow.code_review_depth` 和任何匹配的 `workflow.code_review_depth_overrides` 路径规则——该标志始终优先。`quick`：仅模式匹配（约 2 分钟）。`standard`：按文件分析，含特定语言检查（约 5-15 分钟，默认）。`deep`：跨文件分析，包括导入图和调用链（约 15-30 分钟） |
-| `--files file1,file2,...` | 否 | 显式逗号分隔的文件列表；完全跳过 SUMMARY/git 范围界定 |
+| `--files file1,file2,...` | 否 | 显式逗号分隔的文件列表；完全跳过 SUMMARY/VCS diff 范围界定 |
 | `--fix` | 否 | 审查后自动修复问题 — 读取 REVIEW.md，生成修复代理，原子性地提交每个修复 |
 | `--fix --all` | 否 | 将 Info 级别的发现纳入修复范围（默认：仅 Critical + Warning） |
 | `--fix --auto` | 否 | 修复 + 重新审查迭代循环，最多 3 次迭代 |
 
-**前提条件：** 阶段已被执行且有 SUMMARY.md 或 git 历史
+**前提条件：** 阶段已被执行且有 SUMMARY.md 或 Fossil 历史
 **产出：** `{phase}-REVIEW.md`，包含按严重性分类的发现；使用 `--fix` 时产出 `{phase}-REVIEW-FIX.md`
 **生成：** `gsd-code-reviewer` 代理；使用 `--fix` 时生成 `gsd-code-fixer` 代理
 
@@ -1222,7 +1222,7 @@ node gsd-tools.cjs intel api-surface              # 渲染 api-map.json → API-
 
 ```bash
 /gsd-fast "fix typo in README"
-/gsd-fast "add .env to gitignore"
+/gsd-fast "add .env to the fossil ignore-glob"
 ```
 
 ---
@@ -1266,23 +1266,6 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 /gsd-review --phase 3 --all
 /gsd-review --phase 2 --codex
 /gsd-review --phase 2 --cursor    # 一次性覆盖
-```
-
----
-
-### `/gsd-pr-branch`
-
-通过过滤 `.planning/` 提交创建干净的 PR 分支。
-
-| 参数 | 必填 | 描述 |
-|----------|----------|-------------|
-| `target branch` | 否 | 基础分支（默认：`main`） |
-
-**目的：** 审查者只看到代码变更，而非 GSD 规划产物。
-
-```bash
-/gsd-pr-branch                     # 相对于 main 进行过滤
-/gsd-pr-branch develop             # 相对于 develop 进行过滤
 ```
 
 ---
@@ -1405,6 +1388,52 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 
 ---
 
+### `/gsd-inbox`
+
+分拣项目的 Fossil 工单收件箱：所有分配给 `unassigned` 的打开工单、所有外部范围（external）的工单，以及所有缺少 GSD 字段的工单（例如通过 Web 界面提交的）。对每张工单分类、评估完整性，并以可直接运行的 `gsd-tools tickets set` 命令形式提出类型、范围、类别、负责人（智能体可以接手的工作分配给 `clanker`）和关联建议。不再分拣 GitHub issue/PR。
+
+| 标志 | 描述 |
+|------|-------------|
+| `--external` | 只分拣外部范围的工单 |
+| `--gsd` | 只分拣 GSD 范围的工单 |
+| `--apply` | 确认后应用建议的字段变更（全部应用 / 挑选 / 跳过） |
+| `--close-incomplete` | 关闭完整性低于 50% 的工单及指明的重复工单，每张都附带说明性备注。先请求确认 |
+| `--limit N` | 每个列表最多获取 N 张工单（默认 100） |
+
+不带标志时分拣所有收件箱工单且不做任何更改。所有更改均以 `--as-agent` 方式进行。
+
+**前提条件：** 安装了 GSD 工单模式的 Fossil checkout（`/gsd-tickets`）
+**产出：** 分拣报告；`.planning/` 存在时写入 `.planning/INBOX-TRIAGE.md`，否则输出到控制台
+
+```bash
+/gsd-inbox                                  # 分拣，仅报告
+/gsd-inbox --external                       # 只看外部工单
+/gsd-inbox --apply                          # 分拣并应用建议的更改
+```
+
+---
+
+### `/gsd-tickets`
+
+让仓库的 Fossil 工单保持在标准的、版本化的 GSD 工单模式上：额外的工单字段、状态集合（Open、Planned、In Progress、Blocked、Review、Verified、Closed、Deferred）、负责人列表（包括智能体的工作队列 `clanker`）、工单页面脚本以及 `GSD:` 报表。命令先检查、解释任何偏差，只有在你确认后才应用或迁移。指南见 `gsd-core/references/ticketing.md`。
+
+| 参数 | 描述 |
+|----------|-------------|
+| `check` | 仅报告偏差（默认） |
+| `apply` | 安装当前模式、刷新负责人列表并创建 `clanker` 用户 |
+| `migrate` | 升级旧版已安装模式并转换现有工单 |
+
+**前提条件：** Fossil checkout
+**产出：** 仓库中的工单配置，以及 `.planning/config.json` 中的 `tickets.schema_version`
+
+```bash
+/gsd-tickets            # 检查
+/gsd-tickets apply      # 安装或修复模式
+/gsd-tickets migrate    # 升级到最新模式版本
+```
+
+---
+
 ## 路线图管理命令
 
 ### `roadmap validate`
@@ -1494,11 +1523,11 @@ node gsd-tools.cjs state planned-phase --phase 3 --plans 2
 
 ### 社区钩子
 
-可选的 git 和会话钩子，由 `.planning/config.json` 中的 `hooks.community: true` 控制。除非明确启用，否则均为无操作。
+可选的提交和会话钩子，由 `.planning/config.json` 中的 `hooks.community: true` 控制。除非明确启用，否则均为无操作。
 
 | 钩子 | 用途 |
 |------|---------|
-| `gsd-validate-commit.sh` | 对 git 提交信息强制执行 Conventional Commits 格式 |
+| `gsd-validate-commit.sh` | 对 `fossil commit` 的提交信息强制执行 Conventional Commits 格式 |
 | `gsd-session-state.sh` | 跟踪会话状态转换 |
 | `gsd-phase-boundary.sh` | 执行阶段边界检查 |
 

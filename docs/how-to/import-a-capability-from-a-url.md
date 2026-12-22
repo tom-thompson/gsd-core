@@ -1,6 +1,6 @@
 # How to import a capability from a URL
 
-This guide is for GSD users who want to install a published capability — from a git repository, an npm package, a tarball, or a local path. It covers running the install command, understanding the pre-install summary, consenting to executable surfaces, verifying integrity, and choosing a scope.
+This guide is for GSD users who want to install a published capability — from an npm package, a tarball, or a local path. It covers running the install command, understanding the pre-install summary, consenting to executable surfaces, verifying integrity, and choosing a scope.
 
 Before installing a third-party capability, read [Capability trust model](../explanation/capability-trust-model.md) to understand how GSD treats external code.
 
@@ -10,20 +10,7 @@ Before installing a third-party capability, read [Capability trust model](../exp
 
 The `install` subcommand accepts several source spec forms. Use whichever matches how the capability was published.
 
-**Git repository at a tag:**
-
-```bash
-gsd capability install https://github.com/some-org/gsd-cap-example.git#v1.0.0
-```
-
-**Git repository pinned to a commit SHA (fully reproducible):**
-
-Use a complete 40- or 64-hex object ID. The server must permit fetching that object
-under its unadvertised-object policy; a refusal fails the typed pin without fallback.
-
-```bash
-gsd capability install https://github.com/some-org/gsd-cap-example.git#sha:0123456789abcdef0123456789abcdef01234567
-```
+Git sources are no longer supported: GSD manages Fossil projects only. A `git+…` spec, a `…repo.git` URL or any URL with a `#ref` fragment is refused before any fetch or consent prompt. Publish the capability as a `.tgz` and install it from its HTTPS URL with `--integrity sha512-…`.
 
 **npm package:**
 
@@ -97,7 +84,7 @@ gsd capability install https://example.com/releases/gsd-cap-example-1.0.0.tgz \
 
 If the computed hash does not match the value you provide, GSD aborts the install. Nothing is written to disk. This protects against a tampered or corrupted download.
 
-For Git and npm installs, the hosting platform provides its own transport-layer assurance. The `--integrity` flag is most important for tarball URLs hosted outside a verified registry.
+For npm installs, the registry provides its own transport-layer assurance. The `--integrity` flag is most important for tarball URLs hosted outside a verified registry.
 
 ---
 
@@ -172,10 +159,10 @@ The output shows each installed capability, its version, scope, and enabled stat
 
 ## A worked example: projects-sync
 
-[`projects-sync`](https://github.com/The-Artificer-of-Ciphers-LLC/projects-sync-capability) is a reference third-party capability — it mirrors a project's `.planning/ROADMAP.md` to GitHub Issues, Milestones, and Projects v2. Install it the same way as any URL spec:
+[`projects-sync`](https://github.com/The-Artificer-of-Ciphers-LLC/projects-sync-capability) is a reference third-party capability — it mirrors a project's `.planning/ROADMAP.md` to GitHub Issues, Milestones, and Projects v2. Install it from a release tarball the same way as any URL spec (substitute the tarball URL and digest the project publishes):
 
 ```bash
-gsd capability install https://github.com/The-Artificer-of-Ciphers-LLC/projects-sync-capability.git#v0.1.0 --scope project
+gsd capability install <projects-sync-release-tarball-url> --integrity sha512-<digest> --scope project
 gsd-tools config-set projects-sync.enabled true   # opt-in, default off
 gsd-tools projects-sync status                     # dry run
 ```

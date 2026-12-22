@@ -23,34 +23,59 @@ const path = require('node:path');
 
 const { runGsdTools, cleanup } = require('./helpers.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { fossilOrThrow, FIXTURE_USER } = require('./helpers/fossil-repo.cjs');
+const vcs = require('../gsd-core/bin/lib/vcs.cjs');
 
-const GIT_CFG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-6043-gitcfg-'));
-const EMPTY_GITCONFIG = path.join(GIT_CFG_DIR, 'gitconfig');
-fs.writeFileSync(EMPTY_GITCONFIG, '');
-after(() => cleanup(GIT_CFG_DIR));
+// Fixtures are real Fossil repositories (ADR-XXXX). One FOSSIL_HOME isolates
+// every fossil this file runs, spawned or in-process (resolveProjectContext and
+// the vcs helpers below inherit process.env); repository files live outside
+// the checkouts. An executor checkout (the former linked worktree) is opened by
+// vcs.createCheckout with `mainRoot`, so it carries the GSD checkout marker.
+const FOSSIL_STORE = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-6043-fossil-')));
+const FOSSIL_HOME_DIR = path.join(FOSSIL_STORE, 'home');
+fs.mkdirSync(FOSSIL_HOME_DIR);
+const FOSSIL_ENV = { FOSSIL_HOME: FOSSIL_HOME_DIR, FOSSIL_USER: FIXTURE_USER };
+const SAVED_FOSSIL_ENV = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+Object.assign(process.env, FOSSIL_ENV);
+after(() => {
+  for (const [k, v] of Object.entries(SAVED_FOSSIL_ENV)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  cleanup(FOSSIL_STORE);
+});
+const FX = { home: FOSSIL_HOME_DIR };
+const fossilSkip = skipUnless('fossil');
 
-const GIT_ENV = {
-  // os.devNull is \\.\nul on win32, which git cannot open as a config file.
-  GIT_CONFIG_GLOBAL: EMPTY_GITCONFIG,
-  GIT_CONFIG_NOSYSTEM: '1',
-  GIT_AUTHOR_NAME: 'gsd-test',
-  GIT_AUTHOR_EMAIL: 'gsd-test@example.invalid',
-  GIT_COMMITTER_NAME: 'gsd-test',
-  GIT_COMMITTER_EMAIL: 'gsd-test@example.invalid',
-};
-
-function git(args, cwd) {
-  return gitOrThrow(args, {
-    cwd,
-    env: { ...process.env, ...GIT_ENV },
-    timeoutMs: GIT_TIMEOUT_MS,
-  }).trim();
+function fossil(args, cwd) {
+  return fossilOrThrow(FX, args, cwd);
 }
 
+function unwrap(r, what) {
+  assert.ok(r.ok, `${what}: ${r.ok ? '' : r.reason}`);
+  return r.value;
+}
+
+/** Full hash of the checkout's current check-in. */
 function head(dir) {
-  return git(['rev-parse', 'HEAD'], dir);
+  return unwrap(vcs.headId(dir), `head of ${dir}`);
+}
+
+/** Check-ins in the ancestry of the checkout's current check-in. */
+function commitCount(dir) {
+  return unwrap(vcs.historySummary(dir), `history of ${dir}`).count;
+}
+
+/** Paths the checkout's current check-in changed, one per line. */
+function headFiles(dir) {
+  return unwrap(vcs.diffRange(dir, 'prev', 'current'), `files of ${dir}`).map((f) => f.path).join('\n');
+}
+
+/** Put every new file, dot-files included, under management (ignore-glob honored) and commit all changes. */
+function commitAllIn(dir, message) {
+  fossil(['addremove', '--dotfiles'], dir);
+  fossil(['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], dir);
 }
 
 function mkTmp(t) {
@@ -66,24 +91,35 @@ function write(file, body = '') {
 
 const COMMIT_DOCS_ON = JSON.stringify({ commit_docs: true });
 
-function mkRepo(dir, { planning = false, gitignore = '' } = {}) {
+const REPOSITORIES = new Map();
+let repoSeq = 0;
+
+/** A Fossil repository opened in `dir` (must be empty or absent); `ignore` sets its ignore-glob. */
+function mkRepo(dir, { planning = false, ignore = '' } = {}) {
   fs.mkdirSync(dir, { recursive: true });
-  git(['init', '-q', '-b', 'main'], dir);
+  const repository = path.join(FOSSIL_STORE, `r${++repoSeq}.fossil`);
+  fossil(['init', '--admin-user', FIXTURE_USER, repository], FOSSIL_STORE);
+  fossil(['open', repository, '--nosync'], dir);
+  // A bare directory glob: fossil.exe on Windows expands a `*` in its own argv.
+  if (ignore) fossil(['settings', 'ignore-glob', ignore], dir);
   write(path.join(dir, 'README.md'), '# fixture\n');
-  if (gitignore) write(path.join(dir, '.gitignore'), gitignore);
   if (planning) write(path.join(dir, '.planning', 'config.json'), COMMIT_DOCS_ON);
-  git(['add', '-A'], dir);
-  git(['commit', '-q', '-m', 'init'], dir);
+  commitAllIn(dir, 'init');
+  REPOSITORIES.set(fs.realpathSync.native(dir), repository);
   return dir;
 }
 
-function addWorktree(main, wtDir, branch) {
-  git(['worktree', 'add', '-q', '-b', branch, wtDir], main);
-  return fs.realpathSync.native(wtDir);
+/** An executor checkout of `main`'s repository in `dir` on a new branch, its marker naming `main`. */
+function addWorktree(main, dir, branch) {
+  const mainRoot = fs.realpathSync.native(main);
+  const repository = REPOSITORIES.get(mainRoot);
+  assert.ok(repository, `no fixture repository opened at ${main}`);
+  unwrap(vcs.createCheckout({ repository, dir, branch, mainRoot }), `createCheckout ${dir}`);
+  return fs.realpathSync.native(dir);
 }
 
 function run(args, cwd, tmp) {
-  return runGsdTools([...args, '--json-errors'], cwd, isolatedEnv({ home: tmp, override: GIT_ENV }));
+  return runGsdTools([...args, '--json-errors'], cwd, isolatedEnv({ home: tmp, override: FOSSIL_ENV }));
 }
 
 /** The typed result object a verb printed, from stdout or (json-errors) stderr. */
@@ -110,10 +146,10 @@ function assertRefused(res, reason) {
   if ('committed' in o) assert.equal(o.committed, false);
 }
 
-/** Main checkout whose .planning exists ONLY in main (untracked), plus a linked worktree without it. */
-function mkMainOnlyPlanning(t, { gitignore = '' } = {}) {
+/** Main checkout whose .planning exists ONLY in main (unmanaged), plus an executor checkout without it. */
+function mkMainOnlyPlanning(t, { ignore = '' } = {}) {
   const tmp = mkTmp(t);
-  const main = fs.realpathSync.native(mkRepo(path.join(tmp, 'main'), { gitignore }));
+  const main = fs.realpathSync.native(mkRepo(path.join(tmp, 'main'), { ignore }));
   const wt = addWorktree(main, path.join(tmp, 'wt'), 'feat-a');
   write(path.join(main, '.planning', 'config.json'), COMMIT_DOCS_ON);
   write(path.join(main, '.planning', 'STATE.md'), '# state\n');
@@ -122,7 +158,7 @@ function mkMainOnlyPlanning(t, { gitignore = '' } = {}) {
   return { tmp, main, wt, sub };
 }
 
-/** Main checkout with tracked .planning, plus a linked worktree that has its own copy. */
+/** Main checkout with managed .planning, plus an executor checkout that has its own copy. */
 function mkTrackedPlanning(t) {
   const tmp = mkTmp(t);
   const main = fs.realpathSync.native(mkRepo(path.join(tmp, 'main'), { planning: true }));
@@ -132,7 +168,7 @@ function mkTrackedPlanning(t) {
   return { tmp, main, wt, sub };
 }
 
-describe('project-context CLI: commit refuses to write outside the worktree', () => {
+describe('project-context CLI: commit refuses to write outside the worktree', { skip: fossilSkip }, () => {
   test('commit: refuses outside_worktree (#4885 contract)', (t) => {
     const { tmp, main, wt, sub } = mkMainOnlyPlanning(t);
     const mainBefore = head(main);
@@ -153,8 +189,8 @@ describe('project-context CLI: commit refuses to write outside the worktree', ()
     assert.equal(head(wt), wtBefore);
   });
 
-  test('commit: gitignored planning still skips', (t) => {
-    const { tmp, main, wt, sub } = mkMainOnlyPlanning(t, { gitignore: '.planning/\n' });
+  test('commit: planning matched by the ignore-glob still skips', (t) => {
+    const { tmp, main, wt, sub } = mkMainOnlyPlanning(t, { ignore: '.planning' });
     const mainBefore = head(main);
     const wtBefore = head(wt);
     const res = run(['commit', 'docs: ignored planning', '--files', '.planning/STATE.md'], sub, tmp);
@@ -179,8 +215,8 @@ describe('project-context CLI: commit refuses to write outside the worktree', ()
     assert.equal(o.committed, true);
     assert.notEqual(head(wt), wtBefore, 'worktree HEAD advanced');
     assert.equal(head(main), mainBefore, 'main checkout HEAD unchanged');
-    assert.match(git(['show', '--name-only', '--format=', 'HEAD'], wt), /\.planning\/STATE\.md/);
-    assert.equal(git(['status', '--porcelain'], main), '', 'main checkout untouched');
+    assert.match(headFiles(wt), /\.planning\/STATE\.md/);
+    assert.deepEqual(unwrap(vcs.status(main), 'status of main'), [], 'main checkout untouched');
   });
 
   test('commit: escaping --files refused', (t) => {
@@ -215,24 +251,22 @@ describe('project-context CLI: commit refuses to write outside the worktree', ()
     assert.notEqual(head(wt), before);
   });
 
-  test('commit: not a git repo refuses not_git_repo', (t) => {
+  test('commit: outside a Fossil checkout refuses not_checkout', (t) => {
     const tmp = mkTmp(t);
     const dir = path.join(tmp, 'plain');
     write(path.join(dir, '.planning', 'config.json'), COMMIT_DOCS_ON);
     write(path.join(dir, '.planning', 'STATE.md'), '# state\n');
     const res = run(['commit', 'docs: no repo', '--files', '.planning/STATE.md'], dir, tmp);
-    assertRefused(res, 'not_git_repo');
-    assert.equal(fs.existsSync(path.join(dir, '.git')), false, 'no repository was created');
+    assertRefused(res, 'not_checkout');
+    assert.match(`${res.error}`, /not inside a Fossil checkout/);
+    for (const name of vcs.CHECKOUT_DB_NAMES) assert.equal(fs.existsSync(path.join(dir, name)), false, 'no checkout was created');
   });
 
   test('commit: refused outside_worktree from a linked worktree inside a planning.sub_repos workspace (ADR-4908 §3)', (t) => {
     const tmp = mkTmp(t);
     const main = fs.realpathSync.native(mkRepo(path.join(tmp, 'main-repo')));
+    // A plain directory: fossil refuses to open a checkout inside another one.
     const ws = path.join(tmp, 'workspace');
-    write(path.join(ws, 'README.md'), '# workspace\n');
-    git(['init', '-q', '-b', 'main'], ws);
-    git(['add', 'README.md'], ws);
-    git(['commit', '-q', '-m', 'workspace init'], ws);
     write(
       path.join(ws, '.planning', 'config.json'),
       JSON.stringify({ commit_docs: true, planning: { sub_repos: ['wt-a'] } }),
@@ -241,13 +275,12 @@ describe('project-context CLI: commit refuses to write outside the worktree', ()
     const wt = addWorktree(main, path.join(ws, 'wt-a'), 'feat-ws-commit');
     const sub = path.join(wt, 'src');
     fs.mkdirSync(sub, { recursive: true });
-    const wsBefore = head(ws);
     const mainBefore = head(main);
     const wtBefore = head(wt);
 
     const res = run(['commit', 'docs: workspace planning', '--files', '.planning/STATE.md'], sub, tmp);
     assertRefused(res, 'outside_worktree');
-    assert.equal(head(ws), wsBefore, 'workspace repo HEAD unchanged');
+    assert.equal(fs.readFileSync(path.join(ws, '.planning', 'STATE.md'), 'utf8'), '# workspace state\n', 'workspace planning untouched');
     assert.equal(head(main), mainBefore, 'main checkout HEAD unchanged');
     assert.equal(head(wt), wtBefore, 'worktree HEAD unchanged');
   });
@@ -297,7 +330,7 @@ describe('project-context CLI: commit refuses to write outside the worktree', ()
   });
 });
 
-describe('project-context CLI: workspace and verb', () => {
+describe('project-context CLI: workspace and verb', { skip: fossilSkip }, () => {
   test('project-context: workspace sub_repos worktree config-path (#4908 comment)', (t) => {
     const tmp = mkTmp(t);
     const main = fs.realpathSync.native(mkRepo(path.join(tmp, 'main-repo')));
@@ -325,15 +358,15 @@ describe('project-context CLI: workspace and verb', () => {
     assert.equal(ctx.planningRoot, fs.realpathSync.native(path.join(wt, '.planning')));
     assert.equal(ctx.worktreeRoot, wt);
     assert.equal(ctx.repoRoot, main);
-    assert.equal(ctx.gitCommonDir, path.join(main, '.git'));
     assert.equal(ctx.isLinkedWorktree, true);
     assert.equal(ctx.provenance.source, 'ancestor');
+    assert.equal(ctx.provenance.layout, 'filesystem');
     assert.equal(ctx.provenance.reason, 'ok');
     assert.equal(ctx.provenance.degraded, false);
     assert.deepEqual(ctx.provenance.warnings, []);
     assert.deepEqual(
       Object.keys(ctx).sort(),
-      ['gitCommonDir', 'isLinkedWorktree', 'planningRoot', 'projectRoot', 'provenance', 'repoRoot', 'worktreeRoot'],
+      ['isLinkedWorktree', 'planningRoot', 'projectRoot', 'provenance', 'repoRoot', 'worktreeRoot'],
     );
   });
 
@@ -569,8 +602,6 @@ describe('project-context CLI: workspace and verb', () => {
 
   const commands = require('../gsd-core/bin/lib/commands.cjs');
 
-  const commitCount = (dir) => Number(git(['rev-list', '--count', 'HEAD'], dir));
-
   describe('#6821 the git verbs take a ProjectContext, not a string root', () => {
     const STRING_ROOT = path.join(os.tmpdir(), 'gsd-6821-not-a-context');
 
@@ -637,7 +668,7 @@ describe('project-context CLI: workspace and verb', () => {
       const o = outcome(res);
       assert.equal(o.changed, true);
       assert.equal(o.committed, false);
-      assert.equal(o.reason, 'not_git_repo');
+      assert.equal(o.reason, 'not_checkout');
     });
 
     test('uatCompleteSessionWithCommitDocsOffOutsideAGitRepositoryReportsTheSkipNotTheRefusal', (t) => {
@@ -665,7 +696,7 @@ describe('project-context CLI: workspace and verb', () => {
       write(path.join(workspace, '.planning', 'config.json'), JSON.stringify({ sub_repos: ['api'], commit_docs: true }));
       const api = mkRepo(path.join(workspace, 'api'));
       write(path.join(api, 'a.txt'), 'alpha\n');
-      const docs = path.join(workspace, 'docs');
+      const docs = path.join(workspace, 'notes');
       fs.mkdirSync(docs, { recursive: true });
       const before = commitCount(api);
 
@@ -673,7 +704,7 @@ describe('project-context CLI: workspace and verb', () => {
 
       assert.equal(res.exitCode, 0, JSON.stringify(res));
       assert.equal(commitCount(api), before + 1, 'the commit lands in <projectRoot>/api, found from a subdirectory of the workspace');
-      assert.equal(git(['log', '-1', '--format=%s'], api), 'add a');
+      assert.equal(unwrap(vcs.checkinComment(api), 'comment'), 'add a');
     });
   });
 
@@ -683,8 +714,7 @@ describe('project-context CLI: workspace and verb', () => {
       const tmp = mkTmp(t);
       const repo = fs.realpathSync.native(mkRepo(path.join(tmp, 'repo')));
       write(path.join(repo, 'sub', '.planning', 'config.json'), COMMIT_DOCS_ON);
-      git(['add', '-A'], repo);
-      git(['commit', '-q', '-m', 'planning'], repo);
+      commitAllIn(repo, 'planning');
       write(path.join(repo, 'sub', '.planning', 'STATE.md'), '# state\n');
       return { tmp, repo, sub: path.join(repo, 'sub') };
     }
@@ -695,7 +725,7 @@ describe('project-context CLI: workspace and verb', () => {
       const res = run(['commit', 'nested state', '--files', '.planning/STATE.md'], sub, tmp);
       assert.equal(res.exitCode, 0, JSON.stringify(res));
       assert.equal(commitCount(repo), before + 1);
-      assert.match(git(['show', '--name-only', '--format=', 'HEAD'], repo), /^sub\/\.planning\/STATE\.md$/m);
+      assert.match(headFiles(repo), /^sub\/\.planning\/STATE\.md$/m);
     });
 
     test('commitWithTheDefaultScopeFromANestedProjectStagesItsPlanningDirectory', (t) => {
@@ -704,7 +734,7 @@ describe('project-context CLI: workspace and verb', () => {
       const res = run(['commit', 'nested default scope'], sub, tmp);
       assert.equal(res.exitCode, 0, JSON.stringify(res));
       assert.equal(commitCount(repo), before + 1, 'the default .planning/ scope resolves against the project root, not the worktree root');
-      assert.match(git(['show', '--name-only', '--format=', 'HEAD'], repo), /^sub\/\.planning\/STATE\.md$/m);
+      assert.match(headFiles(repo), /^sub\/\.planning\/STATE\.md$/m);
     });
 
     const skip = process.platform === 'win32' ? 'creating symlinks needs privileges on win32' : false;
@@ -712,8 +742,7 @@ describe('project-context CLI: workspace and verb', () => {
       const tmp = mkTmp(t);
       const repo = fs.realpathSync.native(mkRepo(path.join(tmp, 'repo')));
       write(path.join(repo, 'sub', '.planning', 'config.json'), COMMIT_DOCS_ON);
-      git(['add', '-A'], repo);
-      git(['commit', '-q', '-m', 'planning'], repo);
+      commitAllIn(repo, 'planning');
       write(path.join(repo, 'sub', '.planning', 'STATE.md'), '# state\n');
       const link = path.join(tmp, 'link');
       fs.symlinkSync(repo, link, 'dir');
@@ -722,7 +751,7 @@ describe('project-context CLI: workspace and verb', () => {
       const res = run(['commit', 'via link', '--files', '.planning/STATE.md', '--project-dir', path.join(link, 'sub')], tmp, tmp);
       assert.equal(res.exitCode, 0, JSON.stringify(res));
       assert.equal(commitCount(repo), before + 1);
-      assert.match(git(['show', '--name-only', '--format=', 'HEAD'], repo), /^sub\/\.planning\/STATE\.md$/m);
+      assert.match(headFiles(repo), /^sub\/\.planning\/STATE\.md$/m);
     });
   });
 
@@ -738,22 +767,24 @@ describe('project-context CLI: workspace and verb', () => {
 
 {
   const libDir = path.join(__dirname, '..', 'gsd-core', 'bin', 'lib');
-  const worktreeSafety = require(path.join(libDir, 'worktree-safety.cjs'));
-  const worktreeBaseRef = require(path.join(libDir, 'worktree-base-ref.cjs'));
-  const gitBaseBranch = require(path.join(libDir, 'git-base-branch.cjs'));
+  const checkoutSafety = require(path.join(libDir, 'checkout-safety.cjs'));
+  const checkoutBaseRef = require(path.join(libDir, 'checkout-base-ref.cjs'));
+  const vcsDefaultBranch = require(path.join(libDir, 'vcs-default-branch.cjs'));
   const { resolveProjectContext } = require(path.join(libDir, 'project-context.cjs'));
 
   const STRING_ROOT_VERBS = [
-    ['cmdWorktreeCleanupWave', worktreeSafety, ['--manifest', 'm.json']],
-    ['cmdWorktreeCreate', worktreeSafety, []],
-    ['cmdWorktreeRecordAgent', worktreeSafety, []],
-    ['cmdWorktreeReapOrphans', worktreeSafety, []],
-    ['cmdWorktreeWorkerRecord', worktreeSafety, []],
-    ['cmdWorktreeWorkerStatus', worktreeSafety, []],
-    ['cmdWorktreeWorkerComplete', worktreeSafety, []],
-    ['cmdWorktreeBaseCheck', worktreeBaseRef, []],
-    ['cmdWorktreeSetBaseRef', worktreeBaseRef, []],
-    ['cmdGitBaseBranch', gitBaseBranch, []],
+    ['cmdCheckoutCleanupWave', checkoutSafety, ['--manifest', 'm.json']],
+    ['cmdCheckoutCreate', checkoutSafety, []],
+    ['cmdCheckoutMerge', checkoutSafety, []],
+    ['cmdCheckoutRemove', checkoutSafety, []],
+    ['cmdCheckoutList', checkoutSafety, []],
+    ['cmdCheckoutRecordAgent', checkoutSafety, []],
+    ['cmdCheckoutReapOrphans', checkoutSafety, []],
+    ['cmdCheckoutWorkerRecord', checkoutSafety, []],
+    ['cmdCheckoutWorkerStatus', checkoutSafety, []],
+    ['cmdCheckoutWorkerComplete', checkoutSafety, []],
+    ['cmdCheckoutBaseCheck', checkoutBaseRef, []],
+    ['cmdVcsDefaultBranch', vcsDefaultBranch, []],
   ];
 
   describe('#6878 the worktree and base-branch verbs take a ProjectContext, not a string root', () => {
@@ -819,8 +850,7 @@ describe('project-context CLI: workspace and verb', () => {
       const codebase = path.join(dir, '.planning', 'codebase');
       fs.mkdirSync(codebase, { recursive: true });
       write(path.join(dir, 'src', 'a.js'), 'one\n');
-      git(['add', '-A'], dir);
-      git(['commit', '-q', '-m', 'seed'], dir);
+      commitAllIn(dir, 'seed');
       // The map documents are committed AFTER the stamped base, so they are additions in base..HEAD: the
       // planning-artifact filter is the only thing keeping them from reading as new directories.
       write(path.join(codebase, 'STRUCTURE.md'), '# Codebase Structure\n\n- `src/`\n');
@@ -828,44 +858,15 @@ describe('project-context CLI: workspace and verb', () => {
         write(path.join(codebase, `${doc}.md`), `# ${doc}\n`);
       }
       writeMappedCommit(path.join(codebase, 'STRUCTURE.md'), head(dir), '2026-09-30');
-      git(['add', '-A'], dir);
-      git(['commit', '-q', '-m', 'map codebase'], dir);
+      commitAllIn(dir, 'map codebase');
       write(path.join(dir, 'src', 'a.js'), 'two\n');
-      git(['add', '-A'], dir);
-      git(['commit', '-q', '-m', 'map and edit'], dir);
+      commitAllIn(dir, 'map and edit');
       const link = path.join(tmp, 'link');
       fs.symlinkSync(dir, link, process.platform === 'win32' ? 'junction' : 'dir');
       const ctx = { ...resolveProjectContext(dir), projectRoot: link };
       const res = JSON.stringify(evaluateCodebaseDriftGate({ ctx, args: [] }));
       assert.match(res, /src\/a\.js/, 'the comparison must run, not skip');
       assert.doesNotMatch(res, /"path":"\.planning\//);
-    });
-
-    test('worktree create resolves --root and --path against the same base when projectRoot differs from worktreeRoot', (t) => {
-      const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
-      const tmp = mkTmp(t);
-      const project = path.join(tmp, 'project');
-      const checkout = mkRepo(path.join(tmp, 'checkout'));
-      fs.mkdirSync(project, { recursive: true });
-      const ctx = { ...stubProjectContext(checkout), projectRoot: project };
-      const out = [];
-      const prior = process.exitCode;
-      let result;
-      try {
-        result = worktreeSafety.cmdWorktreeCreate(ctx, [
-          '--manifest', 'manifest.json', '--agent-id', 'agent-a1', '--path', '.claude/worktrees/agent-a1',
-          '--branch', 'worktree-agent-a1', '--base', '0'.repeat(40), '--root', '.claude/worktrees',
-        ], {
-          readFile: () => JSON.stringify({ orchestrator_root: '.claude/worktrees', worktrees: [] }),
-          execGit: () => ({ exitCode: 1, stdout: '', stderr: 'stubbed' }),
-          write: (s) => out.push(s),
-          writeErr: () => {},
-        });
-      } finally {
-        process.exitCode = prior;
-      }
-      assert.notEqual(result.reason, 'path_outside_root', out.join(''));
-      assert.notEqual(result.reason, 'root_required', out.join(''));
     });
 
     test('git base-branch run from a subdirectory of a linked worktree resolves the repository base', (t) => {
@@ -875,7 +876,8 @@ describe('project-context CLI: workspace and verb', () => {
       fs.mkdirSync(path.join(wt, 'sub'), { recursive: true });
       const res = run(['git', 'base-branch', '--raw'], path.join(wt, 'sub'), tmp);
       assert.equal(res.exitCode, 0, JSON.stringify(res));
-      assert.match(`${res.output}`, /\bmain\b/);
+      // A fresh Fossil repository's main branch is trunk.
+      assert.match(`${res.output}`, /\btrunk\b/);
     });
   });
 }
@@ -915,12 +917,11 @@ describe('project-context CLI: workspace and verb', () => {
 
     test('stamp-codebase-map from a subdirectory of a linked worktree stamps the HEAD of the worktree it runs in', (t) => {
       const tmp = mkTmp(t);
-      const main = mkRepo(path.join(tmp, 'main'), { gitignore: '.planning/\n' });
+      const main = mkRepo(path.join(tmp, 'main'), { ignore: '.planning' });
       write(path.join(main, '.planning', 'codebase', 'STRUCTURE.md'), '# Codebase Structure\n');
       const wt = addWorktree(main, path.join(tmp, 'wt'), 'feature/6879');
       write(path.join(wt, 'only-in-worktree.txt'), 'x\n');
-      git(['add', '-A'], wt);
-      git(['commit', '-q', '-m', 'worktree only'], wt);
+      commitAllIn(wt, 'worktree only');
       fs.mkdirSync(path.join(wt, 'sub'), { recursive: true });
       const res = run(['stamp-codebase-map', '--raw'], path.join(wt, 'sub'), tmp);
       assert.equal(res.exitCode, 0, JSON.stringify(res));
@@ -930,12 +931,11 @@ describe('project-context CLI: workspace and verb', () => {
 
     test('verify plan-structure --replay reports the HEAD of the worktree it runs in', (t) => {
       const tmp = mkTmp(t);
-      const main = mkRepo(path.join(tmp, 'main'), { gitignore: '.planning/\n' });
+      const main = mkRepo(path.join(tmp, 'main'), { ignore: '.planning' });
       write(path.join(main, '.planning', 'config.json'), '{}');
       const wt = addWorktree(main, path.join(tmp, 'wt'), 'feature/6879-replay');
       write(path.join(wt, 'only-in-worktree.txt'), 'x\n');
-      git(['add', '-A'], wt);
-      git(['commit', '-q', '-m', 'worktree only'], wt);
+      commitAllIn(wt, 'worktree only');
       const plan = path.join(tmp, 'PLAN.md');
       // A structurally valid plan, so the verb exits 0 and prints the replay report (head_sha) as JSON.
       write(plan, '---\nphase: 1\nplan: 1\ntype: execute\nwave: 1\ndepends_on: []\nfiles_modified: []\nautonomous: true\nmust_haves:\n  truths: []\n---\n');
@@ -948,13 +948,12 @@ describe('project-context CLI: workspace and verb', () => {
 
     test('verify-summary checks the files a summary claims against the worktree it runs in, not the root holding .planning', (t) => {
       const tmp = mkTmp(t);
-      const main = mkRepo(path.join(tmp, 'main'), { gitignore: '.planning/\n' });
+      const main = mkRepo(path.join(tmp, 'main'), { ignore: '.planning' });
       write(path.join(main, '.planning', 'config.json'), '{}');
       const wt = addWorktree(main, path.join(tmp, 'wt'), 'feature/6879-summary');
       // A claim must contain a `/` to be probed at all (isProbableProjectFile), so the file sits in a directory.
       write(path.join(wt, 'pkg', 'only-in-worktree.txt'), 'x\n');
-      git(['add', '-A'], wt);
-      git(['commit', '-q', '-m', 'worktree only'], wt);
+      commitAllIn(wt, 'worktree only');
       const summary = path.join(tmp, 'SUMMARY.md');
       write(summary, '# Summary\n\nCreated `pkg/only-in-worktree.txt`.\n');
       fs.mkdirSync(path.join(wt, 'sub'), { recursive: true });
@@ -981,18 +980,19 @@ describe('project-context CLI: workspace and verb', () => {
 
     test('graphify status measures staleness against the HEAD of the worktree it runs in', (t) => {
       const tmp = mkTmp(t);
-      const main = mkRepo(path.join(tmp, 'main'), { gitignore: '.planning/\n' });
+      const main = mkRepo(path.join(tmp, 'main'), { ignore: '.planning' });
       write(path.join(main, '.planning', 'config.json'), JSON.stringify({ graphify: { enabled: true } }));
       write(path.join(main, '.planning', 'graphs', 'graph.json'), JSON.stringify({ nodes: [], edges: [], built_at_commit: head(main) }));
       const wt = addWorktree(main, path.join(tmp, 'wt'), 'feature/6879-graphify');
       write(path.join(wt, 'only-in-worktree.txt'), 'x\n');
-      git(['add', '-A'], wt);
-      git(['commit', '-q', '-m', 'worktree only'], wt);
+      commitAllIn(wt, 'worktree only');
       fs.mkdirSync(path.join(wt, 'sub'), { recursive: true });
       const res = run(['graphify', 'status'], path.join(wt, 'sub'), tmp);
       const status = outcome(res);
       assert.ok(status, JSON.stringify(res));
-      assert.equal(status.commits_behind, 1, JSON.stringify(status));
+      // Fossil records the new branch as a check-in of its own, so count rather than assume one.
+      assert.equal(status.commits_behind, commitCount(wt) - commitCount(main), JSON.stringify(status));
+      assert.ok(status.commits_behind >= 1, JSON.stringify(status));
     });
   });
 }
@@ -1308,7 +1308,7 @@ describe('project-context CLI: workspace and verb', () => {
 
   const CONFIG_FAMILY = [
     ...['setConfigValue', 'setConfigValues'].map((v) => [v, config]),
-    ...['isGitIgnored', 'readConfigFilesQuiet', 'claudeSettingsLayers', 'loadConfigResolved', 'loadConfig'].map((v) => [v, configLoader]),
+    ...['isVcsIgnored', 'readConfigFilesQuiet', 'claudeSettingsLayers', 'loadConfigResolved', 'loadConfig'].map((v) => [v, configLoader]),
     ['migrateOnDisk', configuration],
     ...[
       'resolveTierInternal', 'resolveModelInternal', 'resolveGranularityInternal', 'resolveModelForTier',

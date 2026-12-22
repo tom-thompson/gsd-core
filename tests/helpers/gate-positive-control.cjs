@@ -25,9 +25,9 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
-const { createTempProject, createTempGitProject, cleanup } = require('../helpers.cjs');
-const { GIT_TIMEOUT_MS } = require('./timeouts.cjs');
+const os = require('node:os');
+const { createTempProject, cleanup } = require('../helpers.cjs');
+const { fossilOrThrow, FIXTURE_USER } = require('./fossil-repo.cjs');
 
 const { resolveProjectContext } = require('../../gsd-core/bin/lib/project-context.cjs');
 
@@ -37,20 +37,65 @@ function isUsageFailure(result) {
   return result !== null && typeof result === 'object' && typeof result.failure === 'object' && result.failure !== null;
 }
 
+/** The checkouts `fossilCheckoutIn` made, by directory: `commitAll` finds its fixture here. */
+const CHECKOUTS = new Map();
+
+/**
+ * Make `dir` a Fossil checkout of a repository kept in a sibling temp dir, with FOSSIL_HOME and
+ * FOSSIL_USER pointed at that dir until `restore()`, which also removes the repository.
+ * Returns the pseudo-fixture fossilOrThrow takes and the `restore`.
+ */
+function fossilCheckoutIn(dir) {
+  const aux = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gate-control-fossil-')));
+  const fixture = { root: aux, home: path.join(aux, 'home'), repository: path.join(aux, 'repo.fossil'), main: dir, user: FIXTURE_USER };
+  fs.mkdirSync(fixture.home);
+  fossilOrThrow(fixture, ['init', '--admin-user', FIXTURE_USER, fixture.repository], aux);
+  fossilOrThrow(fixture, ['open', fixture.repository, '--nosync', '--force'], dir);
+  const saved = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fixture.home;
+  process.env.FOSSIL_USER = FIXTURE_USER;
+  CHECKOUTS.set(dir, fixture);
+  const restore = () => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    CHECKOUTS.delete(dir);
+    cleanup(aux);
+  };
+  return { fixture, restore };
+}
+
+/** Add every unmanaged file under the checkout `dir` (dotfiles included) and commit it. */
+function commitAll(dir, message) {
+  const fixture = CHECKOUTS.get(dir);
+  if (!fixture) throw new Error(`commitAll: ${dir} is not a checkout made by fossilCheckoutIn`);
+  fossilOrThrow(fixture, ['addremove', '--dotfiles']);
+  fossilOrThrow(fixture, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash']);
+}
+
 /**
  * Run one scenario in a fresh temp project and return the gate's verdict.
- * `scenario.git` makes the project a git repository first; `setup(dir)` may return a `restore`
- * function (for a monkeypatched fs method) and it always runs, even when the gate throws.
+ * `scenario.checkout` makes the project a Fossil checkout (its PROJECT.md committed) first;
+ * `setup(dir)` may return a `restore` function (for a monkeypatched fs method) and it always runs,
+ * even when the gate throws.
  */
 function runScenario(evaluate, scenario, toInput = (dir, args) => ({ ctx: resolveProjectContext(dir), args })) {
-  const dir = scenario.git ? createTempGitProject('gate-control-') : createTempProject('gate-control-');
+  const dir = createTempProject('gate-control-');
   let restore;
+  let restoreCheckout;
   try {
+    if (scenario.checkout) {
+      restoreCheckout = fossilCheckoutIn(dir).restore;
+      put(dir, '.planning/PROJECT.md', '# Project\n\nTest project.\n');
+      commitAll(dir, 'docs: project');
+    }
     restore = typeof scenario.setup === 'function' ? scenario.setup(dir) : undefined;
     const args = typeof scenario.args === 'function' ? scenario.args(dir) : scenario.args;
     return evaluate(toInput(dir, args ?? []));
   } finally {
     if (typeof restore === 'function') restore();
+    if (typeof restoreCheckout === 'function') restoreCheckout();
     cleanup(dir);
   }
 }
@@ -89,7 +134,7 @@ function assertExpectedArm(id, verdict, expectRed) {
 }
 
 const SPEC_KEYS = Object.freeze(['gate', 'module', 'fn', 'red', 'expectRed', 'redScenario', 'greenScenario', 'input']);
-const SCENARIO_KEYS = Object.freeze(['git', 'setup', 'args']);
+const SCENARIO_KEYS = Object.freeze(['checkout', 'setup', 'args']);
 
 /** A misspelled option reads as `undefined` and would silently weaken a control, so it is rejected. */
 function assertKnownKeys(id, what, value, known) {
@@ -107,8 +152,8 @@ function assertKnownKeys(id, what, value, known) {
  *   fn: string,                        the exported `evaluate*` function the control drives
  *   red: 'block' | 'unreadable',
  *   expectRed: object,                 `outcome` and/or payload keys the red verdict must carry (the intended arm)
- *   redScenario: { git?: boolean, setup?: Function, args: string[] | Function },
- *   greenScenario: { git?: boolean, setup?: Function, args: string[] | Function },
+ *   redScenario: { checkout?: boolean, setup?: Function, args: string[] | Function },
+ *   greenScenario: { checkout?: boolean, setup?: Function, args: string[] | Function },
  *   input?: (dir: string, args: string[]) => object,  builds the gate's input; default `{ ctx: resolveProjectContext(dir), args }`
  *                                      (resolved after `setup`, as the dispatcher resolves the project a command runs in)
  * }} spec
@@ -133,15 +178,6 @@ function put(dir, rel, content) {
   fs.writeFileSync(p, content);
 }
 
-/** Run git in `dir` with a fixed identity, no signing, and a bounded timeout. */
-function git(dir, ...args) {
-  return execFileSync(
-    'git',
-    ['-c', 'user.name=gate-control', '-c', 'user.email=gate-control@example.invalid', '-c', 'commit.gpgsign=false', ...args],
-    { cwd: dir, encoding: 'utf-8', stdio: 'pipe', timeout: GIT_TIMEOUT_MS, windowsHide: true },
-  );
-}
-
 /**
  * Make `fs.readFileSync` throw `code` for any path ending in `suffix`; returns the `restore` function.
  * Injected by monkeypatching the method (never a chmod: root bypasses mode bits).
@@ -159,4 +195,4 @@ function failRead(suffix, code = 'EACCES') {
   return function restore() { fs.readFileSync = real; };
 }
 
-module.exports = { gateControl, assertExpectedArm, assertKnownKeys, SPEC_KEYS, SCENARIO_KEYS, assertRedGreen, runScenario, put, git, failRead, RED_OUTCOMES };
+module.exports = { gateControl, assertExpectedArm, assertKnownKeys, SPEC_KEYS, SCENARIO_KEYS, assertRedGreen, runScenario, put, fossilCheckoutIn, commitAll, failRead, RED_OUTCOMES };

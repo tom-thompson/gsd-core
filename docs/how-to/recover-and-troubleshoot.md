@@ -130,25 +130,26 @@ Probes the context-window utilisation guard. Warns at 60 %, critical at 70 %. If
 
 ### If an executor gets "Permission denied" on Bash commands
 
-GSD's `gsd-executor` subagents need write-capable Bash access. Add the required patterns to `~/.claude/settings.json` under `permissions.allow`. Core patterns needed for all stacks:
+GSD's `gsd-executor` subagents need write-capable Bash access. Most VCS work goes through `gsd-tools vcs …` and `gsd-tools checkout …` (run with `node`), and some steps call `fossil` directly. Add the required patterns to `~/.claude/settings.json` under `permissions.allow`. Core patterns needed for all stacks:
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git worktree:*)",
-"Bash(git rebase:*)",
-"Bash(git reset:*)",
-"Bash(git checkout:*)",
-"Bash(git switch:*)",
-"Bash(git restore:*)",
-"Bash(git stash:*)",
-"Bash(git rm:*)",
-"Bash(git mv:*)",
-"Bash(git fetch:*)",
-"Bash(git cherry-pick:*)",
-"Bash(git apply:*)",
-"Bash(gh:*)"
+"Bash(node:*)",
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil stash:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil rm:*)",
+"Bash(fossil mv:*)",
+"Bash(fossil info:*)",
+"Bash(fossil changes:*)",
+"Bash(fossil extras:*)",
+"Bash(fossil sync:*)"
 ```
 
 Per-project alternative: add the same block to `.claude/settings.local.json` in your project root.
@@ -163,17 +164,15 @@ Check whether the plan is too ambitious. Plans should have two or three tasks at
 
 For systematic diagnosis of what went wrong, see [Debug a failed execution](debug-a-failed-execution.md).
 
-### If you see "FATAL: worktree base mismatch" or the exit-42 warning
+### If you see "⚠ Checkout base drift" or an exit-42 halt
 
-This happens when your current branch is ahead of the repository's default branch (for example, an unmerged milestone or feature branch). Claude Code forks executor worktrees from `origin/HEAD`, not your `HEAD`, so plan files that exist only on your branch are absent inside the worktree.
-
-Since the fix landed, GSD automatically degrades to sequential execution on the main working tree and prints a one-line warning — the phase will complete without any action from you. To restore parallel execution permanently, run:
+GSD forks every executor checkout from the main checkout's current check-in and merges it back into the phase's merge target (the default branch `trunk`, or the phase or milestone branch your branching strategy names). When the main checkout is not at that target's tip — it is behind `trunk`, or on an unrelated branch — the pre-dispatch base check degrades the run to sequential execution on the main checkout and prints a one-line warning. The phase will complete without any action from you. To restore parallel execution, update the main checkout to the target's tip and re-run:
 
 ```bash
-node "$HOME/.claude/gsd-core/bin/gsd-tools.cjs" worktree set-baseref
+gsd-tools vcs update trunk
 ```
 
-For a full explanation and all available options, see [Fix the worktree base-mismatch (exit 42) error](fix-worktree-base-mismatch.md).
+An executor that halts with `FATAL: … base mismatch` and exit 42 found itself in the wrong checkout, branch or base; the orchestrator blocks that plan and keeps its checkout for inspection. For a full explanation and all available options, see [Fix the checkout base-drift warning and the exit-42 halt](fix-worktree-base-mismatch.md).
 
 ### If parallel execution causes build lock errors or pre-commit hook failures
 
@@ -187,10 +186,10 @@ Set `parallelization.enabled` to `false`.
 
 ### If a subagent appears to fail but commits were made
 
-Check git log before concluding something broke:
+Check the timeline before concluding something broke:
 
 ```bash
-git log --oneline -10
+fossil timeline -n 10
 ```
 
 A known Claude Code classification bug can report failure while work succeeded. GSD's orchestrators spot-check actual output, but if you see a mismatch, the commits are the ground truth.
@@ -268,7 +267,7 @@ Or with a description:
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-`/gsd-forensics` runs a post-mortem investigation: git history anomalies, artefact integrity, STATE.md consistency, uncommitted work, and orphaned worktrees. It writes a report to `.planning/forensics/` and surfaces recommended remediation steps. It is read-only and never modifies your project files.
+`/gsd-forensics` runs a post-mortem investigation: Fossil timeline anomalies, artefact integrity, STATE.md consistency, uncommitted work, and orphaned executor checkouts. It writes a report to `.planning/forensics/` and surfaces recommended remediation steps. It is read-only and never modifies your project files.
 
 ### If you need to roll back a phase or plan
 
@@ -448,14 +447,14 @@ Also audit which MCP servers are enabled. Every enabled MCP server injects its t
 | Update broke local changes | `/gsd-update --reapply` |
 | Want session summary | `/gsd-pause-work --report` |
 | Parallel execution build errors | Update GSD or set `parallelization.enabled: false` |
-| Worktree base mismatch / exit 42 | Auto-degraded to sequential (no action needed); run `worktree set-baseref` to restore parallelism |
+| Checkout base drift / exit 42 | Auto-degraded to sequential (no action needed); `gsd-tools vcs update <target>` in the main checkout restores parallelism |
 
 ---
 
 ## Related
 
 - [Debug a failed execution](debug-a-failed-execution.md)
-- [Fix the worktree base-mismatch (exit 42) error](fix-worktree-base-mismatch.md)
+- [Fix the checkout base-drift warning and the exit-42 halt](fix-worktree-base-mismatch.md)
 - [Install on your runtime](install-on-your-runtime.md)
 - [Commands](../COMMANDS.md)
 - [docs index](../README.md)

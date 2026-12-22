@@ -1,47 +1,18 @@
 /**
- * Undo Commit Selection — issue #4661 (absorbed into epic #4906, Phase 5).
+ * Undo Commit Selection — issue #4661 (epic #4906, Phase 5), fed by Fossil (ADR-XXXX).
  *
- * Pure scope-matching logic for `/gsd:undo --phase N` / `--plan N-M`, replacing
- * the two hand-rolled `git log --oneline | grep -E ...` pipelines that used to
- * live in `gsd-core/workflows/undo.md`. Those greps were unanchored substring
- * matches against a live regex built from unvalidated user input — four
- * documented bug classes (see #4661):
+ * Pure scope matching for `/gsd:undo --phase N` / `--plan N-M`. Each check-in
+ * subject is parsed through the SAME anchored conventional-commit grammar the
+ * changelog/PR-title gate uses (`HEADER_RE` from scripts/release-notes/
+ * conventional-title.cjs), and the declared scope is compared to the already
+ * validated target id by exact string equality: no regex is built from user
+ * input, a subject that only MENTIONS a scope is not selected, and
+ * `feat(03-01)!:` matches like `feat(03-01):` (the four bug classes of #4661).
  *
- *   1. The id was interpolated raw into an ERE: `.` and `+` are live
- *      metacharacters there, so a malformed or merely differently-shaped id
- *      silently matched the WRONG phase.
- *   2. The grep was unanchored, so a commit that only MENTIONS a scope
- *      (`docs(99-01): explain feat(03-01): commit convention`) was wrongly
- *      selected as a DECLARATION of it.
- *   3. Phase-mode's `\):` suffix and plan-mode's missing suffix disagreed on
- *      the same commit (`feat(03-01)!: breaking change`).
- *   4. The "obvious" fix — anchoring `git log --oneline`'s record start —
- *      is a trap: it silently drops `fixup! ...` / `Revert "..."` wrapper
- *      commits (a worse failure, a silent partial revert) and returns zero
- *      matches under `color.ui=always` (ANSI codes precede the sha).
- *
- * This module closes all four by parsing each commit subject through the
- * SAME anchored conventional-commit grammar the changelog/PR-title gate uses
- * (`HEADER_RE`, reused verbatim from `scripts/release-notes/conventional-title.cjs`
- * — see the require() below), then comparing the extracted scope to the
- * caller-supplied target id by exact STRING EQUALITY. No regex is built from
- * user input at any point past `validatePhaseNumber` (src/security.cts),
- * which the CLI caller (`gsd-tools.cjs query select-revert-commits`) runs
- * BEFORE this module ever sees the id.
- *
- * Deliberately no `fs`/`child_process` in this file: it operates purely on
- * `{sha, subject}` records the caller already fetched (e.g. via `git log
- * --format=%H%x00%s`), so it is unit-testable without touching git or the
- * filesystem.
- *
- * KNOWN LIMIT (documented, not a defect): `unwrapSubject` unwraps ONE level
- * of a `fixup! `/`squash! `/`Revert "..."` wrapper. A doubly-wrapped subject
- * (e.g. `Revert "fixup! feat(03-01): work"`) is treated as unparseable (no
- * declared scope) after that single unwrap — it is NOT selected, never
- * mis-selected. This bounds the module to the wrapper shapes git itself
- * produces (`fixup!`/`squash!` from `--fixup`/`--squash`, `Revert "..."` from
- * `git revert`), each of which wraps a single ordinary commit subject, not
- * another wrapper.
+ * No fs/child_process here: callers pass records from vcs.checkinsInRange (or
+ * vcs.timeline) through `commitsFromCheckins`. KNOWN LIMIT: `unwrapSubject`
+ * strips ONE `fixup! `/`squash! `/`Revert "..."` layer; a doubly wrapped
+ * subject is left unparseable (never selected, never mis-selected).
  */
 
 import path from 'node:path';
@@ -89,6 +60,25 @@ export interface ScopeSelectionResult {
  * mode. `'plan'` mode is exact-match only.
  */
 export type SelectionMode = 'phase' | 'plan';
+
+/** The fields of a vcs.cts TimelineEntry / RangeEntry this module reads. */
+export interface CheckinRecord {
+  id: string;
+  comment: string;
+  /** Parent count; more than 1 is a merge check-in. Absent counts as 1. */
+  parents?: number;
+}
+
+/**
+ * Turn vcs check-ins (newest first) into `{sha, subject}` records: the
+ * subject is the first line of the comment, and merge check-ins are dropped
+ * (git log --no-merges), since reverting a merge whole is never a scope match.
+ */
+export function commitsFromCheckins(checkins: readonly CheckinRecord[]): CommitRecord[] {
+  return checkins
+    .filter(c => (c.parents ?? 1) <= 1)
+    .map(c => ({ sha: c.id, subject: (c.comment.split(/\r?\n/, 1)[0] ?? '').trim() }));
+}
 
 // ─── Subject unwrapping (Known limit: exactly ONE level) ──────────────────
 

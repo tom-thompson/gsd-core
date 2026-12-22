@@ -693,7 +693,7 @@ describe('UI gate resolves the helper against RUNTIME_DIR, not the consuming rep
   // candidate path is correct and the helper is actually found + executed when
   // the CWD is a consuming project that has no bin/lib of its own.
   const GATE_SNIPPET = [
-    '_GSD_RT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"',
+    "_GSD_RT=\"${RUNTIME_DIR:-$(_r=\"$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')\"; if [ -n \"$_r\" ]; then printf '%s' \"${_r%/}\"; else pwd; fi)}\"",
     'UI_GATE_JS=$(for _c in "$_GSD_RT/gsd-core/bin/lib/ui-safety-gate.cjs" "$_GSD_RT/.claude/bin/lib/ui-safety-gate.cjs" "$HOME/.claude/gsd-core/bin/lib/ui-safety-gate.cjs" "$HOME/.claude/bin/lib/ui-safety-gate.cjs"; do [ -f "$_c" ] && { echo "$_c"; break; }; done)',
     'if [ -n "$UI_GATE_JS" ]; then printf \'%s\' "$PHASE_SECTION" | node "$UI_GATE_JS" >/dev/null 2>&1; HAS_UI=$?; else HAS_UI=0; fi',
     'echo "$HAS_UI"',

@@ -17,9 +17,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { createTempGitProject, cleanup, runGsdTools, homeSandboxEnv } = require('./helpers.cjs');
+const { runGsdTools, homeSandboxEnv } = require('./helpers.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const conversion = require('../gsd-core/bin/lib/runtime-artifact-conversion.cjs');
-const { runHook, runGit, requireExited } = require('./helpers/process-seam.cjs');
+const { runHook, requireExited } = require('./helpers/process-seam.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const TOOLS_PATH = path.join(ROOT, 'gsd-core', 'bin', 'gsd-tools.cjs');
@@ -28,7 +29,7 @@ const EXECUTE_PHASE = path.join(ROOT, 'gsd-core', 'workflows', 'execute-phase.md
 
 const STEP_A = '**Step A — Build gate:**';
 const STEP_B = '**Step B — Test gate:**';
-const SKIP_REASON = '(workflow.post_merge_gate=on_merge): workflow.use_worktrees=false (serial mode) and HEAD^2 does not resolve';
+const SKIP_REASON = '(workflow.post_merge_gate=on_merge): workflow.use_worktrees=false (serial mode) and the current check-in is not a merge';
 const BUILD_SKIP = `○ Post-merge build gate skipped ${SKIP_REASON}\n`;
 const TEST_SKIP = `○ Post-merge test gate skipped ${SKIP_REASON}\n`;
 
@@ -49,45 +50,61 @@ function configPath(dir) {
   return path.join(dir, '.planning', 'config.json');
 }
 
-// Runs one fixture git command through the seam with its default bound and returns its stdout.
-function git(dir, args) {
-  const r = requireExited(runGit(args, { cwd: dir }), `git ${args[0]}`);
-  assert.equal(r.exitCode, 0, `git ${args.join(' ')} exited ${r.exitCode}\n${r.stderr}`);
-  return r.stdout;
+// Each fixture is a real Fossil checkout; FX maps its directory to the fixture for fossil calls and cleanup.
+const FX = new Map();
+function createProject(prefix) {
+  const fx = createFossilRepo({ prefix });
+  fs.mkdirSync(path.join(fx.main, '.planning'), { recursive: true });
+  FX.set(fx.main, fx);
+  return fx.main;
+}
+function cleanupProject(dir) {
+  const fx = FX.get(dir);
+  FX.delete(dir);
+  if (fx) cleanupFossilRepo(fx);
+}
+function fossil(dir, args) {
+  return fossilOrThrow(FX.get(dir), args, dir);
 }
 
-// Writes and commits the config, so HEAD is an ordinary one-parent commit (the fixture's first commit is a root).
+// Writes and commits the config, so the current check-in is an ordinary one-parent check-in.
 function writeWorkflowConfig(dir, workflow) {
   const config = { workflow: { build_command: 'touch build.ran', test_command: 'touch test.ran', ...workflow } };
   fs.writeFileSync(configPath(dir), JSON.stringify(config, null, 2));
-  git(dir, ['add', '-f', '.planning/config.json']);
-  git(dir, ['commit', '-q', '-m', 'config']);
+  fossil(dir, ['add', '--dotfiles', '.planning/config.json']);
+  fossil(dir, ['commit', '-m', 'config', '--no-warnings']);
 }
 
-// Leaves HEAD at a two-parent merge, the shape step 5.5's `--no-ff` merge of a worktree branch produces.
+// Leaves the current check-in a merge (it records merged-from), the shape step 5.5's checkout merge produces.
 function mergeABranch(dir) {
-  const base = git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']).trim();
-  git(dir, ['checkout', '-q', '-b', 'executor-branch']);
   fs.writeFileSync(path.join(dir, 'executor-work.txt'), 'work\n');
-  git(dir, ['add', 'executor-work.txt']);
-  git(dir, ['commit', '-q', '-m', 'executor work']);
-  git(dir, ['checkout', '-q', base]);
-  git(dir, ['merge', '-q', '--no-ff', '-m', 'merge executor-branch', 'executor-branch']);
+  fossil(dir, ['add', 'executor-work.txt']);
+  fossil(dir, ['commit', '-m', 'executor work', '--branch', 'executor-branch', '--no-warnings']);
+  fossil(dir, ['update', 'trunk']);
+  fossil(dir, ['merge', 'executor-branch']);
+  fossil(dir, ['commit', '-m', 'merge executor-branch', '--no-warnings']);
 }
 
-// Commits a lockfile change after recording the pre-merge HEAD where #6511's dependency install reads it. Step 5.5
-// writes that record on its worktree merge path, which a serial run does not take, so the rows write it themselves.
+// The handoff directory the shipped gate resolves in `dir` (keyed by the checkout root).
+function handoffDir(dir) {
+  const line = fs.readFileSync(POST_MERGE_GATE, 'utf8').split(/\r?\n/).map((l) => l.trim()).find((l) => l.startsWith('_GSD_HANDOFF='));
+  assert.ok(line, 'post-merge-gate.md carries the handoff-directory line');
+  const r = runHook('-c', [`${line}\ncd "$_GSD_HANDOFF" && { pwd -W 2>/dev/null || pwd; }`], { interpreter: 'bash', cwd: dir, env: gateEnv(dir, {}) });
+  assert.equal(r.exitCode, 0, r.stderr);
+  return r.stdout.trim();
+}
+
+// Commits a lockfile change after recording the pre-merge check-in where #6511's dependency install reads it. Step 5.5
+// writes that record on its checkout merge path, which a serial run does not take, so the rows write it themselves.
 function changeLockfileAcrossWave(dir) {
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ packageManager: 'npm@10.0.0' }));
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion":3}\n');
-  git(dir, ['add', 'package.json', 'package-lock.json']);
-  git(dir, ['commit', '-q', '-m', 'manifest']);
-  const handoff = path.join(git(dir, ['rev-parse', '--absolute-git-dir']).trim(), 'gsd-handoff');
-  fs.mkdirSync(handoff, { recursive: true });
-  fs.writeFileSync(path.join(handoff, 'pre-merge-head'), git(dir, ['rev-parse', 'HEAD']));
+  fossil(dir, ['add', 'package.json', 'package-lock.json']);
+  fossil(dir, ['commit', '-m', 'manifest', '--no-warnings']);
+  const handoff = handoffDir(dir);
+  fs.writeFileSync(path.join(handoff, 'pre-merge-head'), fossil(dir, ['timeline', '-n', '1', '-t', 'ci', '-F', '%H']).split(/\r?\n/)[0].trim() + '\n');
   fs.writeFileSync(path.join(dir, 'package-lock.json'), '{"lockfileVersion":3,"wave":1}\n');
-  git(dir, ['add', 'package-lock.json']);
-  git(dir, ['commit', '-q', '-m', 'lockfile']);
+  fossil(dir, ['commit', '-m', 'lockfile', '--no-warnings']);
 }
 
 // An `npm` shell function that appends one line of its arguments to GSD_TEST_NPM_LOG, so a row sees whether the gate
@@ -100,7 +117,8 @@ function stubNpm(dir) {
 }
 
 function gateEnv(dir, extraEnv) {
-  const env = { ...process.env, ...homeSandboxEnv(dir), RUNTIME_DIR: ROOT, GSD_TEST_TOOLS: TOOLS_PATH };
+  const fx = FX.get(dir);
+  const env = { ...process.env, ...homeSandboxEnv(dir), RUNTIME_DIR: ROOT, GSD_TEST_TOOLS: TOOLS_PATH, FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user };
   delete env.CLAUDE_ENV_FILE;
   delete env.BASH_ENV; // a host's own BASH_ENV would run in every block; only stubNpm's may
   return { ...env, ...extraEnv };
@@ -134,8 +152,8 @@ function runGate(dir, extraEnv) {
 
 describe('#5822: post-merge gate cadence, run from the shipped step file', () => {
   let tmpDir;
-  beforeEach(() => { tmpDir = createTempGitProject('gsd-pmg-'); });
-  afterEach(() => { cleanup(tmpDir); });
+  beforeEach(() => { tmpDir = createProject('gsd-pmg-'); });
+  afterEach(() => { cleanupProject(tmpDir); });
 
   test('on_merge with use_worktrees false skips both gates and names the reason', () => {
     writeWorkflowConfig(tmpDir, { post_merge_gate: 'on_merge', use_worktrees: false });
@@ -149,7 +167,7 @@ describe('#5822: post-merge gate cadence, run from the shipped step file', () =>
     assert.equal(fs.existsSync(path.join(tmpDir, '.git', 'gsd-handoff', 'wave-failures')), false, 'a skip records no wave failure');
   });
 
-  test('on_merge with use_worktrees false runs both gates when HEAD^2 resolves (control)', () => {
+  test('on_merge with use_worktrees false runs both gates when the current check-in is a merge (control)', () => {
     writeWorkflowConfig(tmpDir, { post_merge_gate: 'on_merge', use_worktrees: false });
     mergeABranch(tmpDir);
     const r = runGate(tmpDir);
@@ -183,8 +201,8 @@ describe('#5822: post-merge gate cadence, run from the shipped step file', () =>
 
 describe('#5822: the gate-off path skips #6511\'s dependency install', () => {
   let tmpDir;
-  beforeEach(() => { tmpDir = createTempGitProject('gsd-pmg-dep-'); });
-  afterEach(() => { cleanup(tmpDir); });
+  beforeEach(() => { tmpDir = createProject('gsd-pmg-dep-'); });
+  afterEach(() => { cleanupProject(tmpDir); });
 
   test('on_merge with use_worktrees false and a lockfile changed across the wave skips the install', () => {
     writeWorkflowConfig(tmpDir, { post_merge_gate: 'on_merge', use_worktrees: false });
@@ -213,8 +231,8 @@ describe('#5822: the gate-off path skips #6511\'s dependency install', () => {
 
 describe('#5822: workflow.post_merge_gate config key', () => {
   let tmpDir;
-  beforeEach(() => { tmpDir = createTempGitProject('gsd-pmg-cfg-'); });
-  afterEach(() => { cleanup(tmpDir); });
+  beforeEach(() => { tmpDir = createProject('gsd-pmg-cfg-'); });
+  afterEach(() => { cleanupProject(tmpDir); });
 
   const run = (args) => runGsdTools(args, tmpDir, homeSandboxEnv(tmpDir));
 

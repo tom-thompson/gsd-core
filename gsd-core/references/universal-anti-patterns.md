@@ -41,12 +41,12 @@ Reference: `gsd-core/references/questioning.md` for the full anti-pattern list.
 16. **Do not** create artifacts the user did not approve -- always confirm before writing new planning documents.
 17. **Do not** modify files outside the workflow's stated scope -- check the plan's files_modified list.
 18. **Do not** suggest multiple next actions without clear priority -- one primary suggestion, alternatives listed secondary.
-19. **Do not** use `git add .` or `git add -A` -- stage specific files only.
+19. **Do not** commit "everything" -- Fossil has no staging index, so every `gsd_run vcs commit` names its specific files (`--files`).
 20. **Do not** include sensitive information (API keys, passwords, tokens) in planning documents or commits.
 
 ## Error Recovery Rules
 
-21. **Git lock detection**: Before any git operation, if it fails with "Unable to create lock file", check for stale `.git/index.lock` and advise the user to remove it (do not remove automatically).
+21. **Repository lock detection**: Fossil uses SQLite locking. If a fossil operation fails with "database is locked", wait briefly and retry; if it persists, tell the user another process holds the repository. Never delete `.fslckout`/`_FOSSIL_` or the repository file.
 22. **Config fallback awareness**: Config loading returns `null` silently on invalid JSON. If your workflow depends on config values, check for null and warn the user: "config.json is invalid or missing -- running with defaults."
 23. **Partial state recovery**: If STATE.md references a phase directory that doesn't exist, do not proceed silently. Warn the user and suggest diagnosing the mismatch.
 

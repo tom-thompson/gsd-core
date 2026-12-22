@@ -2,7 +2,7 @@
 
 # Forensics Workflow
 
-Post-mortem investigation for failed or stuck GSD workflows. Analyzes git history,
+Post-mortem investigation for failed or stuck GSD workflows. Analyzes Fossil history,
 `.planning/` artifacts, and file system state to detect anomalies and generate a
 structured diagnostic report.
 
@@ -31,21 +31,20 @@ Record the problem description for the report.
 
 Collect data from all available sources. Missing sources are fine — adapt to what exists.
 
-### 2a. Git History
+### 2a. Fossil History
 
 ```bash
-# Recent commits (last 30)
-git log --oneline -30
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+# Recent check-ins (last 30), each line: <id> <date> <time> <user> [<branch>] <subject> — the
+# date/time column doubles as the timestamp for gap analysis
+gsd_run vcs log --limit 30 --raw
 
-# Commits with timestamps for gap analysis
-git log --format="%H %ai %s" -30
-
-# Files changed in recent commits (detect repeated edits)
-git log --name-only --format="" -20 | sort | uniq -c | sort -rn | head -20
+# Files changed in recent check-ins (detect repeated edits)
+for _c in $(gsd_run vcs log --limit 20 --raw | cut -d' ' -f1); do gsd_run vcs files "$_c" --raw; done | sort | uniq -c | sort -rn | head -20
 
 # Uncommitted work
-git status --short
-git diff --stat
+gsd_run vcs status --raw
+fossil diff --numstat
 ```
 
 Record:
@@ -70,7 +69,6 @@ Extract:
 For each phase directory in `{planning_root}/phases/*/`:
 
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 PLANNING_ROOT=$(gsd_run query planning.inspect ${GSD_WS:+--ws=${GSD_WS##* }} --pick generated_from.planning_root)
 : "${PLANNING_ROOT:?}"
 ls "${PLANNING_ROOT}"/phases/*/
@@ -90,13 +88,13 @@ Track: which phases have complete artifact sets vs gaps.
 Read `.planning/reports/SESSION_REPORT.md` if it exists — extract last session outcomes,
 work completed, token estimates.
 
-### 2e. Git Worktree State
+### 2e. Executor Checkout State
 
 ```bash
-git worktree list
+gsd_run checkout list
 ```
 
-Check for orphaned worktrees (from crashed agents).
+Check for orphaned executor checkouts (from crashed agents): any entry listed beyond the main checkout.
 
 ## Step 3: Detect Anomalies
 
@@ -108,7 +106,7 @@ Evaluate the gathered evidence against these anomaly patterns:
 
 ```bash
 # Look for files committed repeatedly in sequence
-git log --name-only --format="---COMMIT---" -20
+for _c in $(gsd_run vcs log --limit 20 --raw | cut -d' ' -f1); do echo "---COMMIT---"; gsd_run vcs files "$_c" --raw; done
 ```
 
 Parse commit boundaries. If any file appears in 3+ consecutive commits, flag as:
@@ -130,7 +128,7 @@ For each phase that should be complete:
 active plan.
 
 Run the same comparison as the execute-phase safe-resume verifier: identify the
-active plan from STATE.md/phase artifacts, search git history for that plan id,
+active plan from STATE.md/phase artifacts, search Fossil history (`gsd_run vcs log`) for that plan id,
 then compare against the expected SUMMARY.md path. If production commits exist
 but SUMMARY.md is missing, flag a high-confidence partial-plan drift anomaly.
 This usually means an executor was interrupted after implementation commits but
@@ -141,8 +139,8 @@ before atomic close-out.
 **Signal:** Large gap between last commit and current time, with STATE.md showing mid-execution.
 
 ```bash
-# Time since last commit
-git log -1 --format="%ai"
+# Time since last check-in (the date/time columns)
+gsd_run vcs log --limit 1 --raw
 ```
 
 If STATE.md shows an active phase but the last commit is >2 hours old and there are
@@ -150,12 +148,12 @@ uncommitted changes, flag as potential abandonment or crash.
 
 ### Crash/Interruption Detection
 
-**Signal:** Uncommitted changes + STATE.md shows mid-execution + orphaned worktrees.
+**Signal:** Uncommitted changes + STATE.md shows mid-execution + orphaned executor checkouts.
 
 Combine:
-- `git status` shows modified/staged files
+- `gsd_run vcs status` shows modified/added/deleted files
 - STATE.md has an active execution entry
-- `git worktree list` shows worktrees beyond the main one
+- `gsd_run checkout list` shows checkouts beyond the main one
 
 ### Scope Drift Detection
 
@@ -170,7 +168,7 @@ the phase's domain.
 **Signal:** Commit messages containing "fix test", "revert", or re-commits of test files.
 
 ```bash
-git log --oneline -20 | grep -iE "fix test|revert|broken|regression|fail"
+gsd_run vcs log --limit 20 --raw | grep -iE "fix test|revert|broken|regression|fail"
 ```
 
 ## Step 4: Generate Report
@@ -197,7 +195,7 @@ Write to `.planning/forensics/report-$(date +%Y%m%d-%H%M%S).md`:
 - **Commits (last 30):** {count}
 - **Time span:** {earliest} → {latest}
 - **Uncommitted changes:** {yes/no — list if yes}
-- **Active worktrees:** {count — list if >1}
+- **Active executor checkouts:** {count — list if >1}
 
 ### Planning State
 - **Current milestone:** {version or "none"}
@@ -237,7 +235,7 @@ Based on the evidence above, the most likely explanation is:
 
 **Redaction rules:**
 - Replace absolute paths with relative paths (strip `$HOME` prefix)
-- Remove any API keys, tokens, or credentials found in git diff output
+- Remove any API keys, tokens, or credentials found in `fossil diff` output
 - Truncate large diffs to first 50 lines
 
 ## Step 5: Present Report

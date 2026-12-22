@@ -4,8 +4,8 @@
 // each gated on its mode flag AND a file-existence test; the executor's required_reading lists both conditionally, its
 // materialization fallback restores both from the pre-dispatch commit, and the planner and executor carry the same two
 // literal conditional lines (anti-drift). The file-existence guards are read by linear walks (the test's `\s+` and
-// `[^"]*` were unbounded). The order assertion needs both `git show` and `<required_reading>` in the executor prompt
-// (the test also passed when `git show` was absent; the PLAN.md assertion requires it separately). Was
+// `[^"]*` were unbounded). The order assertion needs both the main-checkout copy (`cp "$QUICK_MAIN_ROOT/`) and `<required_reading>` in the executor prompt
+// (the test also passed when the copy was absent; the PLAN.md assertion requires it separately). Was
 // tests/quick-commit-boundary-context-research.test.cjs.
 
 const STEP = 'gsd-core/workflows/quick/steps/worktree-pre-dispatch-commit.md';
@@ -109,26 +109,26 @@ module.exports = {
         const found = executorPrompt(text);
         if (found.error) return once(found.error);
         const { prompt } = found;
-        const show = prompt.indexOf('git show');
+        const show = prompt.indexOf('cp "$QUICK_MAIN_ROOT/');
         const reading = prompt.indexOf(OPEN_TAG);
-        if (!prompt.includes('QUICK_PLAN_COMMIT')) return once('it names no QUICK_PLAN_COMMIT');
+        if (!prompt.includes('QUICK_MAIN_ROOT')) return once('it names no QUICK_MAIN_ROOT');
         if (!prompt.includes('CONTEXT.md')) return 'it names no CONTEXT.md';
-        // A prompt with no git show at all is reported by the PLAN.md materialization assertion below.
+        // A prompt with no copy at all is reported by the PLAN.md materialization assertion below.
         if (show === -1) return true;
-        return (reading !== -1 && show < reading) || 'git show does not come before the required_reading block';
-      }, 'the executor prompt must materialize CONTEXT.md from QUICK_PLAN_COMMIT before required_reading can prime paths, as it does for PLAN.md')
+        return (reading !== -1 && show < reading) || 'the copy from the main checkout does not come before the required_reading block';
+      }, 'the executor prompt must materialize CONTEXT.md from the main checkout (QUICK_MAIN_ROOT) before required_reading can prime paths, as it does for PLAN.md')
       .satisfies((text) => {
         const found = executorPrompt(text);
         if (found.error) return once(found.error);
-        if (!found.prompt.includes('QUICK_PLAN_COMMIT')) return once('it names no QUICK_PLAN_COMMIT');
+        if (!found.prompt.includes('QUICK_MAIN_ROOT')) return once('it names no QUICK_MAIN_ROOT');
         return found.prompt.includes('RESEARCH.md') || 'it names no RESEARCH.md';
-      }, 'the executor prompt must materialize RESEARCH.md from QUICK_PLAN_COMMIT the same way it does for PLAN.md')
+      }, 'the executor prompt must materialize RESEARCH.md from the main checkout the same way it does for PLAN.md')
       .satisfies((text) => {
         const found = executorPrompt(text);
         if (found.error) return once(found.error);
-        if (!found.prompt.includes('QUICK_PLAN_COMMIT')) return once('it names no QUICK_PLAN_COMMIT');
-        return found.prompt.includes('git show') || 'it has no git show of the plan commit';
-      }, 'the PLAN.md materialization via git show of the plan commit must remain')
+        if (!found.prompt.includes('QUICK_MAIN_ROOT')) return once('it names no QUICK_MAIN_ROOT');
+        return found.prompt.includes('cp "$QUICK_MAIN_ROOT/$QUICK_PLAN_PATH"') || 'it has no copy of the plan from the main checkout';
+      }, 'the PLAN.md materialization by copy from the main checkout must remain')
       .satisfies((text) => {
         const planner = blockAt(text, PLANNER_BLOCK, 'planner');
         if (planner.error) return once(planner.error);

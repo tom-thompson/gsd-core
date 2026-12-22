@@ -141,6 +141,8 @@ const GSD_CURSOR_PRE_TOOL_HOOK_SCRIPT = 'gsd-cursor-pre-tool.js';
 const GSD_CURSOR_STOP_HOOK_SCRIPT = 'gsd-cursor-stop.js';
 const GSD_CURSOR_SUBAGENT_START_HOOK_SCRIPT = 'gsd-cursor-subagent-start.js';
 const GSD_CURSOR_SUBAGENT_STOP_HOOK_SCRIPT = 'gsd-cursor-subagent-stop.js';
+/** Companion of the Cursor postToolUse/sessionStart scripts (no hooks.json entry): the Fossil-wiki planning sync. */
+const GSD_PLANNING_WIKI_SYNC_HOOK_SCRIPT = 'gsd-planning-wiki-sync.js';
 const GSD_CURSOR_HOOK_MARKER = 'gsd-managed';
 
 // The full set of Cursor hook events GSD manages — sourced from the adapter
@@ -2362,7 +2364,7 @@ function stageTransitiveHookLibs(opts: {
       //
       // KNOWN LIMIT, disclosed rather than papered over: this does NOT make the
       // scan comment-aware. A comment naming a REAL helper — `require(
-      // './lib/git-cmd.js')` in prose — still registers it and would over-stage
+      // './lib/vcs-cmd.js')` in prose — still registers it and would over-stage
       // that helper. Closing that needs a comment-stripping pass; the
       // line-based stripper in scripts/lint-hooks-runtime-build-seam.cjs is the
       // precedent (its header explains why the naive two-regex strip corrupts
@@ -2470,6 +2472,19 @@ function writeCursorHooksJson(targetDir: string, src: string, opts?: WriteCursor
     }
   }
 
+  // Phase 7b: the Cursor postToolUse and sessionStart scripts hand `.planning/` writes and
+  // session start to gsd-planning-wiki-sync.js (planning docs kept in the Fossil wiki). It
+  // has no hooks.json entry of its own, so it is staged beside them as a companion.
+  const companionSources: string[] = [];
+  if (installedScripts.has(GSD_CURSOR_POST_TOOL_HOOK_SCRIPT) || installedScripts.has(GSD_CURSOR_SESSION_HOOK_SCRIPT)) {
+    const companionSrc = path.join(srcHooksDir, GSD_PLANNING_WIKI_SYNC_HOOK_SCRIPT);
+    if (fs.existsSync(companionSrc)) {
+      const content = fs.readFileSync(companionSrc, 'utf8').replace(/gsd:/gi, 'gsd-');
+      fs.writeFileSync(path.join(hooksDir, GSD_PLANNING_WIKI_SYNC_HOOK_SCRIPT), content);
+      companionSources.push(content);
+    }
+  }
+
   // Stage the hooks/lib/ helpers the staged scripts require (#2587), TRANSITIVELY
   // (#3911 review): a lib helper can itself require a sibling under lib/ (e.g.
   // hooks/lib/hook-exit.js requires './cli-exit.js', which requires
@@ -2483,7 +2498,7 @@ function writeCursorHooksJson(targetDir: string, src: string, opts?: WriteCursor
   // "./lib/X" OR bare "./X" (sibling-within-lib) requires, so the requirement
   // graph is derived to a fixed point instead of one hand-tuned level deep.
   stageTransitiveHookLibs({
-    seedSources: [...installedScripts].map((script) => fs.readFileSync(path.join(hooksDir, script), 'utf8')),
+    seedSources: [...[...installedScripts].map((script) => fs.readFileSync(path.join(hooksDir, script), 'utf8')), ...companionSources],
     srcLibDir: path.join(srcHooksDir, 'lib'),
     destLibDir: path.join(hooksDir, 'lib'),
     runtimeLabel: 'Cursor',
@@ -2787,7 +2802,7 @@ function writeWindsurfHooksJson(targetDir: string, src: string, opts?: WriteWind
   // sets hostBehaviors.skipSharedHooksInstall, so like Cursor it never reaches
   // installSharedHooksBundle — the only other stager of hooks/lib — and it was
   // staging neither. Both Cascade guards require helpers at module load:
-  // gsd-windsurf-pre-write.js requires ./lib/hook-exit.js and ./lib/git-probe.js,
+  // gsd-windsurf-pre-write.js requires ./lib/hook-exit.js and ./lib/vcs-probe.js,
   // gsd-windsurf-pre-command.js requires ./lib/hook-exit.js. Measured against a
   // real `--windsurf --global` install before this call existed: the installer
   // exited 0, hooks/ held only the two scripts, and running either one exited 1
@@ -3102,6 +3117,12 @@ const SETTINGS_JSON_HOOK_ROWS: readonly SettingsJsonHookRow[] = deepFreeze([
   { file: 'gsd-read-guard.js', event: 'pre', matcher: 'Write|Edit', timeout: 5,
     command: { opts: 'readGuardCommand' },
     configuredMessage: 'Configured read-before-edit guard hook', skipLabel: 'read guard hook' },
+  // Planning docs in the Fossil wiki (ADR-XXXX §3, Phase 7b): push each .planning/ write to its page,
+  // pull the mirror at session start. Inert when planning.store is "files" or outside a Fossil checkout.
+  { file: 'gsd-planning-wiki-sync.js', event: 'post', matcher: 'Write|Edit|MultiEdit', timeout: 30, command: { build: 'js' },
+    configuredMessage: 'Configured planning wiki write-through hook (inert unless planning.store is "wiki")', skipLabel: 'planning wiki sync hook' },
+  { file: 'gsd-planning-wiki-sync.js', event: 'SessionStart', timeout: 30, command: { build: 'js' },
+    configuredMessage: 'Configured planning wiki pull at session start', skipLabel: 'planning wiki pull hook' },
   // Read-time prompt injection scanning (#2201).
   { file: 'gsd-read-injection-scanner.js', event: 'post', matcher: 'Read', timeout: 5,
     command: { opts: 'readInjectionScannerCommand' },

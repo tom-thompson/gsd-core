@@ -95,7 +95,7 @@ function isSafeHooksCopyEntry(srcPath) {
 /**
  * A throwaway copy of `hooks/` that the hook can actually run from.
  *
- * `hooks/lib/git-cmd.js` requires `../gsd-core/bin/lib/token-scanner.cjs`,
+ * `hooks/lib/vcs-cmd.js` requires `../gsd-core/bin/lib/token-scanner.cjs`,
  * resolved relative to the hooks directory's PARENT. A copy dropped in a bare
  * tmpdir cannot resolve it: the classifier throws and the hook FAILS OPEN,
  * returning 0 for every input including garbage. Three control runs read as
@@ -204,7 +204,7 @@ function makeProject(t, count) {
 
 function runValidate(hookPath, cwd, message, extraEnv = {}) {
   const r = runHook(hookPath, [], {
-    input: JSON.stringify({ tool_input: { command: `git commit -m "${message}"` } }),
+    input: JSON.stringify({ tool_input: { command: `fossil commit -m "${message}"` } }),
     encoding: 'utf-8',
     cwd,
     interpreter: 'bash',

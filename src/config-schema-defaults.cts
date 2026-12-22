@@ -7,7 +7,7 @@ const { CONFIG_DEFAULTS } = configLoader;
 import configSchema = require('./config-schema.cjs');
 import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 const { getCapabilityConfigSchema } = configSchema;
-import { COMMIT_TIMEOUT_DEFAULT_MS } from './git-commit-timeout.cjs';
+import { COMMIT_TIMEOUT_DEFAULT_MS } from './vcs-commit-timeout.cjs';
 
 /**
  * Schema-level defaults for well-known config keys.
@@ -21,11 +21,11 @@ const SCHEMA_DEFAULTS: Record<string, unknown> = {
   'planner.stall_detection_enabled': CONFIG_DEFAULTS.planner_stall_detection_enabled,
   'planner.stall_detect_interval_minutes': 5,
   'planner.stall_threshold_minutes': 10,
-  'git.create_tag': true,
-  'git.commit_timeout_ms': COMMIT_TIMEOUT_DEFAULT_MS,
+  'vcs.create_tag': true,
+  'vcs.commit_timeout_ms': COMMIT_TIMEOUT_DEFAULT_MS,
   // #5706 (epic #3628): per-repository milestone tagging mode. `single` is
   // exactly the pre-existing behavior; `per_repo` is opt-in.
-  'git.repo_tagging': 'single',
+  'vcs.repo_tagging': 'single',
   // #1689: per-plan agent_hint executor routing — default-on. A no-op for plans
   // without an agent_hint field, so existing dispatch is byte-identical.
   'workflow.agent_hint_routing': true,
@@ -66,7 +66,7 @@ const SCHEMA_DEFAULTS: Record<string, unknown> = {
   // #4974: gates.* confirmation toggles — an absent key must resolve to the
   // documented default (true) rather than "Key not found", matching
   // config-defaults.manifest.json's `gates` block. Literal here (like
-  // git.create_tag above) rather than derived from config-loader.cjs's flat
+  // vcs.create_tag above) rather than derived from config-loader.cjs's flat
   // CONFIG_DEFAULTS: that flat projection is enumerated 1:1 against
   // gsd-core/references/planning-config.md by
   // tests/config-field-docs.test.cjs, and these 3 keys are internal workflow

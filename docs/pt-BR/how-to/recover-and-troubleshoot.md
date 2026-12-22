@@ -133,10 +133,12 @@ Verifica a proteção de utilização da janela de contexto. Emite aviso em 60%,
 Os subagentes `gsd-executor` do GSD precisam de acesso Bash com permissão de escrita. Adicione os padrões necessários em `~/.claude/settings.json` sob `permissions.allow`. No mínimo:
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git checkout:*)"
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)"
 ```
 
 Para padrões específicos de stack (Rails, Python, Node, Rust), consulte a tabela completa em `docs/USER-GUIDE.md` em "Executor Subagent Gets Permission denied".
@@ -165,10 +167,10 @@ Defina `parallelization.enabled` como `false`.
 
 ### Se um subagente parece ter falhado, mas commits foram feitos
 
-Verifique o log do git antes de concluir que algo quebrou:
+Verifique o timeline do Fossil antes de concluir que algo quebrou:
 
 ```bash
-git log --oneline -10
+fossil timeline -n 10 -t ci
 ```
 
 Um bug de classificação conhecido do Claude Code pode reportar falha enquanto o trabalho foi concluído com sucesso. Os orquestradores do GSD verificam a saída real, mas se você vir uma discrepância, os commits são a fonte da verdade.
@@ -225,7 +227,7 @@ Ou com uma descrição:
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-`/gsd-forensics` executa uma investigação post-mortem: anomalias no histórico do git, integridade dos artefatos, consistência do STATE.md, trabalho não commitado e worktrees órfãs. Grava um relatório em `.planning/forensics/` e apresenta etapas de remediação recomendadas. É somente leitura e nunca modifica os arquivos do seu projeto.
+`/gsd-forensics` executa uma investigação post-mortem: anomalias no histórico do Fossil, integridade dos artefatos, consistência do STATE.md, trabalho não commitado e checkouts de executor órfãos. Grava um relatório em `.planning/forensics/` e apresenta etapas de remediação recomendadas. É somente leitura e nunca modifica os arquivos do seu projeto.
 
 ### Se você precisa reverter uma fase ou plano
 

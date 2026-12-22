@@ -122,7 +122,7 @@ npx shadcn diff <component>   # compare against the official registry
 
 **输出：** `{padded_phase}-UI-REVIEW.md`，包含评分和前三项优先修复事项。当配置了 `gsd-browser` 等浏览器 MCP 服务器时，审计还会捕获截图作为视觉证据。
 
-**截图存储：** 截图保存至 `.planning/ui-reviews/`。系统会自动创建 `.gitignore` 以防止二进制文件提交到 git。截图会在 `/gsd-complete-milestone` 期间清理。
+**截图存储：** 截图保存至 `.planning/ui-reviews/`。系统会自动把截图的匹配模式加入 Fossil ignore-glob（存在 `.fossil-settings/ignore-glob` 时写入该文件，否则写入本地 `ignore-glob` 设置），以防止二进制文件提交到仓库。截图会在 `/gsd-complete-milestone` 期间清理。
 
 ---
 

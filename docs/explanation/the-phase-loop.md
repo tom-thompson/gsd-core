@@ -56,7 +56,7 @@ Verification is not just testing. It checks requirement coverage (were all the R
 
 ### Ship
 
-The Ship step creates the pull request and archives the phase artefacts. `STATE.md` is updated to mark the phase complete. The loop then begins again for the next phase.
+The Ship step commits any remaining files, merges the work branch into trunk, runs `fossil sync`, and records the result on the phase ticket. `STATE.md` is updated to mark the phase complete. The loop then begins again for the next phase.
 
 ---
 

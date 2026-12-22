@@ -77,19 +77,19 @@ GSD 워크스페이스 관리 — 리포지토리 복사본과 독립적인 `.pl
 |------|-------------|
 | `--new` | 새 워크스페이스 생성 (`--name`, `--repos` 등과 함께 사용) |
 | `--list` | 활성 GSD 워크스페이스 및 상태 나열 |
-| `--remove <name>` | 워크스페이스 삭제 및 git 워크트리 정리 |
+| `--remove <name>` | 워크스페이스 삭제 및 Fossil 체크아웃 닫기 |
 | `--name <name>` | 워크스페이스 이름 (`--new`와 함께 사용) |
 | `--repos repo1,repo2` | 쉼표로 구분된 리포지토리 경로 또는 이름 (`--new`와 함께 사용) |
 | `--path /target` | 대상 디렉토리 (기본값: `~/gsd-workspaces/<name>`) |
-| `--strategy worktree\|clone` | 복사 전략 (기본값: `worktree`) |
+| `--strategy worktree\|clone` | 복사 전략 (기본값: `worktree` — 같은 저장소 파일의 두 번째 `fossil open` 체크아웃; `clone`은 `fossil clone`으로 만든 독립 저장소 파일. 전략 이름은 역사적 이름 유지) |
 | `--branch <name>` | 체크아웃할 브랜치 (기본값: `workspace/<name>`) |
 | `--auto` | 대화형 질문 생략 |
 
 **사용 사례:**
 - 멀티 리포지토리: 격리된 GSD 상태로 일부 리포지토리에서 작업
-- 기능 격리: `--repos .`는 현재 리포지토리의 워크트리 생성
+- 기능 격리: `--repos .`는 현재 리포지토리의 추가 Fossil 체크아웃 생성
 
-**생성 결과:** `WORKSPACE.md`, `.planning/`, 리포지토리 복사본 (워크트리 또는 클론)
+**생성 결과:** `WORKSPACE.md`, `.planning/`, 리포지토리 복사본 (Fossil 체크아웃 또는 클론)
 
 ```bash
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
@@ -259,7 +259,7 @@ WebSearch에서 가져온 패키지는 `[ASSUMED]`(`[VERIFIED]`가 아님)로 �
 | `--no-cross-ai` | 아니요 | 설정에서 크로스 AI가 활성화되어 있어도 로컬 실행 강제 |
 
 **전제 조건:** 단계에 PLAN.md 파일 존재
-**생성 결과:** 계획당 `{phase}-{N}-SUMMARY.md`, git 커밋, 단계가 완전히 완료되면 `{phase}-VERIFICATION.md`
+**생성 결과:** 계획당 `{phase}-{N}-SUMMARY.md`, Fossil 커밋(병렬 실행 시 계획별 체크아웃의 `gsd/<phase>-<plan>` 브랜치에서 커밋 후 trunk로 병합), 단계가 완전히 완료되면 `{phase}-VERIFICATION.md`
 
 **패키지 설치 실패 (v1.42.1):** 계획의 설치 단계가 실패하면 실행자는 `checkpoint:human-verify`를 표시하고 중지합니다. 비슷한 이름의 대안을 자동으로 설치하지 않습니다. 이는 의도적인 동작입니다 — 패키지 이름을 자동으로 대체하는 것은 슬로프스쿼팅이 확산되는 방식이기 때문입니다. 레지스트리 페이지에서 패키지를 확인한 후 체크포인트에 응답하세요.
 
@@ -294,22 +294,20 @@ WebSearch에서 가져온 패키지는 `[ASSUMED]`(`[VERIFIED]`가 아님)로 �
 
 ### `/gsd-ship`
 
-완성된 단계 작업으로부터 자동 생성된 본문으로 PR을 생성합니다.
+검증을 통과한 단계 작업을 Fossil 저장소로 출시합니다: 남은 파일을 명시적 파일 목록으로 커밋 → 선택적 리뷰 → 작업 브랜치를 기본 브랜치(`trunk`)에 병합 → `fossil sync` → 티켓 사용 시 단계 티켓에 출시 기록. Fossil에는 PR이 없으므로 리뷰는 병합 전에 이 자리에서 이루어집니다(셀프 리뷰는 `fossil ui`, 또는 브랜치를 동기화해 팀원 리뷰 후 `/gsd-ship` 재실행).
 
 | 인수 | 필수 | 설명 |
 |----------|----------|-------------|
 | `N` | 아니요 | 단계 번호 또는 마일스톤 버전 (예: `4` 또는 `v1.0`) |
-| `--draft` | 아니요 | 초안 PR로 생성 |
 
-**전제 조건:** 단계 검증 완료 (`/gsd-verify-work` 통과), `gh` CLI 설치 및 인증됨
-**생성 결과:** 계획 아티팩트로부터 풍부한 본문이 포함된 GitHub PR, STATE.md 업데이트
+**전제 조건:** 단계 검증 완료 (`/gsd-verify-work` 통과), Fossil 체크아웃
+**생성 결과:** 계획 아티팩트로 만든 출시 노트를 코멘트로 갖는 `trunk`의 병합 체크인, 단계 티켓 기록, STATE.md 업데이트
 
 ```bash
-/gsd-ship 4                         # 단계 4 배포
-/gsd-ship 4 --draft                 # 초안 PR로 배포
+/gsd-ship 4                         # 단계 4 출시
 ```
 
-**PR 본문 포함 내용:**
+**출시 노트 포함 내용:**
 - ROADMAP.md의 단계 목표
 - SUMMARY.md 파일의 변경사항 요약
 - 반영된 요구사항 (REQ-ID)
@@ -317,7 +315,45 @@ WebSearch에서 가져온 패키지는 `[ASSUMED]`(`[VERIFIED]`가 아님)로 �
 - 주요 결정 사항
 - `ship.pr_body_sections`에서 선택적으로 구성된 PRD 스타일 섹션
 
-커스텀 PR 본문 섹션에 대한 온보딩, 예시, 검증 규칙은 [Custom PR Body Sections](../ship-pr-body-sections.md)를 참조하세요.
+커스텀 본문 섹션(`ship.pr_body_sections`, 키 이름은 역사적 이름 유지)에 대한 온보딩, 예시, 검증 규칙은 [Custom PR Body Sections](../ship-pr-body-sections.md)를 참조하세요.
+
+> **`gsd-pr-branch`는 폐지되었습니다.** Fossil에는 PR이 없고, `planning.store: "wiki"`이면 계획 문서가 체크아웃에 들어가지 않으므로 계획 커밋을 걸러낸 별도 브랜치가 필요 없습니다. `planning.pr_strict` 설정도 함께 제거되었습니다. 기존 git 프로젝트는 [git에서 Fossil로 마이그레이션](../migration/git-to-fossil.md)을 참조하세요.
+
+---
+
+### `/gsd-inbox`
+
+프로젝트의 Fossil 티켓 인박스를 분류합니다 — 담당자가 없는 열린 티켓, 외부 티켓, GSD 필드 없이 등록된 티켓을 나열하고 각각의 완성도를 검토해 종류, 범위, 카테고리, 담당자, 링크를 제안하며, 선택적으로 `gsd-tools tickets set`으로 적용합니다. (GitHub 이슈/PR이 아닌 Fossil 티켓 대상)
+
+| 플래그 | 설명 |
+|------|-------------|
+| `--external` | 외부 범위 티켓만 분류 |
+| `--gsd` | GSD 범위 티켓만 분류 |
+| `--apply` | 확인 후 제안된 필드 변경 적용 |
+| `--close-incomplete` | 확인 후 처리하기에 너무 불완전한 티켓을 사유와 함께 닫기 |
+| `--limit N` | 목록당 최대 N개 티켓 조회 (기본값 100) |
+
+```bash
+/gsd-inbox
+/gsd-inbox --external --apply
+```
+
+---
+
+### `/gsd-tickets`
+
+이 Fossil 저장소의 티켓을 GSD 티켓 스키마(`gsd-core/templates/fossil-tickets/v<N>/`)와 비교하고 맞춥니다. `apply`는 스키마를 적용하고 에이전트의 담당자/작업 큐인 Fossil 사용자 `clanker`를 생성합니다. 티켓은 상태와 담당을, 위키 페이지는 내용을 소유합니다. 상태: Open, Planned, In Progress, Blocked, Review, Verified, Closed, Deferred. plan-phase는 단계/계획 티켓을 만들고, execute-phase는 In Progress/Review로, verify-work는 Verified/Closed로 옮기며, `/gsd-next`와 `/gsd-progress`는 `clanker` 큐를 읽습니다.
+
+| 모드 | 설명 |
+|------|-------------|
+| `check` (기본값) | 스키마 차이 보고 |
+| `apply` | 스키마 적용 및 `clanker` 사용자 생성 |
+| `migrate` | 이전 스키마 버전에서 마이그레이션 |
+
+```bash
+/gsd-tickets check
+/gsd-tickets apply
+```
 
 ---
 
@@ -372,7 +408,7 @@ WebSearch에서 가져온 패키지는 `[ASSUMED]`(`[VERIFIED]`가 아님)로 �
 마일스톤 아카이브, 릴리스 태그 생성.
 
 **전제 조건:** 마일스톤 감사 완료 (권장)
-**생성 결과:** `MILESTONES.md` 항목, git 태그
+**생성 결과:** `MILESTONES.md` 항목, Fossil 태그(`fossil tag add`)
 
 ```bash
 /gsd-complete-milestone
@@ -630,7 +666,7 @@ Nyquist 검증 갭을 소급하여 감사하고 보완합니다.
 
 ### `/gsd-undo`
 
-안전한 git 되돌리기 — 의존성 확인 및 확인 게이트를 통해 단계 매니페스트를 사용하여 GSD 단계 또는 계획 커밋 롤백.
+안전한 Fossil 되돌리기 — 의존성 확인 및 확인 게이트를 통해 단계 매니페스트를 사용하여 GSD 단계 또는 계획 커밋 롤백.
 
 | 플래그 | 필수 | 설명 |
 |------|----------|-------------|
@@ -823,9 +859,9 @@ GSD 보장을 통해 애드혹 작업을 실행합니다.
 
 ### `/gsd-cleanup`
 
-완료된 마일스톤에서 누적된 단계 디렉토리를 아카이브하고 업스트림이 삭제된 로컬 브랜치를 정리합니다.
+완료된 마일스톤에서 누적된 단계 디렉토리를 아카이브하고 기본 브랜치에 병합이 끝난 `gsd/*` 실행기 브랜치를 닫습니다.
 
-**동작:** 아카이브할 단계 디렉토리의 드라이런 요약(`.planning/phases/`에서 `.planning/milestones/v{X.Y}-phases/`로 이동)과 업스트림이 없어진 로컬 브랜치(`git fetch --prune`으로 정리)를 표시합니다. 변경 사항 작성 전 확인이 필요합니다. 현재 체크아웃된 브랜치는 절대 정리되지 않습니다.
+**동작:** 아카이브할 단계 디렉토리의 드라이런 요약(`.planning/phases/`에서 `.planning/milestones/v{X.Y}-phases/`로 이동)과 기본 브랜치에 완전히 병합된 열린 `gsd/*` 브랜치 목록을 표시합니다. 변경 사항 작성 전 확인이 필요합니다. Fossil 브랜치는 삭제되지 않고 **닫히며**(체크인은 저장소에 남음), 기본 브랜치와 현재 체크아웃된 브랜치는 절대 닫히지 않습니다.
 
 ```bash
 /gsd-cleanup
@@ -895,7 +931,7 @@ GSD 보장을 통해 애드혹 작업을 실행합니다.
 **생성 결과:** `.planning/forensics/report-{timestamp}.md`
 
 **조사 범위:**
-- Git 기록 분석 (최근 커밋, 정체 패턴, 시간 공백)
+- Fossil 이력 분석 (최근 커밋, 정체 패턴, 시간 공백)
 - 아티팩트 무결성 (완료된 단계에 예상되는 파일)
 - STATE.md 이상 및 세션 기록
 - 커밋되지 않은 작업, 충돌, 포기된 변경사항
@@ -980,7 +1016,7 @@ GSD 보장을 통해 애드혹 작업을 실행합니다.
 
 - **계획** — 리서치, 계획 검사기, 패턴 매퍼, Nyquist, UI 단계, UI 게이트, AI 단계
 - **실행** — 검증기, TDD 모드, 코드 리뷰, 코드 리뷰 깊이 _(조건부 — 코드 리뷰가 켜져 있을 때만)_, UI 리뷰
-- **문서 및 출력** — 커밋 문서, 논의 건너뜀, 워크트리
+- **문서 및 출력** — 커밋 문서, 논의 건너뜀, 병렬 실행기 체크아웃(`workflow.use_worktrees`)
 - **기능** — Intel, Graphify
 - **모델 및 파이프라인** — 모델 프로필, 자동 진행, 분기
 - **기타** — 컨텍스트 경고, 리서치 Q
@@ -1010,7 +1046,7 @@ GSD 설정을 대화형으로 구성합니다 — 워크플로 토글, 고급 �
 | 실행 조정 | `workflow.node_repair`, `workflow.node_repair_budget`, `workflow.auto_prune_state` |
 | 논의 조정 | `workflow.max_discuss_passes` |
 | 크로스 AI 실행 | `workflow.cross_ai_execution`, `workflow.cross_ai_command`, `workflow.cross_ai_timeout` |
-| Git 커스터마이징 | `git.base_branch`, `git.phase_branch_template`, `git.milestone_branch_template` |
+| Git 커스터마이징 | `vcs.base_branch`, `vcs.phase_branch_template`, `vcs.milestone_branch_template` |
 | 런타임 / 출력 | `response_language`, `context_window`, `search_gitignored`, `graphify.build_timeout` |
 
 모든 응답은 `gsd-tools query config-set`을 통해 관련 없는 키를 보존하며 병합됩니다. API 키는 모든 출력에서 마스킹됩니다 (`****<last-4>`).
@@ -1169,12 +1205,12 @@ AI 시스템 구축을 포함하는 단계에 대한 AI-SPEC.md 디자인 계약
 |----------|----------|-------------|
 | `N` | **예** | 검토할 변경사항이 있는 단계 번호 (예: `2` 또는 `02`) |
 | `--depth=quick\|standard\|deep` | 아니요 | 검토 깊이 수준. `workflow.code_review_depth`와 일치하는 `workflow.code_review_depth_overrides` 경로 규칙을 모두 재정의합니다 — 플래그가 항상 우선합니다. `quick`: 패턴 매칭만 (~2분). `standard`: 언어별 검사를 통한 파일별 분석 (~5–15분, 기본값). `deep`: 임포트 그래프와 호출 체인을 포함한 크로스 파일 분석 (~15–30분) |
-| `--files file1,file2,...` | 아니요 | 명시적 쉼표 구분 파일 목록; SUMMARY/git 범위 지정을 완전히 건너뜀 |
+| `--files file1,file2,...` | 아니요 | 명시적 쉼표 구분 파일 목록; SUMMARY/Fossil 이력 범위 지정을 완전히 건너뜀 |
 | `--fix` | 아니요 | 검토 후 자동 문제 수정 — REVIEW.md를 읽고, 수정자 에이전트를 생성하고, 각 수정을 원자적으로 커밋 |
 | `--fix --all` | 아니요 | 수정 범위에 Info 결과 포함 (기본값: Critical + Warning만) |
 | `--fix --auto` | 아니요 | 수정 + 재검토 반복 루프, 최대 3회 반복 |
 
-**전제 조건:** 단계가 실행되었고 SUMMARY.md 또는 git 기록이 있음
+**전제 조건:** 단계가 실행되었고 SUMMARY.md 또는 Fossil 이력이 있음
 **생성 결과:** 심각도별 분류된 결과가 포함된 `{phase}-REVIEW.md`; `--fix` 사용 시 `{phase}-REVIEW-FIX.md`
 **생성 에이전트:** `gsd-code-reviewer` 에이전트; `--fix` 사용 시 `gsd-code-fixer` 에이전트
 
@@ -1272,23 +1308,6 @@ gsd config-set review.default_reviewers '["codex","claude"]'
 /gsd-review --phase 3 --all
 /gsd-review --phase 2 --codex
 /gsd-review --phase 2 --cursor    # 일회성 재정의
-```
-
----
-
-### `/gsd-pr-branch`
-
-`.planning/` 커밋을 필터링하여 깨끗한 PR 브랜치를 생성합니다.
-
-| 인수 | 필수 | 설명 |
-|----------|----------|-------------|
-| `target branch` | 아니요 | 베이스 브랜치 (기본값: `main`) |
-
-**목적:** 리뷰어는 GSD 계획 아티팩트가 아닌 코드 변경사항만 봅니다.
-
-```bash
-/gsd-pr-branch                     # main 기준으로 필터링
-/gsd-pr-branch develop             # develop 기준으로 필터링
 ```
 
 ---
@@ -1500,11 +1519,11 @@ node gsd-tools.cjs state planned-phase --phase 3 --plans 2
 
 ### 커뮤니티 훅
 
-`.planning/config.json`에서 `hooks.community: true`로 게이팅된 선택적 git 및 세션 훅. 명시적으로 활성화하지 않으면 모두 무작동(no-op)입니다.
+`.planning/config.json`에서 `hooks.community: true`로 게이팅된 선택적 커밋 및 세션 훅. 명시적으로 활성화하지 않으면 모두 무작동(no-op)입니다.
 
 | 훅 | 목적 |
 |------|---------|
-| `gsd-validate-commit.sh` | git 커밋 메시지에 Conventional Commits 형식 강제 |
+| `gsd-validate-commit.sh` | `fossil commit` 메시지에 Conventional Commits 형식 강제 |
 | `gsd-session-state.sh` | 세션 상태 전환 추적 |
 | `gsd-phase-boundary.sh` | 단계 경계 확인 강제 |
 

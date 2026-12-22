@@ -122,10 +122,10 @@ export interface InvocationFacts {
   readonly fallowEnabled?: boolean;
   /**
    * Whether git tag creation is enabled on milestone close
-   * (`.planning/config.json` `git.create_tag`, #2994). Fail-OPEN default
+   * (`.planning/config.json` `vcs.create_tag`, #2994). Fail-OPEN default
    * `true` (unset/missing config means "create the tag"), matching
    * `complete-milestone.md`'s pre-hoist `gsd-tools.cjs query config-get
-   * git.create_tag 2>/dev/null || echo "true"` resolver — now hoisted into
+   * vcs.create_tag 2>/dev/null || echo "true"` resolver — now hoisted into
    * `cmdInitCompleteMilestone` and exposed as the init-bundle's
    * `git_create_tag` field. Absent/undefined is falsy at the PREDICATE level
    * (per the totality convention every other atom here follows), so a caller

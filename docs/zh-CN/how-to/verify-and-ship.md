@@ -50,14 +50,9 @@ Plans verified and ready for execution.
 /gsd-ship 1
 ```
 
-GSD Core 执行预检（验证状态、干净的工作树、分支、远程仓库、`gh` CLI 身份验证），推送分支并创建 PR：
+GSD Core 执行预检（验证状态、阶段已完成、干净的 checkout、分支、能力门控），显式提交您确认的剩余文件，把阶段分支合并到 `trunk`，并在仓库配置了远程时运行 `fossil sync`，最后把结果记录到阶段工单上。使用 `branching_strategy: none` 时工作已经在 `trunk` 上，因此发布就是提交 + 同步。Fossil 没有拉取请求（PR）：如果需要审查，请在 `/gsd-ship` 询问时选择，审查发生在合并之前。
 
-```bash
-/gsd-ship 1          # 准备审查的 PR
-/gsd-ship 1 --draft  # 草稿 PR — 当后续还有更多阶段时很有用
-```
-
-PR 正文由规划产物自动组装：
+合并签入的注释（发布说明）由规划产物自动组装：
 
 - 来自 `ROADMAP.md` 的阶段目标
 - 来自 `SUMMARY.md` 文件及其关键文件的各计划摘要
@@ -65,7 +60,7 @@ PR 正文由规划产物自动组装：
 - 来自 `VERIFICATION.md` 的验证状态
 - 来自 `STATE.md` 的关键决策
 
-无需手动编写正文。
+无需手动编写说明。
 
 ---
 
@@ -80,7 +75,7 @@ PR 正文由规划产物自动组装：
 /gsd-code-review 1 --fix    # 审查后自动修复 Critical 和 Warning 发现
 ```
 
-**PR 开启后**（在合并前把关质量）：
+**合并到 trunk 之前**（在合并前把关质量）：
 
 ```bash
 /gsd-code-review 1 --depth=deep  # 包含导入图的跨文件分析
@@ -90,29 +85,16 @@ PR 正文由规划产物自动组装：
 
 ---
 
-## 可选：创建干净的 PR 分支
-
-如果您的分支包含不希望审查者看到的 `.planning/` 提交：
-
-```bash
-/gsd-pr-branch          # 相对于 main 进行过滤
-/gsd-pr-branch develop  # 相对于 develop 进行过滤
-```
-
-`/gsd-pr-branch` 会创建一个仅包含代码变更的新分支——规划产物提交将被排除。若您的团队审查规范不包含规划噪音，请在 `/gsd-ship` 之前运行此命令。
-
----
-
 ## 关闭里程碑
 
 如果这是里程碑中的最后一个阶段，请运行里程碑审计并将其归档：
 
 ```bash
 /gsd-audit-milestone      # 验证所有需求已发布
-/gsd-complete-milestone   # 归档，创建 git 标签
+/gsd-complete-milestone   # 归档，创建 Fossil 标签（`fossil tag add`）
 ```
 
-`/gsd-complete-milestone` 是 PR 合并后的自然下一步。请参阅[阶段循环](../explanation/the-phase-loop.md)，了解验证与发布如何融入完整的项目生命周期。
+`/gsd-complete-milestone` 是最后一个阶段合并到 trunk 后的自然下一步。请参阅[阶段循环](../explanation/the-phase-loop.md)，了解验证与发布如何融入完整的项目生命周期。
 
 ---
 

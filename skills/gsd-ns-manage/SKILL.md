@@ -24,9 +24,9 @@ Route to the appropriate management skill based on the user's intent.
 | Pause current work | gsd-pause-work |
 | Resume paused work | gsd-resume-work |
 | Update the GSD installation | gsd-update |
-| Ship completed work | gsd-ship |
-| Process inbox items | gsd-inbox |
-| Create a clean PR branch | gsd-pr-branch |
+| Ship completed work (commit, merge to trunk, fossil sync) | gsd-ship |
+| Triage the Fossil ticket inbox | gsd-inbox |
+| Check or apply the GSD ticket schema | gsd-tickets |
 | Undo the last GSD action | gsd-undo |
 | Archive accumulated phase directories | gsd-cleanup |
 | Diagnose planning directory health | gsd-health |

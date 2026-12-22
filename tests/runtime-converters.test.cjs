@@ -1822,7 +1822,7 @@ test('manager.md and autonomous.md no longer contain old "not claude" background
     test('claude emit of settings.md and health.md keeps the recommended Yes option unchanged', () => {
       const settingsOut = conversion._applyRuntimeRewrites(readWorkflow('settings.md'), 'claude', '$HOME/.claude/', true, undefined);
       assert.ok(
-        settingsOut.includes('{ label: "Yes (Recommended)", description: "Each parallel executor runs in its own worktree branch — no conflicts between agents." }'),
+        settingsOut.includes('{ label: "Yes (Recommended)", description: "Each parallel executor runs in its own Fossil checkout on its own branch — no conflicts between agents." }'),
         'claude/settings.md: the worktree-capable Worktrees question must be unchanged',
       );
     });

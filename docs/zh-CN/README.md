@@ -19,7 +19,7 @@
 - [讨论一个阶段](how-to/discuss-a-phase.md) — 在规划开始前记录实现决策
 - [规划一个阶段](how-to/plan-a-phase.md) — 执行调研、分解工作并验证计划质量
 - [执行一个阶段](how-to/execute-a-phase.md) — 使用全新上下文的子代理以并行波次运行计划
-- [验证并交付](how-to/verify-and-ship.md) — 审查已完成的工作、诊断失败并创建 PR
+- [验证并交付](how-to/verify-and-ship.md) — 审查已完成的工作、诊断失败并合并到 trunk
 - [自主运行阶段](how-to/run-phases-autonomously.md) — 使用自主模式进行无人值守的阶段执行
 - [处理快速临时任务](how-to/handle-quick-and-fast-tasks.md) — 使用 `/gsd-quick` 和 `/gsd-fast` 处理阶段循环之外的临时工作
 - [配置模型配置文件](how-to/configure-model-profiles.md) — 在高质量、均衡和经济模型层级之间切换
@@ -39,7 +39,7 @@
 ## Reference
 
 - [命令](COMMANDS.md) — 每个命令的标志和示例
-- [配置](CONFIGURATION.md) — 完整配置模式、模型配置文件、Git 分支策略
+- [配置](CONFIGURATION.md) — 完整配置模式、模型配置文件、版本控制（`vcs.*`）分支策略
 - [CLI 工具](CLI-TOOLS.md) — `gsd-tools.cjs` 用于工作流和代理的编程式 API
 - [功能特性](FEATURES.md) — 完整功能索引
 - [清单](INVENTORY.md) — 已安装的技能与界面映射

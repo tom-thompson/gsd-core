@@ -1880,8 +1880,8 @@ describe('#2645 — deleting a verification report must not raise completeness',
 // could ever distinguish "checked; nothing is stale" from "could not check".
 // `WorkstreamInventory`'s own return shape has no per-phase verification
 // detail to carry this on, so it is surfaced via the SAME injectable
-// stderr-diagnostic seam #3057 B4 added to cmdGitBaseBranch (see
-// tests/git-base-branch.test.cjs), never via a change to `phases[]`/
+// stderr-diagnostic seam #3057 B4 added to cmdVcsDefaultBranch (see
+// tests/vcs-default-branch.test.cjs), never via a change to `phases[]`/
 // `completed_phases` — the rollup routing must stay byte-identical.
 // ─────────────────────────────────────────────────────────────────────────────
 

@@ -20,14 +20,15 @@
  *
  * Test plan:
  *   Guard scripts (spawned directly, real process, real exit codes):
- *     G1  pre-write: file resolves to a different git root than cwd -> exit 2 + stderr
- *     G2  pre-write: file resolves to the SAME git root as cwd -> exit 0
+ *     G1  pre-write: file resolves to a different fossil checkout than cwd -> exit 2 + stderr
+ *     G1b pre-write: file is another checkout's checkout database -> exit 2 + stderr
+ *     G2  pre-write: file resolves to the SAME checkout as cwd -> exit 0
  *     G3  pre-write: malformed JSON on stdin -> fail-open exit 0
  *     G4  pre-write: empty stdin -> fail-open exit 0
  *     G5  pre-command: a destructive command_line -> exit 2 + stderr
  *     G6  pre-command: a benign command_line -> exit 0
- *     G8  pre-command: prefixed/evasive rm -rf and force-push refspec forms -> exit 2
- *     G9  pre-command: force-push false-positive forms (comment/branch-name-contains) -> exit 0
+ *     G8  pre-command: prefixed/evasive rm -rf and fossil purge forms -> exit 2
+ *     G9  pre-command: fossil purge false-positive forms (comment/branch-name-contains) -> exit 0
  *     G10 pre-command: ReDoS-guard — oversized rm-shaped payload -> exit 0 in well under 1s
  *     G7  pre-command: malformed JSON on stdin -> fail-open exit 0
  *   Writer/reconcile (in-process, pure + one real install):
@@ -45,7 +46,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { runHook: runHookSeam, runNode } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo } = require('./helpers/fossil-repo.cjs');
 const { QUICK_SPAWN_TIMEOUT_MS, STAGED_HOOK_SCRIPT_TIMEOUT_MS, INSTALL_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { INSTALL_SCRIPT, installerEnv } = require('./helpers/install-shared.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
@@ -68,13 +70,10 @@ const HOOKS_DIR = path.join(__dirname, '..', 'hooks');
 const PRE_WRITE_SCRIPT = path.join(HOOKS_DIR, GSD_WINDSURF_PRE_WRITE_HOOK_SCRIPT);
 const PRE_COMMAND_SCRIPT = path.join(HOOKS_DIR, GSD_WINDSURF_PRE_COMMAND_HOOK_SCRIPT);
 
-// The pre-write guard runs at most 3 sequential git probes of
-// BLOCKING_GUARD_PROBE_TIMEOUT_MS each (hooks/lib/git-probe.js, #5180), so its
-// worst case is 3 x BLOCKING_GUARD_PROBE_TIMEOUT_MS plus node start/kill
-// overhead. That needs the staged-hook class bound (STAGED_HOOK_SCRIPT_TIMEOUT_MS):
-// a harness kill below the worst case would fail G1/G1b on a starved runner
-// instead of exercising the hook's documented fail-open. The pre-command hook
-// runs no git probe and keeps the quick bound, which G10's ReDoS check relies on.
+// The pre-write guard starts no process (the checkout check reads the checkout
+// database from disk) but loads the compiled gsd-core/bin/lib/vcs.cjs, so it
+// gets the staged-hook class bound (STAGED_HOOK_SCRIPT_TIMEOUT_MS). The
+// pre-command hook keeps the quick bound, which G10's ReDoS check relies on.
 function runHook(scriptPath, payload, opts = {}) {
   const input = payload === undefined ? '' : (typeof payload === 'string' ? payload : JSON.stringify(payload));
   const r = runHookSeam(scriptPath, [], {
@@ -85,11 +84,11 @@ function runHook(scriptPath, payload, opts = {}) {
   return { status: r.exitCode, stdout: r.stdout, stderr: r.stderr, signal: r.signal };
 }
 
-function initGitRepo(dir) {
-  gitOrThrow(['init', '-q', '.'], { cwd: dir });
-  gitOrThrow(['config', 'user.email', 'gsd-test@example.com'], { cwd: dir });
-  gitOrThrow(['config', 'user.name', 'gsd-test'], { cwd: dir });
-  gitOrThrow(['commit', '--allow-empty', '-q', '-m', 'init'], { cwd: dir });
+const FOSSIL_SKIP = skipUnless('fossil');
+
+/** The checkout database file fossil wrote in a checkout (`_FOSSIL_` on Windows, `.fslckout` elsewhere). */
+function checkoutDb(dir) {
+  return ['.fslckout', '_FOSSIL_'].map((n) => path.join(dir, n)).find((p) => fs.existsSync(p));
 }
 
 // ---------------------------------------------------------------------------
@@ -97,72 +96,67 @@ function initGitRepo(dir) {
 // ---------------------------------------------------------------------------
 
 describe('gsd-windsurf-pre-write.js (pre_write_code guard)', () => {
-  test('G1: a write resolving to a DIFFERENT git root than cwd -> exit 2 + stderr reason', (t) => {
-    const cwdRepo = createTempDir('gsd-windsurf-write-cwd-');
-    const otherRepo = createTempDir('gsd-windsurf-write-other-');
-    t.after(() => { cleanup(cwdRepo); cleanup(otherRepo); });
-    initGitRepo(cwdRepo);
-    initGitRepo(otherRepo);
-    fs.writeFileSync(path.join(otherRepo, 'target.txt'), 'x');
+  test('G1: a write resolving to a DIFFERENT fossil checkout than cwd -> exit 2 + stderr reason', { skip: FOSSIL_SKIP }, (t) => {
+    const cwdRepo = createFossilRepo({ prefix: 'gsd-windsurf-write-cwd-', commit: false });
+    const otherRepo = createFossilRepo({ prefix: 'gsd-windsurf-write-other-', commit: false });
+    t.after(() => { cleanupFossilRepo(cwdRepo); cleanupFossilRepo(otherRepo); });
+    fs.writeFileSync(path.join(otherRepo.main, 'target.txt'), 'x');
 
     const result = runHook(PRE_WRITE_SCRIPT, {
       agent_action_name: 'pre_write_code',
-      tool_info: { file_path: path.join(otherRepo, 'target.txt') },
-    }, { cwd: cwdRepo });
+      tool_info: { file_path: path.join(otherRepo.main, 'target.txt') },
+    }, { cwd: cwdRepo.main });
 
-    // hooks/gsd-windsurf-pre-write.js gives every git probe the shared
-    // BLOCKING_GUARD_PROBE_TIMEOUT_MS budget (SPAWNOPT.timeout, #5180) and, by
-    // documented design, fails OPEN (exit 0) via
-    // hooks/lib/git-probe.js's reportIfUndetermined() (#3911) when the probe
-    // cannot be resolved in time — git-probe.js records macOS CI runs
-    // landing at ~2.1 s, just past the former 2000 ms budget. This is NOT a
-    // tolerated flake: both halves of the hook's contract are asserted below,
-    // and which half applies is decided by the observed probe outcome, not
-    // guessed in advance.
-    const probeUndetermined = /git probe '[^']+'.*allowing this call because the probe's answer is unknown/.test(result.stderr);
-    if (probeUndetermined) {
-      assert.equal(result.status, 0, `probe was undetermined, so the hook must fail OPEN (exit 0), got ${result.status} (stderr: ${result.stderr})`);
-    } else {
-      assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
-      assert.match(result.stderr, /differs from the active project root|inside a git internal/);
+    // No probe process, so no raced-timeout allow: the block is deterministic.
+    assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
+    assert.match(result.stderr, /differs from the active project root/);
+  });
+
+  test('G1b: a write to a DIFFERENT checkout\'s checkout database -> exit 2 + stderr reason', { skip: FOSSIL_SKIP }, (t) => {
+    const cwdRepo = createFossilRepo({ prefix: 'gsd-windsurf-write-cwd-', commit: false });
+    const otherRepo = createFossilRepo({ prefix: 'gsd-windsurf-write-other-', commit: false });
+    t.after(() => { cleanupFossilRepo(cwdRepo); cleanupFossilRepo(otherRepo); });
+    const db = checkoutDb(otherRepo.main);
+    assert.ok(db, 'fossil open must have written a checkout database');
+
+    const result = runHook(PRE_WRITE_SCRIPT, {
+      tool_info: { file_path: db },
+    }, { cwd: cwdRepo.main });
+
+    assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
+    assert.match(result.stderr, /is a Fossil checkout database/);
+  });
+
+  test('G1c: a write to the checkout\'s OWN checkout database -> exit 2 (the .git/ analog)', { skip: FOSSIL_SKIP }, (t) => {
+    const repo = createFossilRepo({ prefix: 'gsd-windsurf-write-db-', commit: false });
+    t.after(() => cleanupFossilRepo(repo));
+    const result = runHook(PRE_WRITE_SCRIPT, {
+      tool_info: { file_path: checkoutDb(repo.main) },
+    }, { cwd: repo.main });
+    assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
+    assert.match(result.stderr, /is a Fossil checkout database/);
+  });
+
+  test('G2: a write resolving to the SAME checkout as cwd -> exit 0 (allowed)', { skip: FOSSIL_SKIP }, (t) => {
+    const repo = createFossilRepo({ prefix: 'gsd-windsurf-write-same-', commit: false });
+    t.after(() => cleanupFossilRepo(repo));
+    fs.mkdirSync(path.join(repo.main, 'sub'));
+
+    for (const filePath of ['sub/new-file.txt', path.join(repo.main, 'sub', 'new-file.txt')]) {
+      const result = runHook(PRE_WRITE_SCRIPT, {
+        tool_info: { file_path: filePath },
+      }, { cwd: repo.main });
+      assert.equal(result.status, 0, `expected exit 0 for ${filePath}, got ${result.status} (stderr: ${result.stderr})`);
     }
   });
 
-  test('G1b: a write inside a DIFFERENT repo\'s .git internals -> exit 2 + stderr reason', (t) => {
-    const cwdRepo = createTempDir('gsd-windsurf-write-cwd-');
-    const otherRepo = createTempDir('gsd-windsurf-write-other-');
-    t.after(() => { cleanup(cwdRepo); cleanup(otherRepo); });
-    initGitRepo(cwdRepo);
-    initGitRepo(otherRepo);
-
+  test('G2b: a write outside every checkout -> exit 0 (allowed, #1342)', { skip: FOSSIL_SKIP }, (t) => {
+    const repo = createFossilRepo({ prefix: 'gsd-windsurf-write-out-', commit: false });
+    const outside = createTempDir('gsd-windsurf-write-outside-');
+    t.after(() => { cleanupFossilRepo(repo); cleanup(outside); });
     const result = runHook(PRE_WRITE_SCRIPT, {
-      tool_info: { file_path: path.join(otherRepo, '.git', 'config') },
-    }, { cwd: cwdRepo });
-
-    // Same rationale as G1 above: hooks/gsd-windsurf-pre-write.js's shared
-    // BLOCKING_GUARD_PROBE_TIMEOUT_MS per-probe budget, its documented
-    // fail-open, and hooks/lib/git-probe.js's reportIfUndetermined() (#3911)
-    // mean an undetermined probe is a legitimate, documented outcome, not a
-    // flake to be tolerated by loosening the assert.
-    const probeUndetermined = /git probe '[^']+'.*allowing this call because the probe's answer is unknown/.test(result.stderr);
-    if (probeUndetermined) {
-      assert.equal(result.status, 0, `probe was undetermined, so the hook must fail OPEN (exit 0), got ${result.status} (stderr: ${result.stderr})`);
-    } else {
-      assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
-      assert.match(result.stderr, /inside a git internal \(\.git\) directory/);
-    }
-  });
-
-  test('G2: a write resolving to the SAME git root as cwd -> exit 0 (allowed)', (t) => {
-    const repo = createTempDir('gsd-windsurf-write-same-');
-    t.after(() => cleanup(repo));
-    initGitRepo(repo);
-    fs.mkdirSync(path.join(repo, 'sub'));
-
-    const result = runHook(PRE_WRITE_SCRIPT, {
-      tool_info: { file_path: 'sub/new-file.txt' },
-    }, { cwd: repo });
-
+      tool_info: { file_path: path.join(outside, 'scratch.txt') },
+    }, { cwd: repo.main });
     assert.equal(result.status, 0, `expected exit 0, got ${result.status} (stderr: ${result.stderr})`);
   });
 
@@ -189,10 +183,16 @@ describe('gsd-windsurf-pre-command.js (pre_run_command guard)', () => {
     assert.match(result.stderr, /rm -rf targeting the filesystem root/);
   });
 
-  test('G5b: git push --force targeting a protected branch -> exit 2 + stderr reason', () => {
-    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'git push --force origin main' } });
+  test('G5b: fossil purge checkins naming a protected branch -> exit 2 + stderr reason', () => {
+    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'fossil purge checkins trunk' } });
     assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
-    assert.match(result.stderr, /protected branch 'main'/);
+    assert.match(result.stderr, /protected branch 'trunk'/);
+  });
+
+  test('G5c: fossil purge obliterate -> exit 2 (irreversible)', () => {
+    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'fossil purge obliterate --force' } });
+    assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
+    assert.match(result.stderr, /obliterate/);
   });
 
   test('G6: a benign command_line -> exit 0 (allowed)', () => {
@@ -205,8 +205,8 @@ describe('gsd-windsurf-pre-command.js (pre_run_command guard)', () => {
     assert.equal(result.status, 0, `expected exit 0, got ${result.status} (stderr: ${result.stderr})`);
   });
 
-  test('G6c: git push --force to a feature branch -> exit 0 (allowed, not protected)', () => {
-    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'git push --force origin feature/123' } });
+  test('G6c: fossil purge checkins of a feature branch -> exit 0 (allowed, not protected)', () => {
+    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'fossil purge checkins feature/123' } });
     assert.equal(result.status, 0, `expected exit 0, got ${result.status} (stderr: ${result.stderr})`);
   });
 
@@ -222,28 +222,35 @@ describe('gsd-windsurf-pre-command.js (pre_run_command guard)', () => {
     assert.match(result.stderr, /rm -rf targeting the filesystem root/);
   });
 
-  test('G8c: git push -f origin HEAD:main -> exit 2 (refspec targeting protected branch)', () => {
-    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'git push -f origin HEAD:main' } });
+  test('G8c: global options and a command prefix before purge -> exit 2 (fossil --user u pur checkins main -R r)', () => {
+    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'fossil --user u pur checkins main -R repo.fossil' } });
     assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
     assert.match(result.stderr, /protected branch 'main'/);
   });
 
-  test('G8d: git push origin +main -> exit 2 (+-prefixed force refspec)', () => {
-    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'git push origin +main' } });
+  test('G8d: full-path fossil.exe purge after a separator -> exit 2', () => {
+    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'cd x && C:/Tools/fossil.exe purge obliterate' } });
     assert.equal(result.status, 2, `expected exit 2, got ${result.status} (stderr: ${result.stderr})`);
-    assert.match(result.stderr, /protected branch 'main'/);
+    assert.match(result.stderr, /obliterate/);
   });
 
-  test('G9: git push --force to a feature branch with a trailing comment mentioning main -> exit 0 (not a false positive)', () => {
+  test('G9: purge of a feature branch with a trailing comment mentioning trunk -> exit 0 (not a false positive)', () => {
     const result = runHook(PRE_COMMAND_SCRIPT, {
-      tool_info: { command_line: 'git push --force origin feature/foo # deploy to main' },
+      tool_info: { command_line: 'fossil purge checkins feature/foo # keep trunk' },
     });
     assert.equal(result.status, 0, `expected exit 0, got ${result.status} (stderr: ${result.stderr})`);
   });
 
-  test('G9b: git push --force to feature/main-fix -> exit 0 (branch name only CONTAINS "main", not a false positive)', () => {
-    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'git push --force origin feature/main-fix' } });
+  test('G9b: purge of feature/main-fix -> exit 0 (branch name only CONTAINS "main", not a false positive)', () => {
+    const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: 'fossil purge checkins feature/main-fix' } });
     assert.equal(result.status, 0, `expected exit 0, got ${result.status} (stderr: ${result.stderr})`);
+  });
+
+  test('G9d: purge list / undo are read-only or reversible -> exit 0', () => {
+    for (const cmd of ['fossil purge list', 'fossil purge undo', 'fossil pull']) {
+      const result = runHook(PRE_COMMAND_SCRIPT, { tool_info: { command_line: cmd } });
+      assert.equal(result.status, 0, `${cmd}: expected exit 0, got ${result.status} (stderr: ${result.stderr})`);
+    }
   });
 
   test('G9c: env-prefixed benign command -> exit 0 (env prefix alone is not destructive)', () => {

@@ -91,16 +91,17 @@
 //
 // Project exemptions (#4432): `hooks.secret_read_exempt` in the root project's
 // .planning/config.json lists repo-relative files that stay readable. An entry
-// takes effect only for a file that is a regular file on disk AND a regular
-// blob (100644/100755) in the commit HEAD names — read from `.git` directly,
-// no subprocess, no timer (hooks/lib/git-head-tree.js). Read and Grep honor an
+// takes effect only for a file that is a regular file on disk AND a committed,
+// non-symlink file in the version the Fossil checkout is on — read from the
+// checkout database, no subprocess, no timer (vcs.committedFile via
+// hooks/lib/secret-read-exemptions.js). Read and Grep honor an
 // absolute or cwd-relative path; Bash honors the absolute path only, and only
 // when EVERY command on the line is one of cat/head/tail/grep/egrep/fgrep/rg/
 // wc/diff/cmp/sort/uniq/cut/nl/od (after wrapper resolution) with no `$( )`/
 // backtick/`<( )` body, heredoc or file-writing redirect or option; any other
 // command (mv, ln, cp, git, sh, awk, sed, …) withdraws it for the whole line. A Grep
 // `glob` is never widened, and a colon-joined word (`HEAD:.env.production`)
-// never matches. An unreadable config or repository means no exemption.
+// never matches. An unreadable config or checkout means no exemption.
 //
 // Grep globs are judged per brace alternative (never on the whole glob, so
 // `{.env.local,zzz.ts}` cannot hide behind a benign sibling): a pure-wildcard
@@ -197,15 +198,15 @@
 //   onto a secret name (`ln -s .env.example l && mv l .env`), so a later
 //   edit of `.env` lands in the link target — a write redirection, the
 //   out-of-scope write class, not a read. #4432 adds three stated limits to
-//   the project exemptions: (1) an agent with Bash can rewrite local git state
-//   (force-add + commit, `update-ref`) to make a file committed; the
+//   the project exemptions: (1) an agent with Bash can change local VCS state
+//   (`fossil add --force` + commit) to make a file committed; the
 //   committed-file rule stops the one-step "edit the config, then read" path
 //   and is the same class as the interpreter one-liner gap above — a
 //   guardrail, not a sandbox. (2) The guard vouches for the path, not for
-//   working-tree bytes that differ from HEAD; a content-hash check would block
-//   re-reading the template after each edit, the flow the issue asks for.
-//   (3) A file inside a git submodule cannot be exempted: the submodule's
-//   `.git` is a file the reader does not follow.)
+//   working-file bytes that differ from the checked-out version; a
+//   content-hash check would block re-reading the template after each edit,
+//   the flow the issue asks for. (3) A file inside a nested checkout cannot be
+//   exempted: only the checkout enclosing the project root is read.)
 //
 // A second, unrelated contract is enforced on the Bash leg because this is the
 // one hook that already parses EVERY Bash command (#5214): a Bash command that
@@ -593,6 +594,12 @@ const NON_READING_COMMANDS = new Set([
 const CONTAINER_RUNTIMES = new Set(['docker', 'docker-compose', 'podman', 'nerdctl']);
 const ENV_FILE_FLAG_RE = /^--env-file(=|$)/;
 
+// The git parsing below (this pathspec carve-out and the #5045 `-c` scan) is
+// kept after the Fossil port (ADR-XXXX) on purpose: this guard models what any
+// program on the shell's PATH can do with a secret's name, not which VCS GSD
+// manages, and a git binary can still read (`git -c alias.x='!cat .env'`) or
+// merely name a file. It spawns nothing.
+//
 // #4856: git subcommands that report or drop a path's ignore / tracking
 // status and never print the file, so their pathspec operands are names —
 // the category NON_READING_COMMANDS encodes. Each carries the closed set of

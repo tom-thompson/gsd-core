@@ -33,7 +33,7 @@ GSD Core は、コンテキストエンジニアリングと仕様駆動開発�
 2. **Plan（計画）** — リサーチし、タスクを分解し、計画が新鮮なコンテキストウィンドウに収まることを確認する
 3. **Execute（実行）** — 並列ウェーブで計画を実行する。各エグゼキューターはクリーンな 200k トークンのコンテキストから開始する
 4. **Verify（検証）** — 構築されたものを確認し、完了を宣言する前に診断・修正する
-5. **Ship（出荷）** — PR を作成し、フェーズをアーカイブし、次のフェーズに進む
+5. **Ship（出荷）** — 作業ブランチを trunk にマージして `fossil sync` し、フェーズをアーカイブし、次のフェーズに進む
 
 ---
 
@@ -55,6 +55,17 @@ npx @opengsd/gsd-core@latest
 ```
 
 初めての方は [はじめてのプロジェクト](docs/ja-JP/tutorials/your-first-project.md) で、インストールから最初のフェーズ出荷までのガイド付きチュートリアルをご覧ください。既存リポジトリの場合は [既存コードベースのオンボーディング](docs/ja-JP/tutorials/onboarding-an-existing-codebase.md) を参照してください。
+
+### Fossil プロジェクト
+
+GSD Core が管理するのは [Fossil](https://fossil-scm.org/) プロジェクトです（git はサポートされなくなりました）。
+
+- **必要条件:** `fossil` 2.29 以上が `PATH` 上にあること。インストーラーがこれを確認します。
+- **並列実行:** 並列エグゼキューターは、同じリポジトリファイルを別々に `fossil open` した Fossil チェックアウト（ブランチ `gsd/<phase>-<plan>`）で作業し、計画ロックの下で 1 つずつ trunk にマージされます。
+- **計画ドキュメント:** `planning.store: "wiki"` のとき、計画ドキュメントは Fossil wiki（`GSD/<path>` ページ）に置かれ、`.planning/` は ignore-glob で除外されたローカルミラーになります。新しい Fossil プロジェクトの既定値は wiki です。
+- **チケット:** フェーズとプランは GSD スキーマに従う Fossil チケットとして追跡され、エージェントの作業キューは担当者 `clanker` です（`/gsd-tickets` で設定）。
+- **`gsd-pr-branch` は廃止されました。** Fossil には PR がなく、wiki ストアでは計画ドキュメントがチェックアウトに含まれないためです。`/gsd-ship` は作業ブランチを trunk にマージして `fossil sync` します。
+- **git プロジェクトからの移行:** `fossil import --git` で履歴を取り込み、`gsd-tools planning import` で計画ドキュメントを wiki にアップロードします。手順は [git から Fossil への移行](docs/migration/git-to-fossil.md) を参照してください。
 
 ---
 

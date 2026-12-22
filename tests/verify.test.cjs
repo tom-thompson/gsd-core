@@ -7,26 +7,66 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const { runGsdTools, createTempProject, createTempGitProject, cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { runGsdTools: runGsdToolsBase, createTempProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, headOf, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { runHook } = require('./helpers/process-seam.cjs');
 const { referenceRows, LANGUAGES } = require('./helpers/planner-comment-filter-rows.cjs');
 
-// #3145: class-norm timeout, not a per-suite value — see helpers/timeouts.cjs.
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
 /**
  * Bound for the grep/sed availability probes and region-extraction calls in
- * the region-scoped negative-gate proof below (#3144). These are not git —
- * reusing `GIT_TIMEOUT_MS` for them would tie an unrelated tool's budget to
- * git's, so they get their own named constant even though the value happens
- * to match; a `grep -Eq`/`sed -n` over a small temp file is well under this.
+ * the region-scoped negative-gate proof below (#3144): a `grep -Eq`/`sed -n`
+ * over a small temp file is well under this.
  */
 const TEXT_TOOL_TIMEOUT_MS = 15000;
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
+
+// Suites that resolve check-in hashes run in real Fossil checkouts (tests/helpers/fossil-project.cjs)
+// and skip without fossil; runGsdTools carries the fixture's FOSSIL_HOME for a cwd inside one.
+const skipNoFossil = skipUnless('fossil');
+const checkoutFixtures = new Map();
+
+function createCheckoutProject(prefix = 'gsd-verify-') {
+  const fixture = createFossilProject({ prefix });
+  checkoutFixtures.set(fixture.dir, fixture);
+  return fixture.dir;
+}
+
+function cleanupProject(dir) {
+  const fixture = checkoutFixtures.get(dir);
+  if (fixture === undefined) return cleanup(dir);
+  checkoutFixtures.delete(dir);
+  return cleanupFossilProject(fixture);
+}
+
+function fixtureOf(dir) {
+  const target = path.resolve(String(dir));
+  for (const [root, fixture] of checkoutFixtures) {
+    if (target === root || target.startsWith(root + path.sep)) return fixture;
+  }
+  return null;
+}
+
+/** Abbreviated (10-char) hash of the checkout's current check-in. */
+function shortHead(dir) {
+  return headOf(fixtureOf(dir)).slice(0, 10);
+}
+
+function commitAllIn(dir, message) {
+  const fixture = fixtureOf(dir);
+  fossilOrThrow(fixture, ['addremove', '--dotfiles'], fixture.main);
+  fossilOrThrow(fixture, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], fixture.main);
+}
+
+function runGsdTools(args, cwd, env) {
+  const fixture = cwd === undefined ? null : fixtureOf(cwd);
+  return fixture ? withFossilEnv(fixture, () => runGsdToolsBase(args, cwd, env)) : runGsdToolsBase(args, cwd, env);
+}
 
 // #5170: a verify verb that delivers a verdict exits 0 (positive) or 1 (negative); any other status
 // means it could not look. Tests whose subject is the JSON payload assert only that a verdict was
@@ -1384,16 +1424,16 @@ describe('verify phase-completeness command', () => {
 // verify-summary command
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('verify summary command', () => {
+describe('verify summary command', { skip: skipNoFossil }, () => {
   let tmpDir;
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    tmpDir = createCheckoutProject();
     fs.mkdirSync(path.join(tmpDir, '.planning', 'phases', '01-test'), { recursive: true });
   });
 
   afterEach(() => {
-    cleanup(tmpDir);
+    cleanupProject(tmpDir);
   });
 
   test('returns not found for nonexistent summary', () => {
@@ -1413,10 +1453,9 @@ describe('verify summary command', () => {
     // Create a source file and commit it
     fs.mkdirSync(path.join(tmpDir, 'src'), { recursive: true });
     fs.writeFileSync(path.join(tmpDir, 'src', 'app.js'), 'console.log("hello");\n');
-    gitOrThrow(['add', '-A'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['commit', '-m', 'add app.js'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS });
+    commitAllIn(tmpDir, 'add app.js');
 
-    const hash = gitOrThrow(['rev-parse', '--short', 'HEAD'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS }).trim();
+    const hash = shortHead(tmpDir);
 
     // Write SUMMARY.md referencing the file and commit hash
     const summaryPath = path.join(tmpDir, '.planning', 'phases', '01-test', '01-01-SUMMARY.md');
@@ -1765,19 +1804,19 @@ describe('verify references command', () => {
 // verify commits command
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('verify commits command', () => {
+describe('verify commits command', { skip: skipNoFossil }, () => {
   let tmpDir;
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    tmpDir = createCheckoutProject();
   });
 
   afterEach(() => {
-    cleanup(tmpDir);
+    cleanupProject(tmpDir);
   });
 
-  test('validates real commit hashes', () => {
-    const hash = gitOrThrow(['rev-parse', '--short', 'HEAD'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS }).trim();
+  test('validates real check-in hashes', () => {
+    const hash = shortHead(tmpDir);
 
     const result = runGsdTools(`verify commits ${hash}`, tmpDir);
     assert.ok(result.success, `Command failed: ${result.error}`);
@@ -1800,7 +1839,7 @@ describe('verify commits command', () => {
   });
 
   test('handles mixed valid and invalid hashes', () => {
-    const hash = gitOrThrow(['rev-parse', '--short', 'HEAD'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS }).trim();
+    const hash = shortHead(tmpDir);
 
     const result = runGsdTools(`verify commits ${hash} abcdef1234567`, tmpDir);
     assertVerdictDelivered(result);
@@ -4266,20 +4305,16 @@ describe('verifySummaryCore — reusable structured contract (#2572)', () => {
   const dirs = [];
   after(() => { while (dirs.length) cleanup(dirs.pop()); });
 
+  // A plain project directory: these cases check files, and a hash that resolves
+  // nowhere (outside a checkout) is exactly the unresolvable-hash case.
   function repo(summaryBody, extraFiles = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2572-'));
     dirs.push(dir);
-    gitOrThrow(['init', '-q'], { cwd: dir, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['config', 'user.email', 't@t.com'], { cwd: dir, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['config', 'user.name', 'T'], { cwd: dir, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['config', 'commit.gpgsign', 'false'], { cwd: dir, timeoutMs: GIT_TIMEOUT_MS });
     for (const [rel, body] of Object.entries(extraFiles)) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
       fs.writeFileSync(path.join(dir, rel), body);
     }
     fs.writeFileSync(path.join(dir, 'SUMMARY.md'), summaryBody);
-    gitOrThrow(['add', '-A'], { cwd: dir, timeoutMs: GIT_TIMEOUT_MS });
-    gitOrThrow(['commit', '-q', '-m', 'seed'], { cwd: dir, timeoutMs: GIT_TIMEOUT_MS });
     return dir;
   }
 
@@ -4312,7 +4347,7 @@ describe('verifySummaryCore — reusable structured contract (#2572)', () => {
     const dir = repo('# Summary\n\nCommit: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef\n');
     const r = verifySummaryCore(resolveProjectContext(dir), 'SUMMARY.md', 2);
     assert.strictEqual(r.checks.commits_exist, false);
-    assert.ok(r.errors.some((e) => /commit/i.test(e)), `expected a commit error, got ${JSON.stringify(r.errors)}`);
+    assert.ok(r.errors.some((e) => /check-in/i.test(e)), `expected a check-in error, got ${JSON.stringify(r.errors)}`);
   });
 
   // ── Blocker 1 (#2685 review): frontmatter must be stripped before extraction ──
@@ -4398,7 +4433,7 @@ describe('verifySummaryCore — reusable structured contract (#2572)', () => {
       `expected all 9 missing, got ${JSON.stringify(all.checks.files_created.missing)}`);
   });
 
-  // ── Major 3: the advisory path must spawn no git subprocesses ──
+  // ── Major 3: the advisory path must spawn no fossil subprocesses ──
 
   test('#2685 M3: checkCommits:false skips hash resolution entirely', () => {
     const body = '# Summary\n\n## Task Commits\n- deadbeefdeadbeefdeadbeefdeadbeefdeadbeef initial\n';
@@ -4406,7 +4441,7 @@ describe('verifySummaryCore — reusable structured contract (#2572)', () => {
     const r = verifySummaryCore(resolveProjectContext(dir), 'SUMMARY.md', Infinity, { checkCommits: false });
     assert.strictEqual(r.checks.commits_exist, false, 'commits_exist is false meaning NOT CHECKED');
     assert.deepStrictEqual(
-      r.errors.filter((e) => /commit/i.test(e)), [],
+      r.errors.filter((e) => /check-in|commit/i.test(e)), [],
       'with commit checking off, an unresolvable hash must not manufacture an error',
     );
   });
@@ -5821,7 +5856,7 @@ describe('allowlist-syntax parity: doc marker == runtime marker', () => {
 // an exact line-count out of `grep -c`, a bulk all-N observed-failing claim,
 // an unquoted $VAR in command position, a fallible command swallowed by a
 // non-final pipeline stage, `wc` output compared by string equality, or a
-// `git diff`/`git log` anchored to whatever commit happened to land.
+// `fossil diff`/`fossil timeline` anchored to whatever check-in happened to land.
 //
 // Every rule has a corrected arm asserted here: a rule that fires on its own
 // fix is a refusal, not a rule (issue #4024, "Every rule needs a corrected arm").
@@ -5983,10 +6018,10 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
       `inline prefix must stay clean, got: ${JSON.stringify(result.errors)}`);
   });
 
-  // Row 9 — phase 443 rows 6/9: fallible git swallowed by a non-final stage
-  test('#4024 R4: fallible git in non-final pipeline stage warns (never errors)', () => {
+  // Row 9 — phase 443 rows 6/9: fallible fossil swallowed by a non-final stage
+  test('#4024 R4: fallible fossil in non-final pipeline stage warns (never errors)', () => {
     const content = makeCriteriaPlan(
-      '  - `git grep -l "pattern" | wc -l` is 0.',
+      '  - `fossil grep "pattern" src/a.js | wc -l` is 0.',
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6000,7 +6035,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
 
   // #4774 — `||` is a logical OR: the construct REACTS to a non-zero exit, so
   // warning that the failure is "swallowed" inverts the semantics and fires on
-  // the git cat-file -e <sha> || echo missing ghost-control idiom. The R4
+  // the fossil whatis <hash> || echo missing ghost-control idiom. The R4
   // regex must require the pipe NOT to be doubled.
   //
   // Reachability (adversarial review): splitShellSegments already splits at
@@ -6010,7 +6045,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
   // red under the old regex.
   test('#4774 R4: a logical-OR fallback is a handled failure, not a swallowed one (apostrophe-confused prose)', () => {
     const content = makeCriteriaPlan(
-      "  - Doesn't assume tags: `git cat-file -e $sha || echo missing` exits 0 (ghost control: a bogus hash must print \"missing\").",
+      "  - Doesn't assume tags: `fossil whatis $sha || echo missing` exits 0 (ghost control: a bogus hash must print \"missing\").",
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6022,7 +6057,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
 
   test('#4774 R4: a bare logical-OR fallback stays quiet in apostrophe prose (issue row 1)', () => {
     const content = makeCriteriaPlan(
-      "  - Doesn't assume history: `git log --oneline || echo none` prints at least the header line.",
+      "  - Doesn't assume history: `fossil timeline -n 5 || echo none` prints at least the header line.",
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6034,7 +6069,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
 
   test('#4774 R4: logical-OR into a block stays quiet (issue row 8)', () => {
     const content = makeCriteriaPlan(
-      "  - Doesn't assume a clean tree: `git status --porcelain || { echo dirty; exit 1; }` must not print \"dirty\".",
+      "  - Doesn't assume a clean tree: `fossil changes || { echo dirty; exit 1; }` must not print \"dirty\".",
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6048,8 +6083,8 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
     // One criterion per test: the scanner dedupes findings BY MESSAGE, so two
     // R4-worthy lines report a single warning — per-line is the suite's idiom.
     for (const line of [
-      '  - `git rev-parse HEAD | cut -c1-10` is 10 chars long.',
-      '  - `git diff --name-only | wc -l` is 0.',
+      '  - `fossil whatis current | cut -c1-10` is 10 chars long.',
+      '  - `fossil changes | wc -l` is 0.',
     ]) {
       const result = scanQuantitativeCriteria(makeCriteriaPlan(line, ''));
       assert.ok(
@@ -6061,25 +6096,25 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
 
   test('#4774 R4: a pipeline boundary before the OR still warns (issue row 6)', () => {
     const content = makeCriteriaPlan(
-      "  - Doesn't assume tags: `git log --oneline | head -5 || echo none` prints 5 lines.",
+      "  - Doesn't assume tags: `fossil timeline -n 5 | head -5 || echo none` prints 5 lines.",
       '',
     );
     const result = scanQuantitativeCriteria(content);
     assert.ok(
       result.warnings.some(w => w.includes('[plan-criteria R4]')),
-      `git|head is a real non-final stage, got: ${JSON.stringify(result.warnings)}`,
+      `fossil|head is a real non-final stage, got: ${JSON.stringify(result.warnings)}`,
     );
   });
 
   test('#4774 R4: a |& stderr-merge is a real pipeline and still warns (issue row 7)', () => {
     const content = makeCriteriaPlan(
-      "  - Doesn't assume tags: `git grep -l \"pattern\" |& wc -l` is 0.",
+      "  - Doesn't assume tags: `fossil grep \"pattern\" src/a.js |& wc -l` is 0.",
       '',
     );
     const result = scanQuantitativeCriteria(content);
     assert.ok(
       result.warnings.some(w => w.includes('[plan-criteria R4]')),
-      `|& merges stderr into the pipeline — git is still non-final, got: ${JSON.stringify(result.warnings)}`,
+      `|& merges stderr into the pipeline — fossil is still non-final, got: ${JSON.stringify(result.warnings)}`,
     );
   });
 
@@ -6091,7 +6126,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
     // case where "||" is most likely to be DATA, not control). Pinned here so
     // a future grammar change makes the trade-off decision consciously.
     const content = makeCriteriaPlan(
-      "  - `git grep 'a||b' f | wc -l` is 0.",
+      "  - `fossil grep 'a||b' f | wc -l` is 0.",
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6104,7 +6139,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
   // Row 10 — phase 443 row 24: BSD wc pads, grep -x 0 never matches
   test('#4024 R5: wc output compared by grep -x string equality is an error', () => {
     const content = makeCriteriaPlan(
-      '  - `git status --porcelain | wc -l | grep -x 0` succeeds.',
+      '  - `fossil changes | wc -l | grep -x 0` succeeds.',
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6117,7 +6152,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
   // Row 11 — corrected arm: numeric comparison
   test('#4024 R5 corrected arm: numeric test on captured count stays clean', () => {
     const content = makeCriteriaPlan(
-      '  - `n=$(git status --porcelain | wc -l); test "$n" -eq 0` succeeds.',
+      '  - `n=$(fossil changes | wc -l); test "$n" -eq 0` succeeds.',
       '',
     );
     const result = scanQuantitativeCriteria(content);
@@ -6125,11 +6160,12 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
       `numeric test must stay clean, got: ${JSON.stringify(result.errors)}`);
   });
 
-  // Row 12 — phase 443 row 25: HEAD~1 names whatever landed last
-  test('#4024 R6: relative HEAD~N anchor is an error', () => {
+  // Row 12 — phase 443 row 25: `tip` / `prev` name whatever landed last
+  test('#4024 R6: a tip or prev anchor is an error', () => {
     for (const criterion of [
-      '`git diff HEAD~1 --stat` shows no deletions.',
-      '`git log HEAD~2..HEAD --oneline` lists only this session\'s commits.',
+      '`fossil diff --from prev --brief` shows no deletions.',
+      '`fossil diff -r tip --brief` shows no deletions.',
+      '`fossil timeline --to=previous` lists only this session\'s check-ins.',
     ]) {
       const result = scanQuantitativeCriteria(makeCriteriaPlan(`  - ${criterion}`, ''));
       assert.ok(
@@ -6139,21 +6175,24 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
     }
   });
 
-  // Rows 13+14 — corrected arm (explicit range) and ambiguous shape (bare diff)
+  // Rows 13+14 — corrected arm (explicit check-ins) and ambiguous shape (bare diff)
   test('#4024 R6 corrected arm + bare-diff warning', () => {
     const fixed = scanQuantitativeCriteria(makeCriteriaPlan(
-      '  - `git diff abc1234^..abc1234 --stat` shows no deletions.', ''));
+      '  - `fossil diff --from abc1234 --to def5678 --brief` shows no deletions.', ''));
     assert.deepStrictEqual(fixed.errors.filter(e => e.includes('[plan-criteria R6]')), [],
-      `explicit sha range must stay clean, got: ${JSON.stringify(fixed.errors)}`);
+      `explicit check-ins must stay clean, got: ${JSON.stringify(fixed.errors)}`);
+    assert.deepStrictEqual(fixed.warnings.filter(w => w.includes('[plan-criteria R6]')), [],
+      `a pinned diff is not bare, got: ${JSON.stringify(fixed.warnings)}`);
 
-    const bare = scanQuantitativeCriteria(makeCriteriaPlan(
-      '  - `git diff` shows no deletions.', ''));
-    assert.ok(
-      bare.warnings.some(w => w.includes('[plan-criteria R6]')),
-      `bare git diff must warn, got: ${JSON.stringify(bare.warnings)}`,
-    );
-    assert.deepStrictEqual(bare.errors, [],
-      `bare git diff is warn-only, got: ${JSON.stringify(bare.errors)}`);
+    for (const bareText of ['`fossil diff` shows no deletions.', '`fossil diff --brief` shows no deletions.']) {
+      const bare = scanQuantitativeCriteria(makeCriteriaPlan(`  - ${bareText}`, ''));
+      assert.ok(
+        bare.warnings.some(w => w.includes('[plan-criteria R6]')),
+        `bare fossil diff must warn: ${bareText}, got: ${JSON.stringify(bare.warnings)}`,
+      );
+      assert.deepStrictEqual(bare.errors, [],
+        `bare fossil diff is warn-only, got: ${JSON.stringify(bare.errors)}`);
+    }
   });
 
   // Rows 15+16 — the legitimate exit
@@ -6188,7 +6227,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
       '<task type="auto">',
       '  <name>Task 1</name>',
       '  <files>f</files>',
-      '  <action>Run `git diff HEAD~1` to inspect the previous session.</action>',
+      '  <action>Run `fossil diff --from prev` to inspect the previous session.</action>',
       '  <verify><automated>echo ok</automated></verify>',
       '  <done>Done</done>',
       '</task>',
@@ -6207,7 +6246,7 @@ describe('#4024: scanQuantitativeCriteria — pure unit tests', () => {
   // Row 19 — normalization: CRLF + entity-escaped chains
   test('#4024 normalization: CRLF and &amp;&amp; chains are read decoded', () => {
     const content = makeCriteriaPlan(
-      "  - `grep -c 'a' f == 2 &amp;&amp; git diff HEAD~1 --stat` passes.",
+      "  - `grep -c 'a' f == 2 &amp;&amp; fossil diff --from prev --brief` passes.",
       '',
     ).replace(/\n/g, '\r\n');
     const result = scanQuantitativeCriteria(content);
@@ -6279,7 +6318,7 @@ describe('#4024: verify plan-structure — quantitative criteria gate (e2e)', ()
 //
 // An <automated> check's status is its pipeline's LAST stage, so
 // `pytest -x | tail -n 20` reports tail's status. R4 warned about the shape
-// for a `git` pipeline. Each row below is one <automated> body.
+// for a `fossil` pipeline. Each row below is one <automated> body.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const PIPED_GATE_WARNING = '[plan-criteria R4] A gating command piped into';
@@ -6474,8 +6513,8 @@ describe('#6602: scanQuantitativeCriteria — R4 on a gate piped into tail, head
       `task 2 never set pipefail, got: ${JSON.stringify(result.warnings)}`);
   });
 
-  test('a `git` gate piped into head reports one R4 warning, the existing one (control)', () => {
-    const result = scanAutomated('git log --oneline | head -5');
+  test('a `fossil` gate piped into head reports one R4 warning, the existing one (control)', () => {
+    const result = scanAutomated('fossil timeline -n 5 | head -5');
     assert.strictEqual(result.warnings.filter((w) => w.includes('[plan-criteria R4]')).length, 1,
       JSON.stringify(result.warnings));
     assert.deepStrictEqual(pipedWarnings(result), []);
@@ -6527,10 +6566,10 @@ describe('#6602: scanQuantitativeCriteria — R4 on a gate piped into tail, head
         fc.array(fc.stringMatching(/^-?[A-Za-z0-9]{1,6}$/), { maxLength: 2 }),
         (program, args, filter, filterArgs) => {
           const words = [program, ...args];
-          // Out of this property's reach: a word ending in `git` is the existing
+          // Out of this property's reach: a word ending in `fossil` is the existing
           // R4 arm's, a grep fed by the five text filters is not flagged, `set` and
           // `shopt` can switch pipefail, and `env` / `command` are prefixes.
-          fc.pre(!words.some((w) => /(?:^|[^a-z0-9_])git$/.test(w)));
+          fc.pre(!words.some((w) => /(?:^|[^a-z0-9_])fossil$/.test(w)));
           fc.pre(!['grep', 'sed', 'awk', 'cat', 'tac', 'set', 'shopt', 'env', 'command'].includes(program));
           const command = words.join(' ');
           const piped = `${command} | ${[filter, ...filterArgs].join(' ')}`;
@@ -6867,19 +6906,19 @@ describe('verify verbs — exit status follows the verdict (#5170)', () => {
   });
 });
 
-describe('verify commits — exit status follows the verdict (#5170)', () => {
+describe('verify commits — exit status follows the verdict (#5170)', { skip: skipNoFossil }, () => {
   let tmpDir;
 
   beforeEach(() => {
-    tmpDir = createTempGitProject();
+    tmpDir = createCheckoutProject();
   });
 
   afterEach(() => {
-    cleanup(tmpDir);
+    cleanupProject(tmpDir);
   });
 
   test('commits exits 0 for a real hash, 1 for a fake one', () => {
-    const hash = gitOrThrow(['rev-parse', '--short', 'HEAD'], { cwd: tmpDir, timeoutMs: GIT_TIMEOUT_MS }).trim();
+    const hash = shortHead(tmpDir);
     const ok = runGsdTools(['verify', 'commits', hash], tmpDir);
     assert.strictEqual(ok.exitCode, 0, `all hashes valid exits 0: ${ok.error}`);
 
@@ -6888,12 +6927,12 @@ describe('verify commits — exit status follows the verdict (#5170)', () => {
     assert.deepStrictEqual(JSON.parse(bad.output).invalid, ['abcdef1234567'], 'the verdict JSON is unchanged');
   });
 
-  test('commits in a directory that is not a git repository is unavailable, not "invalid"', () => {
+  test('commits in a directory that is not a Fossil checkout is unavailable, not "invalid"', () => {
     const notRepo = createTempProject();
     try {
       const result = runGsdTools(['verify', 'commits', 'abcdef1234567'], notRepo);
       assert.strictEqual(result.exitCode, 69, `a directory that cannot answer is could-not-look: ${result.error}`);
-      assert.strictEqual(JSON.parse(result.output).error, 'Not a git repository');
+      assert.strictEqual(JSON.parse(result.output).error, 'Not a Fossil checkout');
     } finally {
       cleanup(notRepo);
     }
@@ -6903,7 +6942,7 @@ describe('verify commits — exit status follows the verdict (#5170)', () => {
 // #6230: verify-work commit-claim extraction. The shell lines under test are
 // extracted verbatim from the workflow fence and run against fixture SUMMARYs.
 const { runHook: runClaimScript } = require('./helpers/process-seam.cjs');
-const { extractBashBlockContaining } = require('./helpers/pr-branch-filter.cjs');
+const { extractBashBlockContaining } = require('./helpers/bash-block.cjs');
 const { createTempDir: createClaimTempDir } = require('./helpers.cjs');
 const VERIFY_WORK_WORKFLOW = path.join(__dirname, '..', 'gsd-core', 'workflows', 'verify-work.md');
 

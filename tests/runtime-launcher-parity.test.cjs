@@ -630,7 +630,7 @@ describe('runtime-launcher-parity (#373)', () => {
     );
     // The issue's downstream contract: the LOCAL tool is what answers
     // `query git.base-branch --is-protected` (a real 1.14.0 tool then honors
-    // git.allow_default_branch_commits — pinned end to end by (K2)).
+    // vcs.allow_default_branch_commits — pinned end to end by (K2)).
     assert.ok(
       stdout.includes('LOCAL:query,git.base-branch,--is-protected,master'),
       `Expected the local tool to answer the query, got:\n${stdout.trim()}`,
@@ -642,7 +642,7 @@ describe('runtime-launcher-parity (#373)', () => {
   });
 
   // ─── (K2) end-to-end: the resolved local tool honors the override (#4834) ──
-  test('(K2) end-to-end: the resolved local tool honors git.allow_default_branch_commits (#4834)', (t) => {
+  test('(K2) end-to-end: the resolved local tool honors vcs.allow_default_branch_commits (#4834)', (t) => {
     // The issue's console repro with the REAL gsd-tools: a foreign gsd_run
     // first on PATH, the real binary installed at the config home, a temp
     // project on its default branch `master`. With the override set, the
@@ -673,11 +673,11 @@ describe('runtime-launcher-parity (#373)', () => {
 
     fs.writeFileSync(
       path.join(project, '.planning', 'config.json'),
-      JSON.stringify({ git: { branching_strategy: 'none', allow_default_branch_commits: true } }),
+      JSON.stringify({ vcs: { branching_strategy: 'none', allow_default_branch_commits: true } }),
     );
     fs.writeFileSync(
       path.join(projectControl, '.planning', 'config.json'),
-      JSON.stringify({ git: { branching_strategy: 'none' } }),
+      JSON.stringify({ vcs: { branching_strategy: 'none' } }),
     );
 
     const snippet = fs.readFileSync(SNIPPET_FILE, 'utf8');
@@ -711,7 +711,7 @@ describe('runtime-launcher-parity (#373)', () => {
     assert.equal(
       withOverride.stdout.trim().split('\n').pop(),
       'false',
-      `Expected the local tool to honor git.allow_default_branch_commits, got:\n${withOverride.stdout.trim()}`,
+      `Expected the local tool to honor vcs.allow_default_branch_commits, got:\n${withOverride.stdout.trim()}`,
     );
     assert.equal(
       withoutOverride.stdout.trim().split('\n').pop(),

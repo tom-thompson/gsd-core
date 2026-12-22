@@ -13,7 +13,8 @@
 ## 前提条件
 
 - **Node.js 18 或更高版本** — `node --version` 应输出 `v18.x.x` 或更高版本。
-- **一个现有项目** — 任何已有代码的仓库。不必须是 Express；这些步骤适用于任何技术栈。
+- **Fossil 2.29 或更高版本** — 位于 `PATH` 上。
+- **一个现有项目** — 任何已有代码的 Fossil 仓库 checkout。不必须是 Express；这些步骤适用于任何技术栈。如果项目仍在 git 中，请先按照[从 git 迁移到 Fossil](../../migration/git-to-fossil.md)导入（`fossil import --git`）。
 - **Claude Code** — 在您的仓库根目录中打开。
 
 ---
@@ -234,6 +235,6 @@ Proposed Roadmap
 
 ## 相关内容
 
-- [您的第一个项目](your-first-project.md) — 从安装到 PR 的完整绿地循环
+- [您的第一个项目](your-first-project.md) — 从安装到合并的完整绿地循环
 - [通过命令使用映射代码库](../COMMANDS.md) — 所有 `/gsd-map-codebase` 标志和子命令
 - [文档索引](../README.md)

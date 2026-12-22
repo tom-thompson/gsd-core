@@ -24,10 +24,10 @@ GSD checks for `SUMMARY.md` files before dispatching executors. Plans that alrea
 
 ### If execution stopped mid-wave with an error message
 
-Check git history to see which plans committed successfully:
+Check the Fossil timeline to see which plans committed successfully:
 
 ```bash
-git log --oneline -20
+fossil timeline -n 20
 ```
 
 Plans that committed their work will have an entry such as `feat(01-02): …`. Plans without a commit are incomplete and will be re-executed when you re-run.
@@ -52,8 +52,11 @@ on, so any phase, plan, or state value that file was supposed to supply is missi
 
 1. Open the named file and check whether its frontmatter block is closed by a `---` line of its
    own.
-2. If it is truncated, restore it — `git checkout -- <file>` if the file is tracked and the good
-   version is committed, or re-add the missing fields and the closing `---` by hand.
+2. If it is truncated, restore it. With `planning.store: "wiki"`, delete the mirror copy and run
+   `gsd-tools planning pull`, which rewrites it from its wiki page (if the write-through hook already
+   pushed the truncated copy, take the earlier version from the page's history in `fossil ui`,
+   page `GSD/<path>`). With versioned planning files, run `fossil revert <file>` if the good version
+   is checked in. Otherwise re-add the missing fields and the closing `---` by hand.
 3. Re-run the command that produced the warning. The warning is reported once per file per run,
    so a silent re-run means the file now reads cleanly.
 
@@ -110,7 +113,7 @@ If the cause is not clear from the error output — for example, plans reference
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-GSD analyses git history, `.planning/` artifact completeness, STATE.md consistency, uncommitted work, and orphaned worktrees. It writes a structured report to `.planning/forensics/report-<timestamp>.md` and surfaces recommended remediation steps.
+GSD analyses the Fossil timeline, `.planning/` artifact completeness, STATE.md consistency, uncommitted work, and orphaned executor checkouts (`gsd-tools checkout list`). It writes a structured report to `.planning/forensics/report-<timestamp>.md` and surfaces recommended remediation steps.
 
 `/gsd-forensics` is read-only — it never modifies your project files.
 
@@ -119,7 +122,7 @@ GSD analyses git history, `.planning/` artifact completeness, STATE.md consisten
 - **Stuck loop** — the same file appears in three or more consecutive commits within a short time window (HIGH confidence if commit messages are similar)
 - **Missing artefacts** — a phase has commits but no `SUMMARY.md` or `VERIFICATION.md`
 - **Abandoned work** — uncommitted changes with STATE.md showing mid-execution and the last commit more than two hours old
-- **Crash or interruption** — uncommitted changes combined with an active execution state and orphaned worktrees
+- **Crash or interruption** — uncommitted changes combined with an active execution state and orphaned executor checkouts
 - **Scope drift** — recent commits touch files outside the current phase's expected file set
 
 ---
@@ -144,7 +147,7 @@ If you need to re-execute only a specific wave:
 
 ## Roll back with `/gsd-undo`
 
-If execution produced code you want to discard entirely, roll back using the plan manifest rather than manual `git revert`:
+If execution produced code you want to discard entirely, roll back using the plan manifest rather than a manual `fossil merge --backout`:
 
 ### Roll back a single plan
 

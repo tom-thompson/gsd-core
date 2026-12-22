@@ -488,7 +488,6 @@ const KNOWN_SKILLS = new Set([
   'phase.md',
   'plan-phase.md',
   'plan-review-convergence.md',
-  'pr-branch.md',
   'profile-user.md',
   'progress.md',
   // #3676 (epic #3344, ADR-1239 "Quick-batch binding"): genuinely new
@@ -508,6 +507,7 @@ const KNOWN_SKILLS = new Set([
   'stats.md',
   'surface.md',
   'thread.md',
+  'tickets.md', // ADR-XXXX §4 (Phase 7c): keeps a Fossil repo on the standard GSD ticket schema (check, apply, migrate)
   'ui-phase.md',
   'ui-review.md',
   'ultraplan-phase.md',
@@ -933,10 +933,9 @@ const DEFAULT_BUDGET = 60;
 // Raised 846 → 847 for #6451: the --force-mvp-gate entry in the complete reference
 // is the docs-parity contract for a new user-facing flag (CONTRIBUTING.md "New
 // command or flag"), carried content, not content creep. actualMax 847, slack 0.
-// Raised 847 → 855 for #7029: the new /gsd:autopause command and the two new
-// /gsd:pause-work flags are the docs-parity contract for a new user-facing command
-// and flags, carried content, not content creep. actualMax 855, slack 0.
-const FULL_BUDGET = 855;
+// Raised 847 → 855 for #7029 (/gsd:autopause + two /gsd:pause-work flags) and
+// 855 → 856 for ADR-XXXX §4 (/gsd:tickets): docs-parity content. actualMax 856, slack 0.
+const FULL_BUDGET = 856;
 
 // Grace bands:
 //   SMALL_GRACE — for the tiny brief/default/dispatcher files (≤ ~70 lines):

@@ -60,7 +60,7 @@ Context engineering requires that knowledge survive context resets. GSD Core use
 
 - Restarting your session (or the model crashing) does not lose work.
 - Any subsequent agent can read prior artefacts directly, without depending on a shared conversation history.
-- You can inspect, edit, or commit planning artefacts to git — they are plain text, not opaque state in a database.
+- You can inspect and edit planning artefacts — they are plain Markdown, not opaque state. With `planning.store: "wiki"` the Fossil wiki holds them (page `GSD/<path>`) and `.planning/` is a local mirror; with `"files"` you commit them with `fossil commit`.
 
 `STATE.md` is the spine of this system. It records the project's current position (which milestone, which phase, which plans are complete), active decisions and blockers, and progress metrics. When any workflow starts, it reads `STATE.md` to orient itself. When any workflow finishes a meaningful step, it writes back to `STATE.md`. Agents do not rely on memory; they rely on the file.
 

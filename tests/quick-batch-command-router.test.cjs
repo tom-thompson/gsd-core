@@ -434,7 +434,7 @@ describe('quick-batch-command-router: argument shaping (mocked modules)', () => 
     assert.deepEqual(calls[0], { kind: 'merge_failed', detail: 'conflict' });
   });
 
-  test('cleanup-entry requires --worktree-path/--branch/--expected-base/--plan-content', () => {
+  test('cleanup-entry requires --checkout-path/--branch/--expected-base/--plan-content', () => {
     let message = null;
     routeQuickBatchCommand({
       args: ['quick-batch', 'cleanup-entry', '--branch', 'b'],
@@ -450,7 +450,7 @@ describe('quick-batch-command-router: argument shaping (mocked modules)', () => 
   test('cleanup-entry forwards all fields, defaulting --agent-id to null when omitted', () => {
     const calls = [];
     routeQuickBatchCommand({
-      args: ['quick-batch', 'cleanup-entry', '--worktree-path', '/tmp/wt', '--branch', 'b', '--expected-base', 'main', '--plan-content', 'text', '--allowed-bases', '["main"]'],
+      args: ['quick-batch', 'cleanup-entry', '--checkout-path', '/tmp/wt', '--branch', 'b', '--expected-base', 'main', '--plan-content', 'text', '--allowed-bases', '["main"]'],
       cwd: '/tmp/proj', ctx: CTX,
       raw: true,
       error: (msg) => { throw new Error(`unexpected error: ${msg}`); },
@@ -459,7 +459,7 @@ describe('quick-batch-command-router: argument shaping (mocked modules)', () => 
     });
     assert.deepEqual(calls[0], {
       agentId: null,
-      worktreePath: '/tmp/wt',
+      checkoutPath: '/tmp/wt',
       branch: 'b',
       expectedBase: 'main',
       allowedBases: ['main'],

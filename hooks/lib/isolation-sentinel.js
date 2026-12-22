@@ -24,7 +24,8 @@
 // the exact same atomic-write implementation.
 //
 // Sentinel path: `<cwd>/.gsd/dispatch-isolation-sentinel.json`. The writer
-// seeds `.gsd/.gitignore` so this stays ignored in user projects too,
+// adds `.gsd/*` to the checkout's local Fossil ignore-glob so this stays out of
+// `fossil extras` in user projects too,
 // and lives inside the checkout that ran the workflow — concurrent worktrees
 // of the same repo are separate directories on disk, so each gets its own
 // sentinel with no cross-worktree collision, no lock file needed.
@@ -36,7 +37,7 @@
 // record keyed by the dispatch's own phase/plan first, falling back to the single slot.
 //
 // #3045 SECURITY F3 (LOW, accepted risk — documented, not redesigned for):
-// the sentinel lives at a fixed, predictable, gitignored path inside the
+// the sentinel lives at a fixed, predictable, ignored path inside the
 // PRIMARY checkout. An agent already running inside a legitimately isolated
 // worktree (i.e. one that has shell/filesystem access to the primary
 // checkout's absolute path, which every worktree-isolated agent does by
@@ -48,7 +49,7 @@
 //     the primary checkout from an UNTRUSTED executor's own dispatch, not
 //     from a trusted orchestrator process choosing to reach across).
 //   - It DOES add an evasion path: silencing the guard via the sentinel
-//     leaves no trace in `git status` (`.gsd/` is gitignored), where a direct
+//     leaves no trace in `fossil changes` (`.gsd/*` is ignore-globbed), where a direct
 //     edit to a tracked file would.
 // Accepted because the threat model this guard defends against is an
 // UNCONSENTED, UNVERIFIED dispatch — not a deliberately adversarial
@@ -67,7 +68,7 @@ const { parseDispatchIdentity } = require('./dispatch-identity.js');
 // Isolation modes ADR-1239 declares. #4561: the OWNER of this vocabulary is
 // src/dispatch-isolation.cts (compiled to gsd-core/bin/lib/dispatch-isolation.cjs),
 // which gsd-tools.cjs, capability-validator.cjs, host-integration.cts and
-// worktree-base-ref.cts all consume. This file keeps a literal MIRROR on
+// checkout-base-ref.cts all consume. This file keeps a literal MIRROR on
 // purpose: the guard hooks must load on a raw plugin-marketplace install where
 // the compiled lib is absent and the self-healing build seam has not yet run,
 // and a hook that dies at module load is worse than one carrying a mirror. The
@@ -295,8 +296,8 @@ function sentinelPath(cwd) {
  * root -> `gsd-core/bin/lib/`), mirroring the one-directory-up requires the
  * top-level `hooks/*.js` guard scripts already use successfully.
  *
- * Never throws; any resolution failure (module missing, git unavailable,
- * git timeout) degrades to the raw `cwd` unchanged — the caller's existing
+ * Never throws; any resolution failure (module missing, fossil unavailable,
+ * fossil timeout) degrades to the raw `cwd` unchanged — the caller's existing
  * "sentinel absent -> conservative fallback" path already covers that safely.
  */
 function resolveSentinelRoot(cwd) {
@@ -304,7 +305,7 @@ function resolveSentinelRoot(cwd) {
     if (fs.existsSync(path.join(cwd, '.planning'))) {
       return cwd;
     }
-    // #3582: worktree-safety.cjs / project-root.cjs are tsc build artifacts
+    // #3582: project-context.cjs is a tsc build artifact
     // (ADR-457), gitignored and absent on a raw plugin-marketplace / git-clone
     // install that never ran `npm run build:lib`. Self-heal before either
     // require below; a RuntimeBuildError (or any other failure) falls through
@@ -611,8 +612,7 @@ function isIdentityRecordName(name) {
  * cannot keeps its hold and writes no decision record, so the guards cannot learn the names it derived; the
  * caller (`readSentinelAt`, only while a hold is possible) fails classification closed instead. True when:
  * the identity directory, or with none `.gsd`, cannot be written and searched by this process (an access check
- * for W_OK and X_OK, what an exclusive create needs); `.gsd/.gitignore` is a link (the tool-owned `.gsd` owner
- * refuses to write); or a directory sits at a name in the writer's grammar, whatever its age (a rename cannot
+ * for W_OK and X_OK, what an exclusive create needs); or a directory sits at a name in the writer's grammar, whatever its age (a rename cannot
  * replace it and the prune cannot remove it). Entries past MAX_SCANNED_DIR_ENTRIES, or a directory that cannot
  * be listed, count as blocked. A link or non-directory identity path is already overflow in the identity scan.
  * Never throws.
@@ -631,9 +631,6 @@ function identityWriteBlocked(root) {
       return true;
     }
   }
-  try {
-    if (fs.lstatSync(path.join(gsdDir, '.gitignore')).isSymbolicLink()) return true;
-  } catch { /* absent: the owner creates it */ }
   if (!dirExists) return false;
   let handle = null;
   try {

@@ -1,14 +1,14 @@
 # How to interpret scope-conformance warnings
 
-**Goal:** Understand the advisory `warnings` that the `worktree.cleanup-wave` gauntlet emits when a plan branch commits changes outside the scope it declared, and decide what — if anything — to do about one.
+**Goal:** Understand the advisory `warnings` that the `checkout cleanup-wave` gauntlet emits when a plan branch commits changes outside the scope it declared, and decide what — if anything — to do about one.
 
-**Prerequisites:** GSD Core is installed and you have run `/gsd-execute-phase` with worktree isolation enabled (`workflow.use_worktrees: true`, the default), so that plan branches were merged back by a `cleanup-wave`.
+**Prerequisites:** GSD Core is installed and you have run `/gsd-execute-phase` with executor-checkout isolation enabled (`workflow.use_worktrees: true`, the default), so that plan branches were merged back by a `cleanup-wave`.
 
 ---
 
 ## What you will see
 
-When `/gsd-execute-phase` runs plans in isolated worktrees, each plan branch is merged back into the phase branch by the `worktree.cleanup-wave` gauntlet. If the wave manifest recorded the plan's declared scope (`files_modified`, passed as `--files` to `worktree record-agent` / `worktree create`), the gauntlet compares the branch's actual committed diff (`HEAD...<branch>`) against that declared scope and reports any committed path that falls outside it.
+When `/gsd-execute-phase` runs plans in isolated Fossil checkouts, each plan branch is merged back into the phase's merge target by the `checkout cleanup-wave` gauntlet. If the wave manifest recorded the plan's declared scope (`files_modified`, passed as `--files` to `checkout record-agent` / `checkout create`), the gauntlet compares the branch's actual committed diff (`HEAD...<branch>`) against that declared scope and reports any committed path that falls outside it.
 
 A realistic `cleanup-wave` result with one such warning:
 
@@ -51,7 +51,7 @@ A realistic `cleanup-wave` result with one such warning:
 ## The two warning codes
 
 - **`scope_out_of_declared`** — emitted once per committed path that falls outside the plan's declared scope. A branch with three unexpected paths produces three of these warnings.
-- **`scope_check_unavailable`** — emitted once per entry when the scope diff itself could not be computed (a `git` failure or a timeout), rather than once per path. This means conformance is **unknown** for that entry, not clean — the check deliberately distinguishes "could not verify" from "verified and clean" so an unknown result is never silently read as a pass.
+- **`scope_check_unavailable`** — emitted once per entry when the scope diff itself could not be computed (a `fossil` failure or a timeout), rather than once per path. This means conformance is **unknown** for that entry, not clean — the check deliberately distinguishes "could not verify" from "verified and clean" so an unknown result is never silently read as a pass.
 
 ---
 
@@ -74,7 +74,7 @@ Scope conformance is advisory by design. A `scope_out_of_declared` or `scope_che
 
 Absence of `scope_out_of_declared` / `scope_check_unavailable` warnings is not proof that a branch stayed in scope. The check legitimately stays silent in three cases:
 
-- **No `--files` was recorded for the plan.** Scope is unknown, so no comparison runs at all — not even a `git` call is made for that entry.
+- **No `--files` was recorded for the plan.** Scope is unknown, so no comparison runs at all — not even a `fossil` call is made for that entry.
 - **Every out-of-scope path is a `.planning/**/*SUMMARY.md` artifact.** These are always exempt: the executor writes them by orchestration contract, and no plan declares them as part of its scope, so flagging them would be noise rather than signal.
 - **A declared pattern had no literal prefix** (for example, `*.md`). Matching is prefix-based (see below), so a pattern with no literal prefix cannot usefully bound anything — the check suppresses warnings for that entry by design, so an advisory check never cries wolf on a pattern it cannot meaningfully evaluate.
 
@@ -83,14 +83,14 @@ Absence of `scope_out_of_declared` / `scope_check_unavailable` warnings is not p
 ## Known limits
 
 - **Glob matching is literal-prefix only.** `src/**/*.ts` matches anything under `src/`, including `src/a/b.json` — the check does not parse glob syntax past the literal prefix.
-- **Renames are not detected specially, and mostly are not gated at all.** Git's rename detection runs by default, so a *pure* rename (content unchanged, similarity 100%) is reported as a single `R` entry and appears in **no** `--diff-filter=D` output. The deletions guard therefore never fires on it — before or after #3003 — and the rename lands here at the advisory, where the new path is compared against the declared scope like any other. Only a rename that also edits the file enough to fall below git's similarity threshold decomposes into a separate add and delete; that delete is a real deletion, and the guard blocks the entry unless the old path is declared in `files_deleted`. Declaring it is the fix in that case. The old path needs no `files_modified` entry either way: a declared deletion is subtracted from this check's findings, so it never shows up as out-of-scope.
-- **`/gsd-quick` worktrees have no plan-declared scope.** They are never checked, for the same reason as the "no `--files` recorded" case above.
+- **Renames are not detected specially, and mostly are not gated at all.** Fossil records a rename made with `fossil mv` as a rename, so the scope diff reports it as a `RENAMED` entry, not a `DELETED` one. The deletions guard therefore never fires on it, and the rename lands here at the advisory, where the new path is compared against the declared scope like any other. A rename done as a plain delete plus a new file (`fossil rm` + `fossil add`) is a real deletion, and the guard blocks the entry unless the old path is declared in `files_deleted`. Declaring it is the fix in that case. The old path needs no `files_modified` entry either way: a declared deletion is subtracted from this check's findings, so it never shows up as out-of-scope.
+- **`/gsd-quick` checkouts have no plan-declared scope.** They are never checked, for the same reason as the "no `--files` recorded" case above.
 
 ---
 
 ## Related
 
-- [CLI Tools reference — worktree commands](../CLI-TOOLS.md#worktree-commands) — the `worktree record-agent` / `worktree create` `--files` reference
+- [CLI Tools reference — checkout commands](../CLI-TOOLS.md) — the `checkout record-agent` / `checkout create` `--files` reference
 - [Execute a phase](execute-a-phase.md)
 - [Debug a failed execution](debug-a-failed-execution.md)
 - [docs index](../README.md)

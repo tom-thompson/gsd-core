@@ -155,7 +155,7 @@ describe('Config Value Resolution Module (#5096)', () => {
   test('fast-check ladder property: value, layer, reason and diagnostics across both families', () => {
     const specs = [
       { key: 'project_code', family: 'A', dotted: false },
-      { key: 'git.create_tag', family: 'A', dotted: true },
+      { key: 'vcs.create_tag', family: 'A', dotted: true },
       { key: 'worktree.baseRef', family: 'B', dotted: true },
     ];
     // Central keys, so every JSON type is eligible (a federated key's type check has its own test).
@@ -265,7 +265,7 @@ describe('Config Value Resolution Module (#5096)', () => {
 
   test('schema and builtin defaults retain their own origin, never a file origin', () => {
     withLayers((cwd) => {
-      assert.deepEqual(resolveConfigValue('git.create_tag', { cwd }), {
+      assert.deepEqual(resolveConfigValue('vcs.create_tag', { cwd }), {
         found: true, value: true, layer: 'schema-default', reason: 'resolved',
       });
       assert.deepEqual(resolveConfigValue('project_code', { cwd }), {
@@ -500,16 +500,16 @@ describe('Config Value Resolution Module (#5096)', () => {
 
   test('a null parent blocks lower files, schema defaults and builtin defaults', () => {
     withLayers((cwd) => {
-      writeLayer(cwd, 'root', { workflow: null, git: null });
+      writeLayer(cwd, 'root', { workflow: null, vcs: null });
       writeLayer(cwd, 'global-defaults', {
         workflow: { research: false },
-        git: { branching_strategy: 'global' },
+        vcs: { branching_strategy: 'global' },
       });
       const schema = resolveConfigValue('workflow.research', { cwd });
       assert.deepEqual(schema, {
         found: false, value: undefined, layer: null, reason: 'not_configured',
       });
-      const builtin = resolveConfigValue('git.branching_strategy', { cwd });
+      const builtin = resolveConfigValue('vcs.branching_strategy', { cwd });
       assert.deepEqual(builtin, {
         found: false, value: undefined, layer: null, reason: 'not_configured',
       });
@@ -525,14 +525,14 @@ describe('Config Value Resolution Module (#5096)', () => {
 
   test('section sentinels independently discover the assembled projections a null parent must remove', () => {
     const overrides = {
-      'git.repo_tagging': 'per_repo',
-      'git.protected_branches': ['sentinel-protected'],
-      'git.allow_default_branch_commits': true,
-      'git.base_branch': 'sentinel-base',
-      'git.quick_branch_template': 'sentinel/{slug}',
+      'vcs.repo_tagging': 'per_repo',
+      'vcs.protected_branches': ['sentinel-protected'],
+      'vcs.allow_default_branch_commits': true,
+      'vcs.base_branch': 'sentinel-base',
+      'vcs.quick_branch_template': 'sentinel/{slug}',
       'review.max_prompt_tokens': 7319,
     };
-    for (const section of ['workflow', 'git', 'planning', 'planner', 'review']) {
+    for (const section of ['workflow', 'vcs', 'planning', 'planner', 'review']) {
       const samples = ['root', 'global-defaults'].map((source) =>
         withLayers((cwd) => {
           const schema = getCapabilityConfigSchema(resolveProjectContext(cwd));
@@ -618,7 +618,7 @@ describe('Config Value Resolution Module (#5096)', () => {
       });
       covered.add(section);
     }
-    assert.deepEqual([...covered].sort(), ['git', 'planning', 'review', 'workflow']);
+    assert.deepEqual([...covered].sort(), ['planning', 'review', 'vcs', 'workflow']);
   });
 
   test('a blocked review section keeps only its explicit flat field', () => {
@@ -755,7 +755,7 @@ describe('Config Value Resolution Module (#5096)', () => {
   test('a stray flat key without an alias entry does not survive a blocked section', () => {
     // `repo_tagging` and `tdd_mode` are read from their nested spelling only, so a top-level
     // key of the same name is not an explicit flat value and must not keep the projection.
-    for (const [section, key, value] of [['git', 'repo_tagging', 'per_repo'], ['workflow', 'tdd_mode', true]]) {
+    for (const [section, key, value] of [['vcs', 'repo_tagging', 'per_repo'], ['workflow', 'tdd_mode', true]]) {
       assert.equal(CONFIG_KEY_ALIASES.some((alias) => alias.key === key), false, `${key} must stay nested-only`);
       withLayers((cwd) => {
         writeLayer(cwd, 'root', { [section]: null, [key]: value });
@@ -855,8 +855,8 @@ describe('Config Value Resolution Module (#5096)', () => {
 
   test('legacy multiRepo detection is completed in memory without a config rewrite', () => {
     withLayers((cwd) => {
-      const subrepo = path.join(cwd, 'api', '.git');
-      fs.mkdirSync(subrepo, { recursive: true });
+      fs.mkdirSync(path.join(cwd, 'api'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, 'api', '.fslckout'), '');
       const file = writeLayer(cwd, 'root', { multiRepo: true });
       const before = fs.readFileSync(file, 'utf8');
       const result = resolveConfigValue('planning.sub_repos', { cwd });
@@ -879,7 +879,7 @@ describe('Config Value Resolution Module (#5096)', () => {
       });
       resolveConfigValue('planning.sub_repos', { cwd });
       assert.equal(scans, 1, 'all legacy layers share one discovery, even when empty');
-      fs.mkdirSync(path.join(cwd, 'api', '.git'), { recursive: true });
+      fs.mkdirSync(path.join(cwd, 'api'), { recursive: true }); fs.writeFileSync(path.join(cwd, 'api', '.fslckout'), '');
       const result = resolveConfigValue('planning.sub_repos', { cwd });
       assert.deepEqual(result.value, ['api']);
       assert.equal(result.layer, 'workstream');
@@ -892,7 +892,7 @@ describe('Config Value Resolution Module (#5096)', () => {
       const global = writeLayer(cwd, 'global-defaults', { base_branch: 'global' });
       const root = writeLayer(cwd, 'root', { base_branch: 'project' });
       const before = [fs.readFileSync(root, 'utf8'), fs.readFileSync(global, 'utf8')];
-      const result = resolveConfigValue('git.base_branch', { cwd });
+      const result = resolveConfigValue('vcs.base_branch', { cwd });
       assert.equal(result.value, 'project');
       assert.equal(result.layer, 'root');
       assert.deepEqual([fs.readFileSync(root, 'utf8'), fs.readFileSync(global, 'utf8')], before);

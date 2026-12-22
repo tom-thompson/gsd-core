@@ -33,7 +33,7 @@ GSD Core는 컨텍스트 엔지니어링 및 스펙 기반 개발 프레임워�
 2. **기획(Plan)** — 리서치, 분해, 그리고 플랜이 새 컨텍스트 창에 맞는지 검증
 3. **실행(Execute)** — 병렬 웨이브로 플랜 실행; 각 실행기는 20만 토큰의 깨끗한 컨텍스트로 시작
 4. **검증(Verify)** — 구현 결과를 검토하고, 완료 선언 전 문제 진단 및 수정
-5. **출시(Ship)** — PR 생성, 단계 아카이브, 다음 단계 반복
+5. **출시(Ship)** — 작업 브랜치를 trunk에 병합하고 `fossil sync`, 단계 아카이브, 다음 단계 반복
 
 ---
 
@@ -46,6 +46,17 @@ npx @opengsd/gsd-core@latest
 설치 프로그램이 런타임(Claude Code, OpenCode, Antigravity CLI, Kimi CLI, Kilo, Codex, Copilot, Cursor, Windsurf 등)과 전역/로컬 설치 여부를 묻습니다. 크로스 런타임 호환성을 위해 설치 프로그램을 사용해야 합니다 — `agents/` 또는 `commands/`에서 파일을 직접 복사하지 마세요.
 
 다른 런타임이나 Node.js가 없는 환경은 [런타임에 설치하기](docs/ko-KR/how-to/install-on-your-runtime.md)를 참조하세요.
+
+### Fossil 프로젝트
+
+GSD는 [Fossil](https://fossil-scm.org) 프로젝트를 관리합니다. git 지원은 제거되었습니다.
+
+- **요구 사항:** Fossil 2.29 이상이 `PATH`에 있어야 합니다(설치 프로그램이 확인합니다).
+- **병렬 실행:** 병렬 실행기는 git 워크트리가 아니라 같은 저장소 파일의 별도 Fossil 체크아웃(`fossil open`)에서 각자의 `gsd/<phase>-<plan>` 브랜치로 작업하며, trunk로의 병합은 순차적으로 이루어집니다.
+- **계획 문서:** `planning.store: "wiki"`이면 계획 문서는 Fossil 위키(`GSD/<path>` 페이지)에 저장되고, `.planning/`은 체크아웃에 커밋되지 않는 로컬 미러가 됩니다.
+- **티켓:** 페이즈와 플랜은 GSD 스키마를 따르는 Fossil 티켓으로 추적되며, 에이전트의 작업 큐는 담당자 `clanker`입니다(`/gsd-tickets`로 스키마 설정).
+- **`gsd-pr-branch`는 폐지되었습니다** — Fossil에는 PR이 없고, 위키 저장소를 쓰면 계획 문서가 체크아웃에 들어가지 않습니다.
+- **기존 git 프로젝트:** `fossil import --git`으로 이력을 가져온 뒤 `gsd-tools planning import`로 계획 문서를 위키에 올립니다. [git에서 Fossil로 마이그레이션](docs/migration/git-to-fossil.md)을 참조하세요.
 
 설치 후 새 프로젝트를 시작하거나 기존 저장소를 온보딩합니다:
 

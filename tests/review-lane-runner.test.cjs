@@ -13,9 +13,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const fc = require('fast-check');
 const os = require('node:os');
-const { runGit } = require('./helpers/process-seam.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile, commitAll, fossilOrThrow, withFossilEnv } = require('./helpers/fossil-repo.cjs');
 const { cleanup } = require('./helpers.cjs');
-const { scrubGitLocationEnv } = require('../gsd-core/bin/lib/shell-command-projection.cjs');
 
 const { REVIEWER_LANES } = require('../gsd-core/bin/lib/review-lane-descriptor.cjs');
 const { resolveLanePlan, resolveLaneEffort, LANE_UNAVAILABLE } = require('../gsd-core/bin/lib/review-lane-invocation.cjs');
@@ -2661,7 +2661,7 @@ describe('#4811 — citation-resolution check', () => {
     assert.ok(out.includes('02-32-PLAN.md:2489') && out.includes('386 lines'), out);
   });
 
-  test('a bare filename that is not at the root is looked up among the files git lists', () => {
+  test('a bare filename that is not at the root is looked up among the files fossil lists', () => {
     const d = deps({ files: repoFiles({ [`${ROOT}/src/index.ts`]: lines(10) }), repoFiles: () => ['src/index.ts', 'README.md'] });
     assert.equal(noteUnresolvedCitations('see index.ts:5', ROOT, d), 'see index.ts:5');
     const out = noteUnresolvedCitations('see index.ts:11', ROOT, d);
@@ -2689,11 +2689,11 @@ describe('#4811 — citation-resolution check', () => {
     assert.ok(out.includes('Node.js:18 (no file of that name in the repo)'), out);
   });
 
-  test('a bare filename is unchecked when git cannot list the files: absent, null or throwing seam', () => {
+  test('a bare filename is unchecked when fossil cannot list the files: absent, null or throwing seam', () => {
     const review = 'see index.ts:5';
     assert.equal(noteUnresolvedCitations(review, ROOT, deps({ files: repoFiles() })), review);
     assert.equal(noteUnresolvedCitations(review, ROOT, deps({ files: repoFiles(), repoFiles: () => null })), review);
-    const throwing = deps({ files: repoFiles(), repoFiles: () => { throw new Error('git missing'); } });
+    const throwing = deps({ files: repoFiles(), repoFiles: () => { throw new Error('fossil missing'); } });
     assert.equal(noteUnresolvedCitations(review, ROOT, throwing), review);
   });
 
@@ -2724,7 +2724,7 @@ describe('#4811 — citation-resolution check', () => {
     assert.ok(note1.includes('b.ts:99 (no file of that name in the repo)') && note1.includes('d.ts:98 (no file of that name in the repo)'), JSON.stringify(note1));
   });
 
-  test('a path git lists once per merge stage is one file, not several', () => {
+  test('a path the listing names twice is one file, not several', () => {
     const d = deps({
       files: repoFiles({ [`${ROOT}/src/index.ts`]: lines(3) }),
       repoFiles: () => ['src/index.ts', 'src/index.ts', 'src/index.ts'],
@@ -2940,31 +2940,31 @@ describe('#4811 — citation check bounds, parity and linearity', () => {
   });
 });
 
-describe('#4811 — listRepoFiles against a real git repo', () => {
-  const git = (cwd, args) => runGit(args, { cwd, env: { ...scrubGitLocationEnv(process.env), GIT_TERMINAL_PROMPT: '0' } });
-
-  test('lists tracked and untracked-not-ignored files, and is null outside a repo', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4811-'));
+describe('#4811 — listRepoFiles against a real Fossil checkout', { skip: skipUnless('fossil') }, () => {
+  test('lists managed and unmanaged-not-ignored files, root-relative, and is null outside a checkout', () => {
+    const repo = createFossilRepo({ prefix: 'gsd-4811-' });
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4811-'));
     try {
-      assert.equal(git(dir, ['init', '-q']).exitCode, 0);
-      fs.writeFileSync(path.join(dir, '.gitignore'), 'ignored.txt\n');
-      fs.mkdirSync(path.join(dir, 'src'));
-      fs.writeFileSync(path.join(dir, 'src', 'a.ts'), 'a\n');
-      fs.writeFileSync(path.join(dir, 'ignored.txt'), 'x\n');
-      fs.writeFileSync(path.join(dir, 'untracked.md'), 'u\n');
-      const unborn = listRepoFiles(dir);
-      assert.ok(Array.isArray(unborn) && unborn.includes('untracked.md'), JSON.stringify(unborn));
-      assert.equal(git(dir, ['add', 'src/a.ts', '.gitignore']).exitCode, 0);
-      const listed = listRepoFiles(dir);
-      assert.ok(Array.isArray(listed));
-      for (const f of ['src/a.ts', '.gitignore', 'untracked.md']) assert.ok(listed.includes(f), `${f} in ${JSON.stringify(listed)}`);
-      assert.ok(!listed.includes('ignored.txt'));
-      const sub = listRepoFiles(path.join(dir, 'src'));
-      assert.ok(Array.isArray(sub) && sub.includes('a.ts'), JSON.stringify(sub));
-      assert.equal(listRepoFiles(plain), null);
+      writeFile(repo, 'src/a.ts', 'a\n');
+      writeFile(repo, 'ignored.txt', 'x\n');
+      writeFile(repo, 'untracked.md', 'u\n');
+      fossilOrThrow(repo, ['settings', 'ignore-glob', 'ignored.txt']);
+      withFossilEnv(repo, () => {
+        const before = listRepoFiles(repo.main);
+        assert.ok(Array.isArray(before) && before.includes('untracked.md'), JSON.stringify(before));
+      });
+      commitAll(repo, 'add a', ['src/a.ts']);
+      withFossilEnv(repo, () => {
+        const listed = listRepoFiles(repo.main);
+        assert.ok(Array.isArray(listed));
+        for (const f of ['src/a.ts', 'README.md', 'untracked.md']) assert.ok(listed.includes(f), `${f} in ${JSON.stringify(listed)}`);
+        assert.ok(!listed.includes('ignored.txt'));
+        const sub = listRepoFiles(path.join(repo.main, 'src'));
+        assert.deepEqual(sub, ['a.ts']);
+        assert.equal(listRepoFiles(plain), null);
+      });
     } finally {
-      cleanup(dir);
+      cleanupFossilRepo(repo);
       cleanup(plain);
     }
   });

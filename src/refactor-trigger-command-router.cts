@@ -7,7 +7,7 @@
  * `makeInvalidArgs` for validation failures, `output(value, raw)` for
  * success, `_`-prefixed injection seams, lazy `require` of the heavy leaf
  * module (`complexity-trigger.cjs`) and the adjacent modules
- * (`git-base-branch.cjs`, `broken-windows.cjs`) inside the route function.
+ * (`vcs-default-branch.cjs`, `broken-windows.cjs`) inside the route function.
  *
  * Authoritative surfaces:
  *   .gsd/phase/feat-1953-complexity-triggered-refactor/42-router-contract.md
@@ -15,7 +15,7 @@
  *
  * `src/complexity-trigger.cts` stays a pure leaf (analyzer, evaluator,
  * baseline persistence) — this module owns capability-activation gating,
- * git invocation (via the `src/git-base-branch.cts` adapters), config
+ * fossil invocation (via the `src/vcs-default-branch.cts` adapters), config
  * reads, CLI arg parsing, phase-directory resolution, and the optional
  * broken-windows ledger integration. It never duplicates the leaf's logic.
  *
@@ -24,7 +24,7 @@
  *   args[1] = subcommand   (accept | decline | evaluate | status)
  *   args[2..] = flags      (--phase, --since, --reason, --raw)
  *
- * Seams: `_complexity` (complexity-trigger.cjs), `_git` (git-base-branch.cjs),
+ * Seams: `_complexity` (complexity-trigger.cjs), `_git` (vcs-default-branch.cjs),
  * `_windows` (broken-windows.cjs — OPTIONAL; absent or a throwing `require`
  * is the documented degrade path, never an error), `_core` (output capture).
  * Production callers omit all four.
@@ -60,7 +60,7 @@ import type * as ComplexityTriggerModule from './complexity-trigger.cjs';
 import type { AnalyzedFile, Candidate, Evaluation, Proposal } from './complexity-trigger.cjs';
 // ADR-4908: the context type comes through a gate module that re-exports it (lint forbids importing project-context in a router).
 import type { ProjectContext } from './gate-codebase-drift.cjs';
-import type * as GitBaseBranchModule from './git-base-branch.cjs';
+import type * as VcsDefaultBranchModule from './vcs-default-branch.cjs';
 import type * as BrokenWindowsModule from './broken-windows.cjs';
 import type { Ledger, WindowEntry } from './broken-windows.cjs';
 
@@ -78,7 +78,7 @@ const CAPABILITY_ID = 'refactor-trigger';
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type ComplexityModule = typeof ComplexityTriggerModule;
-type GitModule = typeof GitBaseBranchModule;
+type GitModule = typeof VcsDefaultBranchModule;
 type WindowsModule = typeof BrokenWindowsModule;
 
 interface CoreModule {
@@ -97,7 +97,7 @@ interface RouteRefactorTriggerCommandOptions {
   error: (message: string, reason?: string) => void;
   /** Test seam: inject a mock complexity-trigger module. Defaults to the real module. */
   _complexity?: ComplexityModule;
-  /** Test seam: inject a mock git-base-branch module. Defaults to the real module. */
+  /** Test seam: inject a mock vcs-default-branch module. Defaults to the real module. */
   _git?: GitModule;
   /** Test seam: inject a mock broken-windows module. Defaults to the real module (optional capability). */
   _windows?: WindowsModule;
@@ -1031,7 +1031,7 @@ function routeRefactorTriggerCommand({ args, ctx, raw, error, _complexity, _git,
     handlers: {
       evaluate: () => withActiveComplexity(ctx, raw, c, _complexity, (complexity) => {
         // eslint-disable-next-line @typescript-eslint/no-require-imports
-        const git: GitModule = _git ?? (require('./git-base-branch.cjs') as GitModule);
+        const git: GitModule = _git ?? (require('./vcs-default-branch.cjs') as GitModule);
         return handleEvaluate(args, ctx, raw, c, complexity, git, _windows);
       }),
       status: () => withActiveComplexity(ctx, raw, c, _complexity, (complexity) => handleStatus(args, ctx, raw, c, complexity)),

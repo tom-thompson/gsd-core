@@ -1,18 +1,18 @@
 # Como isolar trabalho com workspaces
 
-**Objetivo:** Criar um ambiente GSD completamente isolado — worktree git separado, raiz `.planning/` independente e, opcionalmente, múltiplos repositórios — para branches de funcionalidades ou trabalho em múltiplos repositórios.
+**Objetivo:** Criar um ambiente GSD completamente isolado — checkout Fossil separado, raiz `.planning/` independente e, opcionalmente, múltiplos repositórios — para branches de funcionalidades ou trabalho em múltiplos repositórios.
 
-**Pré-requisitos:** O `git` está instalado e o repositório oferece suporte a worktrees. Para workspaces com múltiplos repositórios, os repositórios de destino existem em sua máquina local ou são acessíveis por caminho.
+**Pré-requisitos:** O `fossil` (>= 2.29) está no PATH e os repositórios de origem são checkouts Fossil (`.fslckout`, ou `_FOSSIL_` em checkouts mais antigos). Para workspaces com múltiplos repositórios, os repositórios de destino existem em sua máquina local ou são acessíveis por caminho.
 
 ---
 
 ## O que são workspaces
 
-Um workspace é um ambiente autocontido que combina um ou mais worktrees git (ou clones) com seu próprio diretório raiz `.planning/`. Cada workspace possui:
+Um workspace é um ambiente autocontido que combina um ou mais checkouts Fossil (ou clones) com seu próprio diretório raiz `.planning/`. Cada workspace possui:
 
 - Seu próprio diretório `.planning/` que é **completamente independente** do `.planning/` do repositório de origem — não é um subdiretório dele
 - Seu próprio manifesto `WORKSPACE.md` que rastreia os repositórios membros
-- Worktrees git (padrão) ou clones completos dos repositórios especificados, com checkout em uma branch dedicada (padrão: `workspace/<nome>`)
+- Checkouts Fossil adicionais (estratégia `worktree`, padrão: um segundo `fossil open` do mesmo arquivo de repositório, cujos check-ins ficam visíveis imediatamente no checkout de origem) ou clones (`fossil clone`, sincronizados com a origem só por um `fossil sync` explícito) dos repositórios especificados, com checkout em uma branch dedicada (padrão: `workspace/<nome>`)
 
 Por padrão, os workspaces ficam em `~/gsd-workspaces/<nome>/`.
 
@@ -24,8 +24,8 @@ Por padrão, os workspaces ficam em `~/gsd-workspaces/<nome>/`.
     │   ├── PROJECT.md
     │   ├── ROADMAP.md
     │   └── ...
-    ├── hr-ui/              ← worktree ou clone do repositório hr-ui
-    └── ZeymoAPI/           ← worktree ou clone do repositório ZeymoAPI
+    ├── hr-ui/              ← checkout ou clone do repositório hr-ui
+    └── ZeymoAPI/           ← checkout ou clone do repositório ZeymoAPI
 ```
 
 Como o `.planning/` do workspace é separado dos repositórios de origem, não há sobreposição ou conflito com o estado de planejamento existente nos próprios repositórios de origem.
@@ -38,7 +38,7 @@ Como o `.planning/` do workspace é separado dos repositórios de origem, não h
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
 ```
 
-O GSD cria worktrees de `hr-ui` e `ZeymoAPI` dentro de `~/gsd-workspaces/feature-b/`, faz checkout de uma branch `workspace/feature-b` em cada um, grava o `WORKSPACE.md` e cria um diretório `.planning/` vazio pronto para `/gsd-new-project`.
+O GSD cria checkouts Fossil de `hr-ui` e `ZeymoAPI` dentro de `~/gsd-workspaces/feature-b/`, abre cada um em uma branch `workspace/feature-b` em cada um, grava o `WORKSPACE.md` e cria um diretório `.planning/` vazio pronto para `/gsd-new-project`.
 
 Para personalizar o local:
 
@@ -56,9 +56,9 @@ Quando você deseja isolamento por branch de funcionalidade em um único reposit
 /gsd-workspace --new --name payments-rework --repos .
 ```
 
-O `.` instrui o GSD a criar um worktree do repositório atual. O worktree recebe checkout em `workspace/payments-rework`.
+O `.` instrui o GSD a criar um checkout Fossil adicional do repositório atual, aberto na branch `workspace/payments-rework`.
 
-Para forçar um clone completo em vez de um worktree:
+Para forçar um clone completo (`fossil clone`) em vez de um checkout adicional:
 
 ```bash
 /gsd-workspace --new --name payments-rework --repos . --strategy clone
@@ -115,7 +115,7 @@ Exibe todos os workspaces GSD ativos e seus status.
 /gsd-workspace --remove feature-b
 ```
 
-O GSD remove os worktrees git e limpa o diretório do workspace. Isso não exclui as branches do remote de origem — apenas os worktrees locais e o diretório do workspace.
+O GSD fecha os checkouts Fossil (`fossil close`) e limpa o diretório do workspace. Isso não exclui branches do repositório de origem (o Fossil nunca exclui branches) — apenas os checkouts locais e o diretório do workspace.
 
 ---
 
@@ -124,15 +124,15 @@ O GSD remove os worktrees git e limpa o diretório do workspace. Isso não exclu
 Escolha workspaces quando:
 
 - Você está trabalhando em **múltiplos repositórios** que precisam ser coordenados sob um único projeto GSD (por exemplo, um repositório de API e um repositório de UI que fazem entregas juntos)
-- Você precisa de um **worktree git separado** com sua própria branch, arquivos de lock e artefatos de build por funcionalidade — para que builds e instalações de dependências em um ambiente não afetem outro
+- Você precisa de um **checkout Fossil separado** com sua própria branch, arquivos de lock e artefatos de build por funcionalidade — para que builds e instalações de dependências em um ambiente não afetem outro
 - Você deseja uma **raiz `.planning/` completamente independente** em vez de um subdiretório do `.planning/` do repositório principal
 - Você está seguindo um fluxo de trabalho orientado a issues em que cada issue do rastreador é mapeada para um workspace (consulte [Conduzir o GSD a partir de uma issue do rastreador](drive-gsd-from-a-tracker-issue.md))
 
 Escolha [workstreams](work-in-parallel-with-workstreams.md) quando:
 
-- Todo o trabalho está em **um único repositório** e compartilha o mesmo histórico git
+- Todo o trabalho está em **um único repositório** e compartilha o mesmo histórico Fossil
 - Você deseja executar `/gsd-plan-phase` ou `/gsd-discuss-phase` em diferentes áreas de interesse simultaneamente — API, UI, infra — sem vazamento de contexto entre os arquivos `STATE.md`
-- Você não precisa de um worktree separado por área de interesse; alternar o contexto de planejamento é suficiente
+- Você não precisa de um checkout separado por área de interesse; alternar o contexto de planejamento é suficiente
 
 ---
 

@@ -148,15 +148,15 @@ The quality of the merge depends on having a **pristine baseline** — the origi
 
 Check for baseline sources in priority order:
 
-### Option A: Pristine hash from backup-meta.json + git history (most reliable)
-If the config directory is a git repository:
+### Option A: Pristine hash from backup-meta.json + Fossil history (most reliable)
+If the config directory is the root of a Fossil checkout (its own `.fslckout` / `_FOSSIL_`, not a parent's):
 ```bash
 CONFIG_DIR=$(dirname "$PATCHES_DIR")
-if git -C "$CONFIG_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-  HAS_GIT=true
+if [ -f "$CONFIG_DIR/.fslckout" ] || [ -f "$CONFIG_DIR/_FOSSIL_" ]; then
+  HAS_VCS_HISTORY=true
 fi
 ```
-When `HAS_GIT=true`, use the `pristine_hashes` recorded in `backup-meta.json` to locate the correct baseline commit. For each file, iterate commits that touched it and find the one whose blob SHA-256 matches the recorded pristine hash:
+When `HAS_VCS_HISTORY=true`, use the `pristine_hashes` recorded in `backup-meta.json` to locate the correct baseline commit. For each file, iterate the check-ins that changed it (`fossil finfo -b`, newest first) and find the one whose file content SHA-256 matches the recorded pristine hash:
 ```bash
 # Get the expected pristine SHA-256 from backup-meta.json
 PRISTINE_HASH=$(jq -r ".pristine_hashes[\"${file_path}\"] // empty" "$PATCHES_DIR/backup-meta.json")
@@ -165,35 +165,35 @@ BASELINE_COMMIT=""
 if [ -n "$PRISTINE_HASH" ]; then
   # Walk commits that touched this file, pick the one matching the pristine hash
   while IFS= read -r commit_hash; do
-    blob_hash=$(git -C "$CONFIG_DIR" show "${commit_hash}:${file_path}" 2>/dev/null | sha256sum | cut -d' ' -f1)
+    blob_hash=$(cd "$CONFIG_DIR" && fossil cat -r "${commit_hash}" "${file_path}" 2>/dev/null | sha256sum | cut -d' ' -f1)
     if [ "$blob_hash" = "$PRISTINE_HASH" ]; then
       BASELINE_COMMIT="$commit_hash"
       break
     fi
-  done < <(git -C "$CONFIG_DIR" log --format="%H" -- "${file_path}")
+  done < <(cd "$CONFIG_DIR" && fossil finfo -b "${file_path}" 2>/dev/null | cut -d' ' -f1)
 fi
 
-# Fallback: if no pristine hash in backup-meta (older installer), use first-add commit
+# Fallback: if no pristine hash in backup-meta (older installer), use the first check-in of the file
 if [ -z "$BASELINE_COMMIT" ]; then
-  BASELINE_COMMIT=$(git -C "$CONFIG_DIR" log --diff-filter=A --format="%H" -- "${file_path}" | tail -1)
+  BASELINE_COMMIT=$(cd "$CONFIG_DIR" && fossil finfo -b "${file_path}" 2>/dev/null | tail -1 | cut -d' ' -f1)
 fi
 ```
-Extract the pristine version from the matched commit:
+Extract the pristine version from the matched check-in:
 ```bash
-git -C "$CONFIG_DIR" show "${BASELINE_COMMIT}:${file_path}"
+(cd "$CONFIG_DIR" && fossil cat -r "${BASELINE_COMMIT}" "${file_path}")
 ```
 
-**Why this matters:** `git log --diff-filter=A` returns the commit that *first added* the file, which is the wrong baseline on repos that have been through multiple GSD update cycles. The `pristine_hashes` field in `backup-meta.json` records the SHA-256 of the file as it existed in the pre-update GSD release — matching against it finds the correct baseline regardless of how many updates have occurred.
+**Why this matters:** the oldest `fossil finfo` entry is the check-in that *first added* the file, which is the wrong baseline on repos that have been through multiple GSD update cycles. The `pristine_hashes` field in `backup-meta.json` records the SHA-256 of the file as it existed in the pre-update GSD release — matching against it finds the correct baseline regardless of how many updates have occurred.
 
 ### Option B: Pristine snapshot directory
 Check if a `gsd-pristine/` directory exists alongside `gsd-local-patches/`:
 ```bash
 PRISTINE_DIR="$CONFIG_DIR/gsd-pristine"
 ```
-If it exists, the installer saved pristine copies at install time. Use these as the baseline. Both the deterministic verifier and the installer's preserve-check resolve each file's snapshot at its canonical path first and, when that misses, by the SHA-256 recorded in `pristine_hashes` — so a snapshot stored at a legacy path (for example, without the `gsd-core/` prefix an earlier release dropped) is still found and, on the next update, relocated to its canonical path (#4145). When no snapshot resolves under `gsd-pristine/`, the deterministic verifier additionally falls back to Option A's git-history walk itself (read-only, same recorded-hash match), which is what keeps Step 5a coverage non-zero on multi-version updates where the hash-validated regeneration had nothing it could promote (#4135).
+If it exists, the installer saved pristine copies at install time. Use these as the baseline. Both the deterministic verifier and the installer's preserve-check resolve each file's snapshot at its canonical path first and, when that misses, by the SHA-256 recorded in `pristine_hashes` — so a snapshot stored at a legacy path (for example, without the `gsd-core/` prefix an earlier release dropped) is still found and, on the next update, relocated to its canonical path (#4145). When no snapshot resolves under `gsd-pristine/`, the deterministic verifier additionally falls back to Option A's history walk itself (read-only, same recorded-hash match), which is what keeps Step 5a coverage non-zero on multi-version updates where the hash-validated regeneration had nothing it could promote (#4135).
 
 ### Option C: No baseline available (two-way fallback)
-If neither git history nor pristine snapshots are available, fall back to two-way comparison — but with **strengthened heuristics** (see Step 3).
+If neither Fossil history nor pristine snapshots are available, fall back to two-way comparison — but with **strengthened heuristics** (see Step 3).
 
 ## Step 3: Show patch summary
 
@@ -203,7 +203,7 @@ If neither git history nor pristine snapshots are available, fall back to two-wa
 **Backed up from:** v{from_version}
 **Current version:** {read VERSION file}
 **Files modified:** {count}
-**Merge strategy:** {three-way (git) | three-way (pristine) | two-way (enhanced)}
+**Merge strategy:** {three-way (fossil) | three-way (pristine) | two-way (enhanced)}
 
 | # | File | Status |
 |---|------|--------|
@@ -338,7 +338,7 @@ For each file in `backup-meta.json`:
 
 1. **Read the backed-up version** (user's modified copy from `gsd-local-patches/`)
 2. **Read the newly installed version** (current file after update)
-3. **If available, read the pristine baseline** (from git history or `gsd-pristine/`)
+3. **If available, read the pristine baseline** (from Fossil history or `gsd-pristine/`)
 
 ### Three-way merge (when baseline is available)
 
@@ -370,14 +370,14 @@ b. Identify ALL differences, then classify each as:
 c. **If ANY differences remain after filtering out mechanical drift → those are user customizations. Merge them.**
 d. **If ALL differences appear to be mechanical drift → still flag as CONFLICT.** The installer's hash check already proved this file was modified. Ask the user: "This file appears to only have path/variable differences. Were there intentional customizations?" Do NOT silently skip.
 
-### Git-enhanced two-way merge
+### History-enhanced two-way merge
 
-When the config directory is a git repo but the pristine install commit can't be found, use commit history to identify user changes:
+When the config directory is a Fossil checkout but the pristine install check-in can't be found, use the file's history to identify user changes:
 ```bash
-# Find non-update commits that touched this file
-git -C "$CONFIG_DIR" log --oneline --no-merges -- "{file_path}" | grep -v "gsd:update\|gsd-update\|GSD update\|gsd-install"
+# Find non-update check-ins that changed this file
+(cd "$CONFIG_DIR" && fossil finfo -b "{file_path}") | grep -v "gsd:update\|gsd-update\|GSD update\|gsd-install"
 ```
-Each matching commit represents an intentional user modification. Use the commit messages and diffs to understand what was changed and why.
+Each matching check-in represents an intentional user modification. Use the commit messages and diffs to understand what was changed and why.
 
 4. **Write merged result** to the installed location
 
@@ -619,7 +619,7 @@ Ask user:
 <success_criteria>
 - [ ] All backed-up patches processed — zero files left unhandled
 - [ ] No file classified as "no custom content" or "SKIP" — every backed-up file is definitionally modified
-- [ ] Three-way merge used when pristine baseline available (git history or gsd-pristine/)
+- [ ] Three-way merge used when pristine baseline available (Fossil history or gsd-pristine/)
 - [ ] User modifications identified and merged into new version
 - [ ] Superseded customizations classified `Incorporated` by the deterministic pre-flight classifier (pristine-confirmed) and not re-grafted
 - [ ] Conflicts surfaced to user with both versions shown

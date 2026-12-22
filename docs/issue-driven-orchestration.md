@@ -8,7 +8,7 @@ fit an issue-driven loop, and why that loop is safe.
 ## What this page is
 
 An explanation of how commands GSD already ships combine into an
-issue-tracker → workspace → plan/execute → verify/review → PR loop, and why
+issue-tracker → workspace → plan/execute → verify/review → ship loop, and why
 the loop is built the way it is. It is documentation only. No new commands,
 no daemon, no tracker integration — every command referenced below already
 exists in GSD today. To run the loop, follow
@@ -50,12 +50,12 @@ Symphony docs, blog posts, or third-party orchestration write-ups.
 | Symphony concept | GSD primitive |
 |---|---|
 | `WORKFLOW.md` (top-level intent) | `ROADMAP.md` (project intent), `STATE.md` (live status), phase `CONTEXT.md` (per-phase scope), phase `PLAN.md` (executable steps) |
-| One isolated agent workspace per task | `/gsd-workspace --new --strategy worktree` |
+| One isolated agent workspace per task | `/gsd-workspace --new --strategy worktree` (a second `fossil open` checkout of the repository on its own branch) |
 | Agent dispatch and concurrency | `/gsd-manager` (interactive dashboard), `/gsd-autonomous` (unattended) |
 | Per-phase plan and discuss steps | `/gsd-discuss-phase` → `/gsd-plan-phase` → `/gsd-execute-phase` |
 | Proof-of-work / test evidence | `/gsd-verify-work` (UAT.md persisted across `/clear`) |
 | Adversarial review | `/gsd-review` (cross-AI peer review of plans) |
-| Human merge gate | `/gsd-ship` (creates PR, optional code review, prepares merge) |
+| Human merge gate | `/gsd-ship` (commits remaining files, optional code review, merges into trunk, `fossil sync`) |
 | Follow-up capture | `/gsd-capture`, `/gsd-capture --seed`, `/gsd-new-milestone`, or a manually opened tracker issue |
 | Concurrency control | Manager / background-agent semantics (no always-on poller) |
 
@@ -73,21 +73,23 @@ every push; follow-up work is captured locally, and the tracker is only
 touched when a person says so. The numbered procedure, with the exact
 commands and what to expect at each step, is in
 [How to drive GSD Core from a tracker issue](how-to/drive-gsd-from-a-tracker-issue.md).
-Auto-close keywords in the PR body (`Closes #NNN` / `Fixes #NNN`) close the
-tracker issue at merge time.
+Fossil has no pull requests, so nothing closes an external tracker issue
+automatically: close it yourself once the phase is shipped. A Fossil ticket
+for the phase is updated by `/gsd-ship` when tickets are in use.
 
 ## Safety boundaries
 
 The loop is safe because four invariants hold by construction:
 
-- **Isolated worktrees.** Every issue runs in a `/gsd-workspace --new`
-  worktree, so partial work, aborted plans, and exploratory commits
-  never touch `main`. `gsd-local-patches/` is the recovery surface if a
-  worktree's hand-edits need to come back across an update.
+- **Isolated checkouts.** Every issue runs in a `/gsd-workspace --new`
+  Fossil checkout on its own branch, so partial work, aborted plans, and
+  exploratory commits never touch trunk. `gsd-local-patches/` is the
+  recovery surface if a checkout's hand-edits need to come back across an
+  update.
 - **Explicit human review.** `/gsd-review` and `/gsd-ship` both stop for
-  human approval. There is no auto-merge and no auto-PR-from-execution
-  path. If you want to remove the human gate for a specific repository,
-  that is your branch-protection / merge-queue policy decision, not
+  human approval. There is no automatic merge or sync from execution.
+  If you want to remove the human gate for a specific repository,
+  that is your branch-protection policy decision (`vcs.protected_branches`), not
   something GSD opts into for you.
 - **No automatic public posting.** GSD never opens, comments on, or
   closes a tracker issue without an explicit user-initiated command.
@@ -100,7 +102,7 @@ The loop is safe because four invariants hold by construction:
   criterion, not a flaky test.
 
 If any of these invariants is bypassed (e.g. running `claude` directly
-against the worktree, skipping `/gsd-verify-work`, or scripting issue
+against the checkout, skipping `/gsd-verify-work`, or scripting issue
 creation through the tracker API without user confirmation), the
 guarantees of this guide do not apply.
 
@@ -113,7 +115,7 @@ review:
 - **No vendoring or copying Symphony code.** GSD reuses its own
   primitives. The mapping above is conceptual; no Symphony-derived
   source ships in this repo.
-- **No long-running daemon.** GSD does not poll GitHub or Linear. The
+- **No long-running daemon.** GSD does not poll a tracker (GitHub, Linear, or Fossil tickets). The
   manager and autonomous workflows handle concurrency through
   background-agent semantics, not a daemon.
 - **No mandatory tracker dependency.** The loop works without any
@@ -145,7 +147,7 @@ scope for this guide.
 
 - [The phase loop](explanation/the-phase-loop.md) — how discuss → plan → execute → verify → ship fits together as a repeating cycle.
 - [How to drive GSD Core from a tracker issue](how-to/drive-gsd-from-a-tracker-issue.md) — the step-by-step procedure this page explains.
-- [Workspaces how-to](how-to/work-in-parallel-with-workstreams.md) — step-by-step guide to creating and managing parallel worktrees.
+- [Workspaces how-to](how-to/work-in-parallel-with-workstreams.md) — step-by-step guide to creating and managing parallel workspaces.
 - [docs index](README.md) — full table of contents for GSD Core documentation.
 - [docs/USER-GUIDE.md](./USER-GUIDE.md) — task-oriented walkthroughs of individual commands referenced above.
 - [docs/COMMANDS.md](COMMANDS.md) — full reference for `/gsd-*` commands.

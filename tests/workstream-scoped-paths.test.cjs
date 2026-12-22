@@ -223,7 +223,7 @@ describe('complete-milestone.md workstream-scoped paths (#4455)', () => {
   const backlogFence = extractFenceContaining(content, STEP_START, STEP_END, 'BACKLOG_SECTION');
   const sentinelFence = extractFenceContaining(content, STEP_START, STEP_END, '.gsd-allow-shrink');
   const commitFilesFence = extractFenceContaining(content, STEP_START, STEP_END, 'gsd_run query commit');
-  const requirementsRmFence = extractFenceContaining(content, STEP_START, STEP_END, 'git rm');
+  const requirementsRmFence = extractFenceContaining(content, STEP_START, STEP_END, 'rm -f "$REQUIREMENTS_PATH"');
 
   let tmpDir;
 
@@ -364,30 +364,30 @@ describe('complete-milestone.md workstream-scoped paths (#4455)', () => {
     });
   });
 
-  describe('REQUIREMENTS.md removal: git rm uses init.complete-milestone requirements_path, not a hardcoded literal', () => {
+  describe('REQUIREMENTS.md removal: rm uses init.complete-milestone requirements_path, not a hardcoded literal', () => {
     test('flat mode: removes the root REQUIREMENTS.md path (regression guard)', () => {
       const requirementsPath = path.join(tmpDir, 'REQUIREMENTS-root.md');
       fs.writeFileSync(requirementsPath, '# Requirements\n');
-      fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true }); // git rm needs a repo; the stub below intercepts it
-      const script = `git() { printf 'git_call:%s\\n' "$*"; }\n${stubGsdRun({ requirements_path: requirementsPath })}${requirementsRmFence}`;
+      const script = `${stubGsdRun({ requirements_path: requirementsPath })}${requirementsRmFence}`;
       const r = runHookSeam('-c', [script], { interpreter: 'bash', cwd: tmpDir });
       throwIfFailed(r, 'bash <requirements rm fence>');
-      assert.ok(r.stdout.includes(`git_call:rm ${requirementsPath}`),
-        `expected git rm to target the root REQUIREMENTS.md, got: ${r.stdout}`);
+      assert.ok(!fs.existsSync(requirementsPath), 'expected the root REQUIREMENTS.md to be removed');
     });
 
     test('GSD_WORKSTREAM=alpha: removes the workstream-scoped REQUIREMENTS.md, not root (#4455 follow-up regression)', () => {
       const wsRequirementsPath = path.join(tmpDir, 'REQUIREMENTS-alpha.md');
       fs.writeFileSync(wsRequirementsPath, '# Requirements\n');
-      const script = `git() { printf 'git_call:%s\\n' "$*"; }\n${stubGsdRun({ requirements_path: wsRequirementsPath })}${requirementsRmFence}`;
+      fs.mkdirSync(path.join(tmpDir, '.planning'), { recursive: true });
+      const rootRequirements = path.join(tmpDir, '.planning', 'REQUIREMENTS.md');
+      fs.writeFileSync(rootRequirements, '# Root\n');
+      const script = `${stubGsdRun({ requirements_path: wsRequirementsPath })}${requirementsRmFence}`;
       const r = runHookSeam('-c', [script], { interpreter: 'bash', cwd: tmpDir });
       throwIfFailed(r, 'bash <requirements rm fence>');
-      assert.ok(r.stdout.includes(`git_call:rm ${wsRequirementsPath}`),
-        `expected git rm to target the workstream REQUIREMENTS.md, got: ${r.stdout}`);
-      assert.ok(!r.stdout.includes('git_call:rm .planning/REQUIREMENTS.md'),
-        `must not have targeted the literal root REQUIREMENTS.md path, got: ${r.stdout}`);
+      assert.ok(!fs.existsSync(wsRequirementsPath), 'expected the workstream REQUIREMENTS.md to be removed');
+      assert.ok(fs.existsSync(rootRequirements), 'must not have removed the literal root REQUIREMENTS.md');
     });
   });
+
 });
 
 // ─── #5861: no root `.planning/<artifact>` literal in a shipped shell fence ────
@@ -430,11 +430,6 @@ describe('shell fences name no root .planning/ artifact literal (#5861)', () => 
     { file: 'gsd-core/workflows/next.md', match: /\.planning\/\.continue-here\.md/, why: `the root .continue-here.md is ${SHARED}` },
     { file: 'gsd-core/workflows/resume-project.md', match: /\.planning\/\.continue-here/, why: `the root .continue-here*.md is ${SHARED}` },
     { file: 'gsd-core/workflows/resume-project.md', match: /\.planning\/HANDOFF\.json/, why: `HANDOFF.json is ${SHARED}` },
-    {
-      file: 'gsd-core/workflows/pr-branch.md',
-      match: /^\s*#|STRUCTURAL_RE=|MILESTONE_PHASES_RE=|MILESTONE_PHASE_DIRS=/,
-      why: 'mirrors the drift-guarded root-layout patterns in src/pr-branch-patterns.cts, which classify repo paths rather than read an artifact',
-    },
   ];
 
   function markdownFiles(dir) {
@@ -489,13 +484,18 @@ describe('shell fences name no root .planning/ artifact literal (#5861)', () => 
     });
     afterEach(() => {
       cleanup(repo);
+      if (fs.existsSync(`${repo}.fossil`)) fs.unlinkSync(`${repo}.fossil`);
     });
 
-    function git(args) {
-      const r = runHookSeam('-c', [`git ${args}`], { interpreter: 'bash', cwd: repo });
-      throwIfFailed(r, `git ${args}`);
+    function fossil(args) {
+      const r = runHookSeam('-c', [`fossil ${args}`], { interpreter: 'bash', cwd: repo });
+      throwIfFailed(r, `fossil ${args}`);
       return r.stdout;
     }
+    // Pending edits plus unmanaged files: empty means a clean checkout.
+    const dirtyState = () => (fossil('changes') + fossil('extras --dotfiles')).trim();
+    // The file list of the newest check-in.
+    const lastCommitFiles = () => fossil('timeline -n 1 -t ci -v');
 
     function seed(dir, label) {
       fs.mkdirSync(path.join(repo, dir, 'phases', '01-x'), { recursive: true });
@@ -506,13 +506,13 @@ describe('shell fences name no root .planning/ artifact literal (#5861)', () => 
     }
 
     function setUpRepo(scopedDir, label) {
-      git('init -q');
-      git('config user.email t@example.invalid');
-      git('config user.name t');
+      const repoFile = `${repo}.fossil`.replace(/\\/g, '/');
+      fossil(`init "${repoFile}"`);
+      fossil(`open --force "${repoFile}"`);
       seed('.planning', 'Root');
       if (scopedDir) seed(scopedDir, label);
-      git('add -A');
-      git('commit -qm init');
+      fossil('addremove --dotfiles');
+      fossil('commit -m init --no-warnings');
     }
 
     function runFence(fence, env) {
@@ -531,8 +531,8 @@ describe('shell fences name no root .planning/ artifact literal (#5861)', () => 
       const out = runFence(readFence, {});
       assert.ok(out.includes('# STATE Root'), `expected the root STATE.md, got: ${out}`);
       runFence(updateStateFence, {});
-      assert.equal(git('status --short').trim(), '', 'the root tracking commit leaves a clean tree');
-      assert.ok(git('log -1 --name-only --format=%s').includes('.planning/STATE.md'));
+      assert.equal(dirtyState(), '', 'the root tracking commit leaves a clean tree');
+      assert.ok(lastCommitFiles().includes('.planning/STATE.md'));
     });
 
     test('GSD_PROJECT=beta: reads the project files and commits the project STATE.md', () => {
@@ -542,8 +542,8 @@ describe('shell fences name no root .planning/ artifact literal (#5861)', () => 
         `expected the beta project files, got: ${out}`);
       assert.ok(!out.includes('Root'), `must not read any root project file, got: ${out}`);
       runFence(updateStateFence, { GSD_PROJECT: 'beta' });
-      assert.equal(git('status --short').trim(), '', 'the scoped tracking commit leaves a clean tree');
-      assert.ok(git('log -1 --name-only --format=%s').includes('.planning/beta/STATE.md'));
+      assert.equal(dirtyState(), '', 'the scoped tracking commit leaves a clean tree');
+      assert.ok(lastCommitFiles().includes('.planning/beta/STATE.md'));
     });
 
     test('settings.md config fence: GSD_PROJECT=beta resolves the project config.json, flat resolves the root one', () => {
@@ -594,8 +594,8 @@ describe('shell fences name no root .planning/ artifact literal (#5861)', () => 
       assert.ok(out.includes('# STATE WS1') && out.includes('# REQUIREMENTS WS1'), `expected the ws1 files, got: ${out}`);
       assert.ok(!out.includes('STATE Root'), `must not read the root STATE.md, got: ${out}`);
       runFence(`GSD_WS="--ws ws1"\n${updateStateFence}`, {});
-      assert.equal(git('status --short').trim(), '', 'the workstream tracking commit leaves a clean tree');
-      assert.ok(git('log -1 --name-only --format=%s').includes('.planning/workstreams/ws1/STATE.md'));
+      assert.equal(dirtyState(), '', 'the workstream tracking commit leaves a clean tree');
+      assert.ok(lastCommitFiles().includes('.planning/workstreams/ws1/STATE.md'));
     });
   });
 

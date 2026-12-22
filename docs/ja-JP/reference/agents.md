@@ -201,12 +201,12 @@ GSD はマルチエージェントアーキテクチャを採用しており、�
 | **ツール** | Read, Write, Edit, Bash, Grep, Glob |
 | **モデル (balanced)** | Sonnet |
 | **カラー** | Yellow |
-| **生成物** | コード変更、git コミット、`{phase}-{N}-SUMMARY.md` |
+| **生成物** | コード変更、Fossil チェックイン、`{phase}-{N}-SUMMARY.md` |
 
 **主な動作:**
 - 計画ごとに新しい200Kコンテキストウィンドウを使用
 - XMLタスク指示に正確に従う
-- 完了したタスクごとにアトミックな git コミットを作成
+- 完了したタスクごとにアトミックな Fossil チェックインを作成（明示的なファイルリスト、`--user-override clanker`）
 - チェックポイントタイプの処理: auto, human-verify, decision, human-action
 - 計画からの逸脱を SUMMARY.md に報告
 - 検証失敗時にノードリペアを実行

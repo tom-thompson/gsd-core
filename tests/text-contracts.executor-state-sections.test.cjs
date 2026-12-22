@@ -116,7 +116,7 @@ describe('executor-state-sections (#6388)', () => {
     ['the workstream line twice in the execute-phase harness prompt', EXECUTE_PHASE, appendLine(WS_LINE), /harness executor prompt must carry the workstream line/],
     ['the workstream line gone from the isolation-dispatch prompt', ISOLATION, swap(`${WS_LINE}\n`, ''), /process-spawn executor prompt must carry the workstream line/],
     ['{GSD_WS} dropped from the isolation-dispatch substitution list', ISOLATION,
-      swap("`{worker_note}` and `{GSD_WS}` (your own `GSD_WS`: `--ws <name>`, or empty)", '`{worker_note}`'), /must list \{GSD_WS\} with the placeholders/],
+      swap(" and `{GSD_WS}` (your own `GSD_WS`: `--ws <name>`, or empty)", ''), /must list \{GSD_WS\} with the placeholders/],
     ["the workstream line gone from execute-plan's Pattern A prompt", EXECUTE_PLAN,
       swap('execute plan at [path], `' + WS_LINE + '`, autonomous,', 'execute plan at [path], autonomous,'), /Pattern A's executor prompt must carry the workstream line/],
     ["the workstream line gone from execute-plan's segment prompt", EXECUTE_PLAN,

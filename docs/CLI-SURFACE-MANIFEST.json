@@ -1160,6 +1160,120 @@
       "workstreamScoped": false
     },
     {
+      "verb": "tickets.apply",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "force": "boolean"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "tickets.check",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "tickets.list",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "assign": "value",
+        "kind": "value",
+        "limit": "value",
+        "milestone": "value",
+        "open": "boolean",
+        "parent": "value",
+        "phase": "value",
+        "plan": "value",
+        "scope": "value",
+        "status": "repeatable"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "tickets.migrate",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "as-agent": "boolean",
+        "user": "value"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "tickets.new",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "as-agent": "boolean",
+        "assign": "value",
+        "branch": "value",
+        "category": "value",
+        "checkin": "value",
+        "comment": "value",
+        "field": "repeatable",
+        "kind": "value",
+        "milestone": "value",
+        "parent": "value",
+        "phase": "value",
+        "plan": "value",
+        "priority": "value",
+        "scope": "value",
+        "status": "value",
+        "title": "value",
+        "type": "value",
+        "user": "value",
+        "wiki": "value"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "tickets.queue",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "limit": "value"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "tickets.set",
+      "aliases": [],
+      "positionals": 3,
+      "flags": {
+        "as-agent": "boolean",
+        "assign": "value",
+        "branch": "value",
+        "category": "value",
+        "checkin": "value",
+        "comment": "value",
+        "field": "repeatable",
+        "kind": "value",
+        "milestone": "value",
+        "parent": "value",
+        "phase": "value",
+        "plan": "value",
+        "priority": "value",
+        "scope": "value",
+        "status": "value",
+        "title": "value",
+        "type": "value",
+        "user": "value",
+        "wiki": "value"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
       "verb": "todo.complete",
       "aliases": [
         "todo complete"
@@ -1253,6 +1367,284 @@
       "flags": {
         "story": "value"
       },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.add",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "files": "list"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.branch",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.changed",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.commit",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "add-new": "boolean",
+        "allow-empty": "boolean",
+        "branch": "value",
+        "files": "list",
+        "message": "value",
+        "no-verify": "boolean",
+        "remove": "list",
+        "user": "value"
+      },
+      "required": [
+        "message"
+      ],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.commit-merge",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "message": "value",
+        "no-verify": "boolean",
+        "user": "value"
+      },
+      "required": [
+        "message"
+      ],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.count",
+      "aliases": [],
+      "positionals": 4,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.default-branch",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "is-protected": "value"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.diff",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "files": "list",
+        "from": "value",
+        "name-only": "boolean",
+        "to": "value"
+      },
+      "required": [
+        "from"
+      ],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.files",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false,
+      "freePositionals": true
+    },
+    {
+      "verb": "vcs.head",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.ignore-local",
+      "aliases": [],
+      "positionals": 3,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.init-project",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "ignore": "list",
+        "ignore-git": "boolean",
+        "name": "value",
+        "repo-dir": "value",
+        "repository": "value",
+        "use-existing": "boolean"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.is-ancestor",
+      "aliases": [],
+      "positionals": 4,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.is-clean",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.log",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "branch": "value",
+        "limit": "value"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.merge-base",
+      "aliases": [],
+      "positionals": 4,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.prefix",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.range",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "from": "value",
+        "to": "value"
+      },
+      "required": [
+        "from"
+      ],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.resolve",
+      "aliases": [],
+      "positionals": 3,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.revert",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "all": "boolean",
+        "files": "list"
+      },
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.root",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.stash",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "message": "value"
+      },
+      "required": [
+        "message"
+      ],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.status",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.sync",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.tag",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {
+        "message": "value"
+      },
+      "required": [],
+      "workstreamScoped": false,
+      "freePositionals": true
+    },
+    {
+      "verb": "vcs.tracked",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.untracked",
+      "aliases": [],
+      "positionals": 2,
+      "flags": {},
+      "required": [],
+      "workstreamScoped": false
+    },
+    {
+      "verb": "vcs.update",
+      "aliases": [],
+      "positionals": 3,
+      "flags": {},
       "required": [],
       "workstreamScoped": false
     },
@@ -1367,6 +1759,7 @@
     "check",
     "check.decision-coverage-plan",
     "check.decision-coverage-verify",
+    "checkout",
     "claude-orchestration",
     "config-get",
     "docs-init",
@@ -1492,7 +1885,6 @@
     "verify.references",
     "verify.schema-drift",
     "windows",
-    "worktree",
     "write-profile"
   ]
 }

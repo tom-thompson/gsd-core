@@ -53,7 +53,8 @@ const { planningPaths, planningRoot, planningDir, resolvePhaseIdConvention, reso
 // blocks first, then inline spans) so the `statePhaseTokens` harvest sees
 // PROSE, not quoted literals.
 import { stripFencedCode, stripInlineCode } from './markdown-sectionizer.cjs';
-import { platformReadSync, execGit } from './shell-command-projection.cjs';
+import { platformReadSync } from './shell-command-projection.cjs';
+import { relativePrefix as vcsRelativePrefix, trackedFiles as vcsTrackedFiles } from './vcs.cjs';
 import { phaseEntryRegExp } from './phase-entry-grammar.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import frontmatterMod = require('./frontmatter.cjs');
@@ -73,12 +74,12 @@ import { resolveRuntime } from './runtime-slash.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- agent-install-check.cjs is an export= CommonJS module
 import agentInstallCheckMod = require('./agent-install-check.cjs');
 const { checkAgentsInstalled } = agentInstallCheckMod;
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- worktree-safety.cjs is an export= CommonJS module
-import worktreeSafetyMod = require('./worktree-safety.cjs');
-const { inspectWorktreeHealth } = worktreeSafetyMod;
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- checkout-safety.cjs is an export= CommonJS module
+import checkoutSafetyMod = require('./checkout-safety.cjs');
+const { inspectCheckoutHealth: inspectWorktreeHealth } = checkoutSafetyMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- config-loader.cjs is an export= CommonJS module
 import configLoaderMod = require('./config-loader.cjs');
-const { isGitIgnored } = configLoaderMod;
+const { isVcsIgnored } = configLoaderMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import phaseIdMod = require('./phase-id.cjs');
 // #612: `phaseHeadingPrefixSrcFor`/`PHASE_HEADING_BASELINE` SELECT a heading
@@ -175,7 +176,7 @@ interface PlanningSnapshot {
   worktreeHealth: { value: ReturnType<typeof inspectWorktreeHealth>['findings']; scope: Scope; reason: string };
   // ─── #3586 (Phase 2, epic #2292) addition ──────────────────────────────────
   // Backs W029: detects `.planning/` matching an ignore rule while at least
-  // one path under it is still tracked by git — see `buildPlanningTrackedField`'s
+  // one path under it is still managed by fossil — see `buildPlanningTrackedField`'s
   // own doc comment for the full rationale.
   planningTracked: { value: { tracked: boolean; ignored: boolean }; scope: Scope; reason: string };
   // ─── Phase 11 (#3309) "Rule table organization" additions ─────────────────
@@ -573,34 +574,21 @@ function buildAgentInstallField(ctx: ProjectContext): { value: ReturnType<typeof
 }
 
 /**
- * Resolve `worktreeHealth` — wraps `inspectWorktreeHealth(cwd, { staleAfterMs
- * }, deps)` with the exact same arguments `cmdValidateHealth` passes
- * (`src/verify.cts` W017/W020/W027 call sites): a 1-hour staleness window,
- * and the raw `execGit`/`fs.existsSync`/`fs.statSync` seam (not
- * `worktree-safety.cts`'s own `execGitDefault` wrapper). Not
- * `.planning/`-sourced (see design doc). `scope` is `COMPLETE` only when the
- * underlying `git worktree list` scan itself succeeded (`ok: true`) — a
- * timed-out or failed scan (`ok: false`, mirroring W020's degraded-check
- * report) or a thrown exception (mirrors cmdValidateHealth's own
- * "git worktree not available or not a git repo — skip silently" catch)
- * both degrade to `UNREADABLE` with an empty findings array, since neither
- * case has real per-worktree data to report. `reason` carries
- * `inspectWorktreeHealth`'s own discriminator ('ok' | 'git_timed_out' |
- * 'git_list_failed' | 'not_a_git_repo') straight through — NOT discarded —
- * so `checkW020` (`src/health-diagnostic-rules/worktree-health.cts`) can
- * reproduce `verify.cts:2202-2217`'s exact branching: it warns on
- * 'git_timed_out' or 'git_list_failed' but stays silent on 'not_a_git_repo'
- * (a `.planning/`-only fixture/tmp dir with no git repo at all is not a
- * degraded scan). A thrown exception reports 'exception', which also stays
- * silent, matching the original's catch-all "skip silently" comment.
+ * Resolve `worktreeHealth` — wraps `inspectCheckoutHealth(repoDir, { staleAfterMs },
+ * deps)` (checkout-safety.cts) with a 1-hour staleness window. Not
+ * `.planning/`-sourced. `scope` is `COMPLETE` only when the checkout listing
+ * succeeded; a failed scan or a throw degrades to `UNREADABLE` with no findings.
+ * `reason` carries the discriminator ('ok' | 'not_a_checkout' | 'vcs_timed_out' |
+ * 'vcs_list_failed', or 'exception' for a throw) straight through, so `checkW020`
+ * can warn on a degraded scan and stay silent outside a checkout.
  */
-// `repoDir` is the directory the worktree list is read from (the repository root, which is not always the project root).
+// `repoDir` is the directory the checkout list is read from (the checkout root, which is not always the project root).
 function buildWorktreeHealthField(repoDir: string): { value: ReturnType<typeof inspectWorktreeHealth>['findings']; scope: Scope; reason: string } {
   try {
     const result = inspectWorktreeHealth(
       repoDir,
       { staleAfterMs: 60 * 60 * 1000 },
-      { execGit, existsSync: fs.existsSync, statSync: fs.statSync },
+      { existsSync: fs.existsSync, statSync: fs.statSync },
     );
     if (!result.ok) {
       return { value: [], scope: SCOPE.UNREADABLE, reason: result.reason };
@@ -611,102 +599,41 @@ function buildWorktreeHealthField(repoDir: string): { value: ReturnType<typeof i
   }
 }
 
-// #3586 (Phase 2, epic #2292): matches `execGit`'s own default timeout
-// (`shell-command-projection.cts:628`, also `10_000`) — kept as an explicit
-// named constant here (rather than omitting `timeout` and relying on that
-// default silently) so this call site's bound is self-documenting; generous
-// enough for a normal repo, bounded enough to degrade rather than stall
-// `buildPlanningSnapshot`, which every health path calls.
-const PLANNING_TRACKED_GIT_TIMEOUT_MS = 10_000;
+// #3586 (Phase 2, epic #2292): the fossil seam's own default bound, named here so this
+// call site's bound is self-documenting; `buildPlanningSnapshot` runs on every health
+// path, so a stuck probe degrades rather than stalls.
+const PLANNING_TRACKED_VCS_TIMEOUT_MS = 10_000;
 
 /**
- * Resolve `planningTracked` — whether `.planning/` matches a gitignore rule
- * AND whether at least one path under it is still tracked by git (#3586,
- * Phase 2 of epic #2292). `.gitignore` has no effect on files git already
- * tracks, so a project that committed `.planning/` before ignoring it keeps
- * staging those files forever — while `commit_docs` auto-resolves `false`
- * (`isGitIgnored`, reused below, is exactly what that resolution consults),
- * which is what makes the contradiction invisible. Backs W029
- * (`src/health-diagnostic-rules/config-validation.cts`).
+ * Resolve `planningTracked` — whether `.planning/` matches the checkout's ignore-glob
+ * AND at least one file under it is still managed by fossil (#3586). An ignore-glob
+ * has no effect on files fossil already manages, so a project that committed
+ * `.planning/` before ignoring it keeps committing those files while `commit_docs`
+ * auto-resolves `false` (`isVcsIgnored`, reused below). Backs W029. Computed here,
+ * not in the rule: a `Rule.check(snapshot)` may perform no ambient I/O (ADR-3180 §8.1).
  *
- * Modeled directly on `buildWorktreeHealthField` above (ADR-3180 §8.1 rule 1:
- * a `Rule.check(snapshot)` may perform no ambient I/O, so this `git ls-files`
- * probe lives here, in the snapshot builder, not the rule).
- *
- * `tracked` runs `git ls-files -- .planning` through the module's own
- * injected `execGit` seam: non-empty stdout means at least one path under
- * `.planning/` is in the INDEX — worktree presence is irrelevant (a path
- * tracked in the index but deleted on disk still counts; that is what "the
- * index is what matters" means for this probe).
- *
- * `ignored` reuses `isGitIgnored` (`config-loader.cjs`) — the SAME
- * `git check-ignore -q --no-index` resolution `commit_docs` auto-resolution
- * already calls (`config-loader.cts:824`) — rather than a second,
- * independently-drifting `check-ignore` invocation. Only computed once the
- * `ls-files` probe itself succeeded; a probe that could not run has no
- * grounds to ask a second question either.
- *
- * Degradation mirrors `buildWorktreeHealthField` exactly: not a git repo →
- * `SCOPE.UNREADABLE` + reason `not_a_git_repo` (silent downstream — matches
- * the sibling builder's deliberate treatment of a `.planning/`-only
- * fixture/tmp dir with no git repo at all); a timed-out `ls-files` →
- * `git_timed_out`; any other non-zero exit → `git_list_failed`; a thrown
- * exception → `exception`. Never throws out of the builder.
- *
- * Repo-presence is determined STRUCTURALLY, not by reading `ls-files`'s
- * stderr prose (#3586): git localizes its error text (`LANG`/`LC_ALL`), so a
- * regex matching the English "not a git repository" string silently
- * misclassifies `not_a_git_repo` as `git_list_failed` under any non-English
- * locale — this is exactly the "raw text matching on subprocess output"
- * `CONTRIBUTING.md` bans, applied to production code rather than a test.
- * Instead, on the `ls-files` failure path ONLY (never on the happy path —
- * `buildPlanningSnapshot` runs on every health invocation, and the happy
- * path must stay a single subprocess call), this asks git a structural
- * yes/no question via `git rev-parse --is-inside-work-tree`: exit 0 means we
- * ARE inside a work tree, so the `ls-files` failure was something else →
- * `git_list_failed`; a non-zero exit means we are NOT → `not_a_git_repo`.
- * If that probe itself times out, `result.timedOut` (the shared
- * `isSpawnTimeout` predicate) reports `git_timed_out` — not a hand-rolled
- * timeout check.
- *
- * `ENOBUFS` overflow (#3586 review F2): `execGit` sets no `maxBuffer`, so
- * `spawnSync`'s Node-default 1MB cap applies to `ls-files`' stdout. A
- * `.planning/` tree with enough tracked paths to exceed 1MB makes
- * `spawnSync` report `error.code === 'ENOBUFS'` — exactly the large-tracked-
- * history case this probe exists to catch, and exactly the case most likely
- * to legitimately overflow the buffer. Falling into the generic
- * non-zero-exit path here would misclassify it as `git_list_failed` →
- * `SCOPE.UNREADABLE`, silently dropping the finding in precisely the
- * scenario where it matters most. Overflow is therefore treated as PROOF OF
- * TRACKING, not as a degraded read: `ls-files` only overflows because it had
- * non-empty output to begin with, so `tracked` is unconditionally `true` —
- * detected BEFORE the generic `exitCode !== 0` branch below, so this case
- * never reaches (and never pays for) the `rev-parse` structural probe.
+ * `tracked` reads `fossil ls` (the checked-out version's managed files, present on
+ * disk or not) for a path under the project's checkout prefix + `.planning/`.
+ * Degradation: not a checkout → `not_a_checkout` (silent downstream: a
+ * `.planning/`-only fixture dir is not a degraded scan); fossil timed out or could
+ * not start → `vcs_timed_out`; any other failure → `vcs_list_failed`; a throw →
+ * `exception`. The vcs seam's `indeterminate` flag decides, never stderr prose.
  */
 function buildPlanningTrackedField(ctx: ProjectContext): { value: { tracked: boolean; ignored: boolean }; scope: Scope; reason: string } {
   const cwd = ctx.projectRoot;
+  const unreadable = (reason: string) => ({ value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason });
   try {
-    const result = execGit(['ls-files', '--', '.planning'], { cwd, timeout: PLANNING_TRACKED_GIT_TIMEOUT_MS });
-    if (result.timedOut) {
-      return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason: 'git_timed_out' };
-    }
-    if ((result.error as NodeJS.ErrnoException | null | undefined)?.code === 'ENOBUFS') {
-      const ignored = isGitIgnored(ctx, '.planning/');
-      return { value: { tracked: true, ignored }, scope: SCOPE.COMPLETE, reason: 'ok_truncated' };
-    }
-    if (result.exitCode !== 0) {
-      const probe = execGit(['rev-parse', '--is-inside-work-tree'], { cwd, timeout: PLANNING_TRACKED_GIT_TIMEOUT_MS });
-      if (probe.timedOut) {
-        return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason: 'git_timed_out' };
-      }
-      const reason = probe.exitCode === 0 ? 'git_list_failed' : 'not_a_git_repo';
-      return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason };
-    }
-    const tracked = result.stdout.trim().length > 0;
-    const ignored = isGitIgnored(ctx, '.planning/');
+    const deps = { timeout: PLANNING_TRACKED_VCS_TIMEOUT_MS };
+    const prefix = vcsRelativePrefix(cwd, deps);
+    if (!prefix.ok) return unreadable(prefix.indeterminate ? 'vcs_timed_out' : 'not_a_checkout');
+    const files = vcsTrackedFiles(cwd, deps);
+    if (!files.ok) return unreadable(files.indeterminate ? 'vcs_timed_out' : 'vcs_list_failed');
+    const planningPrefix = `${prefix.value}.planning/`;
+    const tracked = files.value.some((f) => f.startsWith(planningPrefix));
+    const ignored = isVcsIgnored(ctx, '.planning/');
     return { value: { tracked, ignored }, scope: SCOPE.COMPLETE, reason: 'ok' };
   } catch {
-    return { value: { tracked: false, ignored: false }, scope: SCOPE.UNREADABLE, reason: 'exception' };
+    return unreadable('exception');
   }
 }
 

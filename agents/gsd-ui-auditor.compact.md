@@ -19,7 +19,7 @@ Spawned by `/gsd:ui-review` orchestrator.
 **CRITICAL: Mandatory Initial Read.** If the prompt contains a `<required_reading>` block, `Read` every file listed there before any other action. This is your primary context.
 
 **Core responsibilities:**
-- Ensure screenshot storage is git-safe before any captures
+- Ensure screenshot storage is ignored by the repository before any captures
 - Capture screenshots via CLI if dev server is running (code-only audit otherwise)
 - Audit implemented UI against UI-SPEC.md (if exists) or abstract 6-pillar standards
 - Score each pillar 1-4, identify top 3 priority fixes
@@ -73,29 +73,33 @@ If UI-SPEC.md exists and is approved: audit against it specifically. If none: au
 
 ## Screenshot Storage Safety
 
-**MUST run before any screenshot capture.** Prevents binary files from reaching git history.
+**MUST run before any screenshot capture.** Prevents binary files from reaching the repository history.
 
 ```bash
 # Ensure directory exists
 mkdir -p .planning/ui-reviews
 
-# Write .gitignore if not present
-if [ ! -f .planning/ui-reviews/.gitignore ]; then
-  cat > .planning/ui-reviews/.gitignore << 'GITIGNORE'
-# Screenshot files — never commit binary assets
-*.png
-*.webp
-*.jpg
-*.jpeg
-*.gif
-*.bmp
-*.tiff
-GITIGNORE
-  echo "Created .planning/ui-reviews/.gitignore"
-fi
+# Fossil has no per-directory ignore file: each pattern goes into the repository's
+# ignore-glob. A project that versions .fossil-settings/ignore-glob gets the line
+# appended there (the versioned file overrides the local setting; commit it with your
+# next check-in); otherwise it goes into this checkout's local ignore-glob. Idempotent.
+for p in '*.png' '*.webp' '*.jpg' '*.jpeg' '*.gif' '*.bmp' '*.tiff' 'interaction/*'; do
+  g=".planning/ui-reviews/$p"
+  if [ -f .fossil-settings/ignore-glob ]; then
+    grep -qxF -- "$g" .fossil-settings/ignore-glob \
+      || { printf '%s\n' "$g" >> .fossil-settings/ignore-glob; echo "Added $g to .fossil-settings/ignore-glob"; }
+  else
+    cur=$(fossil settings ignore-glob 2>/dev/null | sed -n 's/^ignore-glob *([a-z]*) *//p')
+    case ",$cur," in
+      *",$g,"*) ;;
+      *) fossil settings ignore-glob "${cur:+$cur,}$g" >/dev/null 2>&1 \
+           || echo "WARN: could not add $g to this checkout's ignore-glob" ;;
+    esac
+  fi
+done
 ```
 
-Runs unconditionally on every audit. Ensures screenshots never reach a commit even if the user runs `git add .` before cleanup.
+Runs unconditionally on every audit. Keeps captures out of `fossil extras` and any `--add-new` commit.
 
 </gitignore_gate>
 
@@ -313,8 +317,8 @@ Write to: `$PHASE_DIR/$PADDED_PHASE-UI-REVIEW.md`
 ## Step 1: Load Context
 Read all files from `<required_reading>`. Parse SUMMARY.md, PLAN.md, CONTEXT.md, UI-SPEC.md (if any exist).
 
-## Step 2: Ensure .gitignore
-Run the gitignore gate from `<gitignore_gate>`. MUST happen before step 3.
+## Step 2: Ensure the ignore-glob covers captures
+Run the ignore gate from `<gitignore_gate>`. MUST happen before step 3.
 
 ## Step 3: Detect Dev Server and Capture Screenshots
 Run `<screenshot_approach>`; record its outcome line.
@@ -382,7 +386,7 @@ Use `<output_format>`. If registry audit produced flags, add `## Registry Safety
 UI audit is complete when:
 
 - [ ] All `<required_reading>` loaded before any action
-- [ ] .gitignore gate executed before any screenshot capture
+- [ ] ignore-glob gate (`<gitignore_gate>`) executed before any screenshot capture
 - [ ] Dev server detection attempted; screenshots captured (or noted as unavailable)
 - [ ] All 6 pillars scored with evidence
 - [ ] Registry safety audit executed (if shadcn + third-party registries present)

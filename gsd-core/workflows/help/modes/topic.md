@@ -28,7 +28,7 @@ Emit a section from the full reference for the topic in `$ARGUMENTS`. Read `work
 | `spike-sketch`, `experiments` | `### Spiking & Sketching` |
 | `capture`, `notes`, `todos` | `### Capturing Ideas, Notes, and Todos` |
 | `verify`, `verify-work`, `uat` | `### User Acceptance Testing` plus the `/gsd:audit-uat` block |
-| `ship`, `pr` | `### Ship Work` plus the `/gsd:pr-branch` block |
+| `ship`, `merge` | `### Ship Work` |
 | `review`, `peer-review` | The `/gsd:review` block under `### Ship Work` |
 | `audit`, `auditing`, `audit-milestone` | `### Milestone Auditing` |
 | `config`, `settings`, `configuration` | `### Configuration` |

@@ -740,16 +740,6 @@
     "message": "Double quote to prevent globbing and word splitting."
   },
   {
-    "file": "gsd-core/workflows/pr-branch.md",
-    "code": "2086",
-    "message": "Double quote to prevent globbing and word splitting."
-  },
-  {
-    "file": "gsd-core/workflows/pr-branch.md",
-    "code": "2181",
-    "message": "Check exit code directly with e.g. 'if ! mycmd;', not indirectly with $?."
-  },
-  {
     "file": "gsd-core/workflows/progress.md",
     "code": "2102",
     "message": "Ranges can only match single chars (mentioned due to duplicates)."

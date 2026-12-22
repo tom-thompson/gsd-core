@@ -1464,7 +1464,7 @@ describe('roadmap update-plan-progress command', () => {
 // distinguish "checked; nothing is stale" from "could not check". These
 // tests require roadmap.cjs directly (in-process) so an `fs.statSync` fault
 // can be injected via the same deterministic path-scoped seam #3057 B4 uses
-// for git-base-branch.cts (see tests/git-base-branch.test.cjs).
+// for vcs-default-branch.cts (see tests/vcs-default-branch.test.cjs).
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('#3057 B3: roadmap update-plan-progress — verification staleness-check indeterminate is surfaced', () => {

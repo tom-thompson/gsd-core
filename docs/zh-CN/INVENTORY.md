@@ -92,7 +92,7 @@
 | `/gsd-sketch` | 使用一次性 HTML 原型快速勾画 UI/设计想法；使用 `--wrap-up` 打包发现。 | [commands/gsd/sketch.md](../../commands/gsd/sketch.md) |
 | `/gsd-execute-phase` | 使用基于波次的并行化执行阶段中的所有计划。 | [commands/gsd/execute-phase.md](../../commands/gsd/execute-phase.md) |
 | `/gsd-verify-work` | 通过自动诊断的对话式 UAT 验证已构建的功能。 | [commands/gsd/verify-work.md](../../commands/gsd/verify-work.md) |
-| `/gsd-ship` | 验证后创建 PR、运行审查并准备合并。 | [commands/gsd/ship.md](../../commands/gsd/ship.md) |
+| `/gsd-ship` | 验证后提交剩余文件、可选审查、合并到 trunk 并 `fossil sync`。 | [commands/gsd/ship.md](../../commands/gsd/ship.md) |
 | `/gsd-fast` | 内联执行简单任务 — 无子代理、无规划开销。 | [commands/gsd/fast.md](../../commands/gsd/fast.md) |
 | `/gsd-quick` | 以 GSD 保证（原子提交、状态跟踪）执行快速任务，但跳过可选代理。 | [commands/gsd/quick.md](../../commands/gsd/quick.md) |
 | `/gsd-ui-review` | 对已实现前端代码进行六柱回溯视觉审计。 | [commands/gsd/ui-review.md](../../commands/gsd/ui-review.md) |
@@ -117,7 +117,7 @@
 | `/gsd-manager` | 用于从单个终端管理多个阶段的交互式指挥中心。 | [commands/gsd/manager.md](../../commands/gsd/manager.md) |
 | `/gsd-workstreams` | 管理并行工作流 — 列出、创建、切换、状态、进度、完成、恢复。 | [commands/gsd/workstreams.md](../../commands/gsd/workstreams.md) |
 | `/gsd-autonomous` | 自主运行所有剩余阶段 — 每个阶段依次讨论 → 规划 → 执行。 | [commands/gsd/autonomous.md](../../commands/gsd/autonomous.md) |
-| `/gsd-undo` | 安全的 git 回退 — 使用阶段清单回滚阶段或计划提交。 | [commands/gsd/undo.md](../../commands/gsd/undo.md) |
+| `/gsd-undo` | 安全的 Fossil 回退 — 用 `fossil merge --backout` 回滚阶段或计划签入。 | [commands/gsd/undo.md](../../commands/gsd/undo.md) |
 
 ### 会话与导航
 
@@ -125,7 +125,7 @@
 |------|------|--------|
 | `/gsd-progress` | 检查项目进度、显示上下文并路由到下一个操作；使用 `--next` 自动推进或使用 `--do` 运行自由格式任务。 | [commands/gsd/progress.md](../../commands/gsd/progress.md) |
 | `/gsd-capture` | 捕获想法、任务、笔记和种子 — todo（默认）、`--note`、`--backlog`、`--seed` 或 `--list` 待处理 todo。 | [commands/gsd/capture.md](../../commands/gsd/capture.md) |
-| `/gsd-stats` | 显示项目统计信息 — 阶段、计划、需求、git 指标、时间线。 | [commands/gsd/stats.md](../../commands/gsd/stats.md) |
+| `/gsd-stats` | 显示项目统计信息 — 阶段、计划、需求、Fossil 指标、时间线。 | [commands/gsd/stats.md](../../commands/gsd/stats.md) |
 | `/gsd-pause-work` | 在阶段中途暂停工作时创建上下文交接。 | [commands/gsd/pause-work.md](../../commands/gsd/pause-work.md) |
 | `/gsd-resume-work` | 从上一个会话恢复工作并完整还原上下文。 | [commands/gsd/resume-work.md](../../commands/gsd/resume-work.md) |
 | `/gsd-explore` | 苏格拉底式构思和想法路由 — 在承诺之前思考想法。 | [commands/gsd/explore.md](../../commands/gsd/explore.md) |
@@ -146,10 +146,11 @@
 |------|------|--------|
 | `/gsd-review` | 通过外部 AI CLI 请求跨 AI 同行审查阶段计划。 | [commands/gsd/review.md](../../commands/gsd/review.md) |
 | `/gsd-debug` | 在上下文重置时进行跨会话持久状态的系统化调试。 | [commands/gsd/debug.md](../../commands/gsd/debug.md) |
-| `/gsd-forensics` | 针对失败 GSD 工作流的事后调查 — 分析 git、产物、状态。 | [commands/gsd/forensics.md](../../commands/gsd/forensics.md) |
+| `/gsd-forensics` | 针对失败 GSD 工作流的事后调查 — 分析 Fossil 历史、产物、状态。 | [commands/gsd/forensics.md](../../commands/gsd/forensics.md) |
 | `/gsd-health` | 诊断规划目录健康状态并可选择修复问题。 | [commands/gsd/health.md](../../commands/gsd/health.md) |
 | `/gsd-import` | 摄取外部计划，并与项目决策进行冲突检测。 | [commands/gsd/import.md](../../commands/gsd/import.md) |
-| `/gsd-inbox` | 根据项目模板分类审查所有未处理的 GitHub 问题和 PR。 | [commands/gsd/inbox.md](../../commands/gsd/inbox.md) |
+| `/gsd-inbox` | 分拣 Fossil 工单收件箱 — 为未分拣的工单提出类型、范围和负责人建议。 | [commands/gsd/inbox.md](../../commands/gsd/inbox.md) |
+| `/gsd-tickets` | 检查并使本 Fossil 仓库的工单符合 GSD 工单模式：check、apply、migrate。 | [commands/gsd/tickets.md](../../commands/gsd/tickets.md) |
 
 ### 文档、用户档案与实用工具
 
@@ -160,7 +161,6 @@
 | `/gsd-profile-user` | 生成开发者行为档案和 Claude 可发现的产物。 | [commands/gsd/profile-user.md](../../commands/gsd/profile-user.md) |
 | `/gsd-settings` | 配置 GSD 工作流开关和模型档案。 | [commands/gsd/settings.md](../../commands/gsd/settings.md) |
 | `/gsd-config` | 配置 GSD 设置 — 工作流开关（默认）、高级旋钮（`--advanced`）、集成（`--integrations`）或模型档案（`--profile`）。 | [commands/gsd/config.md](../../commands/gsd/config.md) |
-| `/gsd-pr-branch` | 通过过滤掉 `.planning/` 提交来创建干净的 PR 分支。 | [commands/gsd/pr-branch.md](../../commands/gsd/pr-branch.md) |
 | `/gsd-surface` | 切换哪些技能被呈现 — 应用配置文件、列出或禁用集群而无需重新安装。 | [commands/gsd/surface.md](../../commands/gsd/surface.md) |
 | `/gsd-update` | 将 GSD 更新到最新版本；使用 `--sync` 跨运行时同步技能或使用 `--reapply` 重新应用本地补丁。 | [commands/gsd/update.md](../../commands/gsd/update.md) |
 | `/gsd-help` | 显示可用的 GSD 命令和使用指南。 | [commands/gsd/help.md](../../commands/gsd/help.md) |
@@ -203,12 +203,12 @@
 | `debug.md` | 系统化调试 — 子命令路由、会话创建、委托给 gsd-debug-session-manager。 | `/gsd-debug` |
 | `extract-learnings.md` | 从已完成阶段产物中提取决策、经验、模式和意外发现。 | `/gsd-extract-learnings` |
 | `fast.md` | 内联执行简单任务，无子代理开销。 | `/gsd-fast` |
-| `forensics.md` | 针对失败工作流的取证调查 — git、产物和状态分析。 | `/gsd-forensics` |
+| `forensics.md` | 针对失败工作流的取证调查 — Fossil 历史、产物和状态分析。 | `/gsd-forensics` |
 | `graduation.md` | 跨阶段聚类 LEARNINGS.md 中的重复项，并显示 HITL 提升候选项。 | `transition.md`（graduation_scan 步骤） |
 | `health.md` | 验证 `.planning/` 目录完整性并报告可操作问题。 | `/gsd-health` |
 | `help.md` | 显示完整的 GSD Core 命令参考。 | `/gsd-help` |
 | `import.md` | 摄取外部计划，并与现有项目决策进行冲突检测。 | `/gsd-import` |
-| `inbox.md` | 根据项目贡献模板分类未处理的 GitHub 问题和 PR。 | `/gsd-inbox` |
+| `inbox.md` | 分拣 Fossil 工单收件箱（未分配、外部、缺少 GSD 字段的工单）。 | `/gsd-inbox` |
 | `ingest-docs.md` | 扫描仓库中混合的规划文档；分类、综合，并通过冲突报告引导或合并到 `.planning/` 中。 | `/gsd-ingest-docs` |
 | `insert-phase.md` | 为里程碑中途发现的紧急工作插入十进制阶段。 | `/gsd-phase --insert` |
 | `list-phase-assumptions.md` | 在规划前显示 Claude 对某个阶段的假设。 | `/gsd-discuss-phase --assumptions` |
@@ -219,7 +219,7 @@
 | `new-milestone.md` | 启动新里程碑周期 — 加载项目上下文、收集目标、更新 PROJECT.md/STATE.md。 | `/gsd-new-milestone` |
 | `new-project.md` | 统一的新项目流程 — 提问、研究（可选）、需求、路线图。 | `/gsd-new-project` |
 | `onboard.md` | Brownfield 接入编排 — 映射代码库、摄取文档、初始化规划并总结下一步。 | `/gsd-onboard` |
-| `new-workspace.md` | 创建带有仓库 worktree/克隆和独立 `.planning/` 的隔离工作区。 | `/gsd-workspace --new` |
+| `new-workspace.md` | 创建带有仓库 Fossil checkout/克隆和独立 `.planning/` 的隔离工作区。 | `/gsd-workspace --new` |
 | `next.md` | 检测当前项目状态并自动推进到下一个逻辑步骤。 | `/gsd-progress --next` |
 | `node-repair.md` | 用于失败任务验证的自主修复算子；由 `execute-plan` 调用。 | `execute-plan.md`（恢复） |
 | `note.md` | 零摩擦想法捕获 — 一次 Write 调用，一行确认。 | `/gsd-capture --note` |
@@ -227,13 +227,12 @@
 | `plan-phase.md` | 创建包含集成研究和验证循环的可执行 PLAN.md 文件。 | `/gsd-plan-phase`、`/gsd-quick` |
 | `plan-review-convergence.md` | 跨 AI 计划收敛循环 — 根据审查反馈重新规划，直到没有 HIGH 级别问题为止。 | `/gsd-plan-review-convergence` |
 | `plant-seed.md` | 将前瞻性想法捕获为带有触发条件的结构化种子文件。 | `/gsd-capture --seed` |
-| `pr-branch.md` | 通过过滤 `.planning/` 提交为 PR 创建干净的分支。 | `/gsd-pr-branch` |
 | `profile-user.md` | 编排完整的开发者档案流程 — 同意、会话扫描、档案生成。 | `/gsd-profile-user` |
 | `progress.md` | 进度渲染 — 项目上下文、位置和下一步操作路由。 | `/gsd-progress` |
 | `quick.md` | 以 GSD 保证（原子提交、状态跟踪）快速执行任务。 | `/gsd-quick` |
 | `reapply-patches.md` | GSD 更新后重新应用本地修改。 | `/gsd-update --reapply` |
 | `remove-phase.md` | 从路线图中移除未来的阶段并重新编号后续阶段。 | `/gsd-phase --remove` |
-| `remove-workspace.md` | 移除 GSD 工作区并清理 worktree。 | `/gsd-workspace --remove` |
+| `remove-workspace.md` | 移除 GSD 工作区并关闭其 Fossil checkout。 | `/gsd-workspace --remove` |
 | `resume-project.md` | 恢复工作 — 从 STATE.md、HANDOFF.json 和产物中完整还原上下文。 | `/gsd-resume-work` |
 | `review.md` | 通过外部 CLI 进行跨 AI 计划审查；生成 REVIEWS.md。 | `/gsd-review` |
 | `scan.md` | 快速单焦点代码库扫描 — map-codebase 的轻量替代方案。 | `/gsd-map-codebase --fast` |
@@ -242,19 +241,19 @@
 | `settings.md` | 配置 GSD 工作流开关和模型档案。 | `/gsd-settings`、`/gsd-config --profile` |
 | `settings-advanced.md` | 配置 GSD 高级用户旋钮 — 计划回弹、超时、分支模板、跨 AI 执行、运行时旋钮。 | `/gsd-config --advanced` |
 | `settings-integrations.md` | 配置第三方 API 密钥（Brave/Firecrawl/Exa）、`review.models.<cli>` CLI 路由和带掩码（`****<last-4>`）显示的 `agent_skills.<agent-type>` 注入。 | `/gsd-config --integrations` |
-| `ship.md` | 验证后创建 PR、运行审查并准备合并。 | `/gsd-ship` |
+| `ship.md` | 验证后提交、可选审查、合并到 trunk、`fossil sync` 并记录到阶段工单。 | `/gsd-ship` |
 | `sketch.md` | 通过一次性 HTML 原型（每次草图 2-3 个变体）探索设计方向。 | `/gsd-sketch` |
 | `sketch-wrap-up.md` | 整理草图发现并将其打包为持久的 `sketch-findings-[project]` 技能。 | `/gsd-sketch --wrap-up` |
 | `spec-phase.md` | 带歧义评分的苏格拉底式规格细化；生成 SPEC.md。 | `/gsd-spec-phase` |
 | `spike.md` | 通过聚焦的一次性实验进行快速可行性验证。 | `/gsd-spike` |
 | `spike-wrap-up.md` | 整理尖峰发现并将其打包为持久的 `spike-findings-[project]` 技能。 | `/gsd-spike --wrap-up` |
-| `stats.md` | 项目统计信息渲染 — 阶段、计划、需求、git 指标。 | `/gsd-stats` |
+| `stats.md` | 项目统计信息渲染 — 阶段、计划、需求、Fossil 指标。 | `/gsd-stats` |
 | `sync-skills.md` | 跨运行时 GSD 技能同步 — 跨运行时根目录差异并应用 `gsd-*` 技能目录。 | `/gsd-update --sync` |
 | `transition.md` | 阶段边界过渡工作流 — 工作流检查、状态推进。 | `execute-phase.md`、`/gsd-progress --next` |
 | `ui-phase.md` | 通过 gsd-ui-researcher 生成 UI-SPEC.md 设计契约。 | `/gsd-ui-phase` |
 | `ui-review.md` | 通过 gsd-ui-auditor 进行六柱回溯视觉审计。 | `/gsd-ui-review` |
 | `ultraplan-phase.md` | [BETA] 将规划卸载到 Claude Code 的 ultraplan 云端；远程起草并通过 `/gsd-import` 导入回来。 | `/gsd-ultraplan-phase` |
-| `undo.md` | 安全的 git 回退 — 使用阶段清单回滚阶段或计划提交。 | `/gsd-undo` |
+| `undo.md` | 安全的 Fossil 回退 — 用 `fossil merge --backout` 回滚阶段或计划签入。 | `/gsd-undo` |
 | `thread.md` | 为跨会话工作创建、列出、关闭或恢复持久上下文线程。 | `/gsd-thread` |
 | `update.md` | 将 GSD 更新到最新版本并显示变更日志。 | `/gsd-update` |
 | `validate-phase.md` | 回溯审计并填补已完成阶段的奈奎斯特验证空缺。 | `/gsd-validate-phase` |
@@ -280,7 +279,7 @@
 | `verification-overrides.md` | 每种产物的验证覆盖规则。 |
 | `verifier-phase-gates.md` | 由 gsd-verifier 急切加载的验证期门禁（自已退役的 verify-phase 工作流迁移，#1892）：决策覆盖校验（#2492）、测试质量审计、基础设施阶段的 human-verification 划定（#2504）。 | |
 | `planning-config.md` | 完整的配置模式和行为。 |
-| `git-integration.md` | Git 提交、分支和历史模式。 |
+| `git-integration.md` | Fossil 提交、分支和历史模式（文件沿用历史名称）。 |
 | `git-planning-commit.md` | 规划目录提交约定。 |
 | `questioning.md` | 项目初始化的梦想提取哲学。 |
 | `tdd.md` | 测试驱动开发集成模式。 |
@@ -418,7 +417,7 @@
 | `phases-command-router.cjs` | `gsd-tools phases` 的轻量 CJS 子命令路由适配器 |
 | `plan-scan.cjs` | 用于检测平面和嵌套布局中计划和摘要文件的规范阶段计划扫描器（k014） |
 | `planning-workspace.cjs` | 规划路径/工作流接缝（`planningDir`、`planningPaths`、活跃工作流路由、`.planning/.lock` 编排） |
-| `project-root.cjs` | 使用四种启发式方法从起始目录解析项目根目录（自己的 `.planning/` 守卫、`sub_repos` 配置、`multiRepo` 标志、`.git` 启发式） |
+| `project-root.cjs` | 使用四种启发式方法从起始目录解析项目根目录（自己的 `.planning/` 守卫、`sub_repos` 配置、`multiRepo` 标志、Fossil checkout 启发式） |
 | `profile-output.cjs` | 档案渲染、USER-PROFILE.md 和 dev-preferences.md 生成 |
 | `profile-pipeline.cjs` | 用户行为档案数据流水线、会话文件扫描 |
 | `prompt-budget.cjs` | 审查提示的纯令牌预算核算 — 估算令牌，应用确定性修剪优先级（缩减 PROJECT.md 头部、按比例截断计划、删除上下文/研究/需求、硬失败守卫），返回 `review.max_prompt_tokens` 的结构化元数据（#3081） |
@@ -452,7 +451,7 @@
 | `workstream-inventory.cjs` | 共享工作流清单投影：状态字段、阶段/计划/摘要计数、路线图阶段计数和活跃标记 — 将纯投影委托给 `workstream-inventory-builder.cjs` 的轻量编排器 |
 | `workstream-name-policy.cjs` | 规范的工作流名称验证（`isValidActiveWorkstreamName`、`hasInvalidPathSegment`、`validateWorkstreamName`）和 slug 规范化（`toWorkstreamSlug`） |
 | `workstream.cjs` | 工作流增删改查、迁移、会话作用域活跃指针 |
-| `worktree-safety.cjs` | Worktree 根目录解析和非破坏性清理策略决策；拥有 W017 健康检查逻辑 |
+| `checkout-safety.cjs` | `gsd-tools checkout`（create、merge、remove、list、cleanup-wave、record-agent、reap-orphans、worker-*、base-check）：并行执行器 checkout 是对同一仓库文件的独立 `fossil open`，带 `.gsd-checkout.json` 标记；合并回主 checkout 时遇冲突即停止，移除时拒绝有未提交更改的 checkout。编译自 `src/checkout-safety.cts` |
 
 [`docs/CLI-TOOLS.md`](CLI-TOOLS.md) 可能描述这些模块的子集；当其与文件系统不一致时，本表和目录清单为准。
 
@@ -473,8 +472,9 @@
 | `gsd-workflow-guard.js` | `PreToolUse` | 检测 GSD 工作流上下文之外的文件编辑（建议性，可选启用） |
 | `gsd-read-guard.js` | `PreToolUse` | 防止对未读文件执行 Edit/Write 的建议性守卫 |
 | `gsd-read-injection-scanner.js` | `PostToolUse` | 扫描工具 Read 结果中的提示注入模式（v1.36+，PR #2201） |
-| `gsd-worktree-path-guard.js` | `PreToolUse` | 硬性阻止对 worktree 根目录之外绝对路径执行 Edit/Write/MultiEdit（PR #579，#260） |
+| `gsd-worktree-path-guard.js` | `PreToolUse` | 硬性阻止对执行器 checkout 根目录之外绝对路径执行 Edit/Write/MultiEdit（PR #579，#260） |
 | `gsd-agent-isolation-guard.js` | `PreToolUse` | 当项目解析出的调度隔离模式为 `harness-worktree` 时，硬性阻止缺少隔离参数的 executor `Agent()` 调度（#3045） |
+| `gsd-planning-wiki-sync.js` | `PostToolUse` / `SessionStart` | Fossil wiki 中的规划文档：在 `.planning/` 下的 Write/Edit/MultiEdit 之后把该文件推送到 wiki 页面 `GSD/<path>`（页面自上次 pull 后被修改时以 `stale_page` 拒绝）；会话开始时拉取镜像。`planning.store` 为 `"files"` 或不在 Fossil checkout 中时不起作用 |
 | `gsd-write-guard.js` | `PreToolUse` | 硬性阻止将精选的 `.planning/` 工件（ROADMAP.md、里程碑路线图、STATE.md）灾难性缩减的整文件 `Write`；可通过一次性哨兵文件 `.planning/.gsd-allow-shrink`（工作流步骤）或 `GSD_ALLOW_PLANNING_SHRINK=1`（交互式）覆盖（#2255，#973 的修复 3） |
 | `gsd-secret-read-guard.js` | `PreToolUse` | 硬性阻止通过 Read / Grep / Bash 读取 `.env`、`.env.<suffix>`（`.env.example` 等模板除外）和 `.secrets`；取代安装程序以前写入的 `Read(.env*)` 拒绝规则（#4221） |
 | `gsd-session-state.sh` | `SessionStart` | 基于 shell 运行时的会话状态跟踪 |

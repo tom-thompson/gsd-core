@@ -20,14 +20,14 @@ Manage GSD workspaces with a single consolidated command.
 Mode routing:
 - **--new**: Create an isolated workspace with repo copies and independent .planning/ → new-workspace workflow
 - **--list**: List active GSD workspaces and their status → list-workspaces workflow
-- **--remove**: Remove a GSD workspace and clean up worktrees → remove-workspace workflow
+- **--remove**: Remove a GSD workspace and close its Fossil checkouts → remove-workspace workflow
 </objective>
 
 <routing>
 
 | Flag | Action | Workflow |
 |------|--------|----------|
-| --new | Create workspace with worktree/clone strategy | new-workspace |
+| --new | Create workspace with checkout (`worktree`) or clone strategy | new-workspace |
 | --list | Scan ~/gsd-workspaces/, show summary table | list-workspaces |
 | --remove | Confirm and remove workspace directory | remove-workspace |
 

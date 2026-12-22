@@ -3,18 +3,17 @@
 /**
  * Consumers of the evaluation-scope resolver (#5164, epic #5056, ADR-5057 §4): the two gates that
  * derived their own commit range (`ui-safety-gate`: `HEAD~1..HEAD`; `tdd-review-checkpoint`: a
- * repo-wide message grep) and the `check evaluation-scope` verb the workflows call. Real git
+ * repo-wide message grep) and the `check evaluation-scope` verb the workflows call. Real Fossil
  * fixtures; the verb is driven through the real CLI.
  */
 
 const { describe, test, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
-const { cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile, commitAll, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const { runTools } = require('./helpers/gsd-tools-cli.cjs');
 const { computeUiSafetyGate, evaluateUiSafetyGate } = require('../gsd-core/bin/lib/gate-ui-safety.cjs');
 const { evaluateEvaluationScope } = require('../gsd-core/bin/lib/gate-evaluation-scope.cjs');
@@ -22,10 +21,7 @@ const { evaluateTddReviewCheckpoint } = require('../gsd-core/bin/lib/gate-tdd-re
 const { evaluateDecisionCoverageVerify } = require('../gsd-core/bin/lib/gate-decision-coverage-verify.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
 
-const IDENTITY = {
-  GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@test.io',
-  GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@test.io',
-};
+const FOSSIL_SKIP = skipUnless('fossil');
 const PHASE_DIR = '.planning/phases/03-dashboard';
 const ROADMAP = [
   '# Roadmap', '', '## Milestone v1', '',
@@ -33,8 +29,20 @@ const ROADMAP = [
   '**Goal**: Ship the React frontend UI', '',
 ].join('\n');
 
-const dirs = [];
-afterEach(() => { while (dirs.length > 0) cleanup(dirs.pop()); });
+// Fossil fixtures: the code under test (in-process and the CLI child, which inherits process.env)
+// spawns fossil, so FOSSIL_HOME/FOSSIL_USER point at the newest fixture for the test's duration.
+const fixtures = [];
+let savedEnv = null;
+afterEach(() => {
+  if (savedEnv) {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    savedEnv = null;
+  }
+  while (fixtures.length > 0) cleanupFossilRepo(fixtures.pop());
+});
 
 function write(dir, rel, content) {
   const target = path.join(dir, rel);
@@ -43,36 +51,35 @@ function write(dir, rel, content) {
 }
 
 function makeRepo({ plans = {} } = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-scope-consumers-'));
-  dirs.push(dir);
-  const git = (...args) => gitOrThrow(args, { cwd: dir, env: { ...process.env, ...IDENTITY } }).trim();
-  git('init', '--initial-branch=main');
-  git('config', 'user.email', 'test@test.io');
-  git('config', 'user.name', 'Test');
-  write(dir, '.planning/config.json', '{}');
-  write(dir, '.planning/ROADMAP.md', ROADMAP);
-  write(dir, `${PHASE_DIR}/03-CONTEXT.md`, 'context\n');
-  for (const [name, content] of Object.entries(plans)) write(dir, `${PHASE_DIR}/${name}`, content);
-  git('add', '.');
-  git('commit', '-m', 'docs(03): scaffold phase');
-  return { dir, git };
+  const fx = createFossilRepo({ prefix: 'gsd-scope-consumers-' });
+  fixtures.push(fx);
+  if (!savedEnv) savedEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fx.home;
+  process.env.FOSSIL_USER = fx.user;
+  const files = {
+    '.planning/config.json': '{}',
+    '.planning/ROADMAP.md': ROADMAP,
+    [`${PHASE_DIR}/03-CONTEXT.md`]: 'context\n',
+  };
+  for (const [name, content] of Object.entries(plans)) files[`${PHASE_DIR}/${name}`] = content;
+  for (const [rel, content] of Object.entries(files)) writeFile(fx, rel, content);
+  commitAll(fx, 'docs(03): scaffold phase', Object.keys(files));
+  return { dir: fx.main, fx };
 }
 
-function commit(repo, rel, message) {
+function commit(repo, rel, message, opts = {}) {
   write(repo.dir, rel, `${rel}\n`);
-  repo.git('add', rel);
-  repo.git('commit', '-m', message);
-  return repo.git('rev-parse', 'HEAD');
+  return commitAll(repo.fx, message, [rel], opts);
 }
 
 function summarize(repo, shas) {
   const rows = shas.map((sha, i) => `${i + 1}. **Task ${i + 1}: work** - \`${sha}\``).join('\n');
-  write(repo.dir, `${PHASE_DIR}/03-01-SUMMARY.md`, `# Summary\n\n## Task Commits\n\n${rows}\n\n## Next\n`);
-  repo.git('add', '.');
-  repo.git('commit', '-m', 'docs(03-01): summary');
+  const rel = `${PHASE_DIR}/03-01-SUMMARY.md`;
+  write(repo.dir, rel, `# Summary\n\n## Task Commits\n\n${rows}\n\n## Next\n`);
+  commitAll(repo.fx, 'docs(03-01): summary', [rel]);
 }
 
-describe('ui-safety-gate reads the phase\'s evaluation scope, not the last commit', () => {
+describe('ui-safety-gate reads the phase\'s evaluation scope, not the last commit', { skip: FOSSIL_SKIP }, () => {
   test('[happy] a UI file in a task commit with no UI-SPEC blocks, however old the commit', () => {
     const repo = makeRepo();
     const ui = commit(repo, 'src/components/Panel.tsx', 'feat(03-01): panel');
@@ -122,7 +129,7 @@ describe('ui-safety-gate reads the phase\'s evaluation scope, not the last commi
   });
 });
 
-describe('tdd-review-checkpoint reads the plan\'s commits from this branch only', () => {
+describe('tdd-review-checkpoint reads the plan\'s commits from this branch only', { skip: FOSSIL_SKIP }, () => {
   const tddPlan = '---\ntype: tdd\nphase: 3\nslug: 03-01\n---\n# Plan\n';
 
   function rowOf(repo) {
@@ -142,9 +149,8 @@ describe('tdd-review-checkpoint reads the plan\'s commits from this branch only'
   test('[regression] a RED commit that lives only on another branch does not satisfy the gate', () => {
     const repo = makeRepo({ plans: { '03-01-PLAN.md': tddPlan } });
     commit(repo, 'src/a.js', 'feat(03-01): green');
-    repo.git('checkout', '-b', 'side');
-    commit(repo, 'tests/a.test.js', 'test(03-01): red on a side branch');
-    repo.git('checkout', 'main');
+    commit(repo, 'tests/a.test.js', 'test(03-01): red on a side branch', { branch: 'side' });
+    fossilOrThrow(repo.fx, ['update', 'trunk']);
     const row = rowOf(repo);
     assert.deepEqual([row.red, row.green, row.status, row.missing], [false, true, 'FAIL', ['RED']]);
   });
@@ -158,7 +164,7 @@ describe('tdd-review-checkpoint reads the plan\'s commits from this branch only'
   });
 });
 
-describe('decision-coverage-verify reads the phase\'s own commit messages', () => {
+describe('decision-coverage-verify reads the phase\'s own commit messages', { skip: FOSSIL_SKIP }, () => {
   function verify(repo) {
     return evaluateDecisionCoverageVerify({ ctx: resolveProjectContext(repo.dir), args: [PHASE_DIR, `${PHASE_DIR}/03-CONTEXT.md`] });
   }
@@ -166,8 +172,7 @@ describe('decision-coverage-verify reads the phase\'s own commit messages', () =
   test('[regression] a decision honored only by an interleaved non-phase commit message is not honored', () => {
     const repo = makeRepo();
     write(repo.dir, `${PHASE_DIR}/03-CONTEXT.md`, '## Decisions\n\n- **D-01:** Use sqlite for the zebra cache\n');
-    repo.git('add', '.');
-    repo.git('commit', '-m', 'docs(03): context');
+    commitAll(repo.fx, 'docs(03): context', [`${PHASE_DIR}/03-CONTEXT.md`]);
     const own = commit(repo, 'src/a.js', 'feat(03-01): add the cache layer');
     commit(repo, 'src/z.js', 'fix(quick): use sqlite for the zebra cache');
     summarize(repo, [own]);
@@ -178,15 +183,14 @@ describe('decision-coverage-verify reads the phase\'s own commit messages', () =
   test('[happy] a decision honored by one of the phase\'s own commit messages is honored', () => {
     const repo = makeRepo();
     write(repo.dir, `${PHASE_DIR}/03-CONTEXT.md`, '## Decisions\n\n- **D-01:** Use sqlite for the zebra cache\n');
-    repo.git('add', '.');
-    repo.git('commit', '-m', 'docs(03): context');
+    commitAll(repo.fx, 'docs(03): context', [`${PHASE_DIR}/03-CONTEXT.md`]);
     const own = commit(repo, 'src/a.js', 'feat(03-01): use sqlite for the zebra cache');
     summarize(repo, [own]);
     assert.equal(verify(repo).payload.honored, 1);
   });
 });
 
-describe('`check evaluation-scope` through the CLI', () => {
+describe('`check evaluation-scope` through the CLI', { skip: FOSSIL_SKIP }, () => {
   test('[happy] prints the scope as JSON; files are the union, the interleaved file is named', () => {
     const repo = makeRepo();
     const a = commit(repo, 'src/a.js', 'feat(03-01): a');

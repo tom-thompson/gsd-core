@@ -8,38 +8,33 @@
     key_links (nothing to check); `69` the plan is missing/unreadable (could not look — surface it, never
     treat the plan as wired).
 
-7c. **Between-wave manifest reset and worktree base refresh (waves 2+ only — #1369):**
+7c. **Between-wave manifest reset and checkout base re-check (waves 2+ only — #1369):**
 
    **REQUIRED before each wave transition when `USE_WORKTREES != "false"` and
-   `ISOLATION = "harness-worktree"`** (#2652 — keyed on the negotiated isolation model, not the
+   `ISOLATION != "none"`** (either checkout mode; #2652 — keyed on the negotiated isolation model, not the
    runtime name).
 
-   Wave N's `WAVE_WORKTREE_MANIFEST` was consumed by `worktree.cleanup-wave` in step 5.5. It must be
-   unset so wave N+1's step 3 creates a fresh manifest for the new wave's worktrees. Without this,
+   Wave N's `WAVE_CHECKOUT_MANIFEST` was consumed by `checkout cleanup-wave` in step 5.5. It must be
+   unset so wave N+1's step 3 creates a fresh manifest for the new wave's checkouts. Without this,
    the wave N+1 manifest guard (step 5.5, #3384) blocks on the stale/empty consumed file.
 
-   After wave N merges and tracking commits, the orchestrator HEAD has advanced past the commit the
-   Claude Code harness may have cached as the worktree fork base at session start. New worktrees
-   spawned for wave N+1 could fork from the stale pre-wave-N HEAD, causing every executor to trip the
-   `worktree_branch_check` FATAL guard immediately (symptom: `HEAD is <old-sha>, expected <new-sha>`).
+   After wave N merges and tracking commits, the main checkout has advanced. `checkout create` forks
+   each new executor checkout from the main checkout's current check-in, so wave N+1 cannot start
+   from a stale base; the base re-check below still degrades the remaining waves when the main
+   checkout is no longer at the tip it should fork from (#1369), avoiding the base-mismatch FATAL in
+   executor agents (symptom: `check-in is <old>, expected <new>`).
 
    ```bash
    # Unset per-wave manifest so wave N+1 creates a fresh one (#3384, #1369).
-   unset WAVE_WORKTREE_MANIFEST
+   unset WAVE_CHECKOUT_MANIFEST
 
-   # Between-wave base re-check (#1369, #3659, #4588): after wave N merges and tracking
-   # commits, HEAD has advanced. Re-asserting worktree.baseRef:"head" is NOT done here — the
-   # setting is either already in place (honored by GSD-created worktrees and by the Claude
-   # Code harness, #4588) or
-   # deliberately absent; a re-write would not change the fork base. The safety re-check
-   # below compares HEAD against the fork base and degrades the remaining waves whenever
-   # they diverge, avoiding the base-mismatch FATAL in executor agents.
-   if [ "$ISOLATION" = "harness-worktree" ] && [ "$USE_WORKTREES" != "false" ]; then
-     _BETWEEN_DEGRADE=$(gsd_run query worktree.base-check --mode "$ISOLATION" --pick shouldDegrade 2>/dev/null || echo "false")
+   # Between-wave base re-check (#1369, #3659, #4588), against the phase's merge target.
+   if [ "$ISOLATION" != "none" ] && [ "$USE_WORKTREES" != "false" ]; then
+     _BETWEEN_DEGRADE=$(gsd_run checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER" --pick shouldDegrade 2>/dev/null || echo "false")
      if [ "$_BETWEEN_DEGRADE" = "true" ]; then
-       _DEGRADE_MSG=$(gsd_run query worktree.base-check --mode "$ISOLATION" --pick message 2>/dev/null || true)
+       _DEGRADE_MSG=$(gsd_run checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER" --pick message 2>/dev/null || true)
        [ -n "$_DEGRADE_MSG" ] && printf '%s\n' "$_DEGRADE_MSG" >&2
-       printf 'Degrading to sequential mode for remaining waves: HEAD advanced past worktree fork base after wave %s merge (#1369).\n' "${N}" >&2
+       printf 'Degrading to sequential mode for remaining waves: the main checkout moved past the checkout fork base after wave %s merge (#1369).\n' "${N}" >&2
        # Both must move together (#2652): dispatch keys on ISOLATION.
        USE_WORKTREES=false
        ISOLATION=none

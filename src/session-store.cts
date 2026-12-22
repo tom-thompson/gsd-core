@@ -13,7 +13,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { excludeFromGit } from './git-info-exclude.cjs';
+import { excludeFromVcs } from './vcs-local-ignore.cjs';
 import { platformWriteSync } from './shell-command-projection.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- #6796: core-utils.cjs is an export= CommonJS module
 import coreUtils = require('./core-utils.cjs');
@@ -532,7 +532,7 @@ export function writeRecord(
     };
     platformWriteSync(file, `${JSON.stringify(record, null, 2)}\n`, { atomic: true });
     // The record is per-machine state, never project content (cf. milestone.lock, #5551).
-    excludeFromGit(planningDir, SESSIONS_DIR);
+    excludeFromVcs(planningDir, SESSIONS_DIR);
     return { written: true, path: `${displayDir}/${SESSIONS_DIR}/${sessionId}${HANDOFF_SUFFIX}` };
   } catch (err) {
     return { written: false, reason: reasonOf(err) };

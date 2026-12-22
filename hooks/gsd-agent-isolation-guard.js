@@ -1,65 +1,29 @@
 #!/usr/bin/env node
 // gsd-hook-version: {{GSD_VERSION}}
-// GSD Agent Isolation Dispatch Guard — PreToolUse hook (#3045)
+// GSD Agent Isolation Dispatch Guard — PreToolUse hook (#3045, Fossil port)
 //
-// Problem: `gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md`
-// resolves the project's dispatch isolation correctly
-// (`gsd_run query dispatch-isolation --raw`), but DELIVERY of that value into
-// the model-authored `Agent(subagent_type="gsd-executor", ...)` call is a
-// prose instruction ("substitute $HARNESS_FLAG's value ... on Claude Code it
-// is literally isolation=\"worktree\""). Nothing verifies the model actually
-// copied it. When it is omitted, the executor runs and commits directly in
-// the user's PRIMARY checkout instead of an isolated worktree, with no
-// consent and no warning.
-//
-// A prose backstop cannot fix a prose defect — it is the same class of
-// artifact the model may equally skip. This hook enforces the invariant at
-// the tooling layer instead: HARD-BLOCKING.
-//
-// Applicability (must positively determine all three to act — otherwise
-// inert):
-//   1. this is a GSD project (`.planning/config.json` exists under cwd),
-//   2. the project's resolved dispatch isolation is `harness-worktree`,
-//   3. the dispatch target is an executor dispatch (`isExecutorDispatch`,
-//      hooks/lib/isolation-sentinel.js: `subagent_type === "gsd-executor"`, a type a
-//      recorded dispatch decision names as its routed executor, or a dispatch whose
-//      prompt carries the canonical `[gsd:dispatch ...]` marker and whose type is
-//      not a GSD role, #6213; a GSD role returns before the record scan).
-//
-// Fail-closed exception (#3050 lesson: a guard that cannot verify must not
-// answer "safe"): if the project IS a GSD project but the hook cannot read
-// or resolve its dispatch-isolation configuration, it DENIES rather than
-// defaulting to the "safe-looking" none/allow value that
-// `gsd-core/bin/gsd-tools.cjs`'s own `routeDispatchIsolation` degrades to on
-// error. That existing query is fail-OPEN by design (sequential execution
-// is always safe for the SCHEDULER); this guard's job is the opposite
-// invariant (never dispatch unisolated when isolation was promised), so it
-// cannot reuse that fail-open default and instead resolves isolation
-// itself, distinguishing "resolved cleanly" from "could not resolve".
-//
-// Isolation resolution (#3045 BLOCKER fix, see hooks/lib/isolation-sentinel.js):
-// prefers the workflow's own PERSISTED per-dispatch decision (a sentinel
-// `record-dispatch-isolation` writes after `executor-isolation-dispatch.md`
-// resolves ISOLATION in shell, applying workflow.use_worktrees, the #2474
-// per-plan submodule degrade, and the #683/#3060 base-check auto-degrade)
-// over re-deriving a host CAPABILITY from the registry. A fresh sentinel is
-// authoritative — `none`/`orchestrator-worktree` ALLOW immediately
-// (sequential/orchestrator-managed dispatch is legitimate, not a bug); an
-// absent/stale sentinel falls back to a conservative registry+config check
-// (GSD_RUNTIME env > .planning/config.json `runtime` > the per-install
-// `.gsd-runtime` marker, #3566 — no confident signal degrades to inert rather
-// than guessing 'claude', see resolveRegistryIsolation)
-// gated additionally by `workflow.use_worktrees` — read directly, in-process,
-// no subprocess spawn.
-//
-// Triggers on: Agent/Task tool calls that isExecutorDispatch classifies as an executor dispatch
-//   (both names accepted — #3045 MAJOR 1: only Agent was previously matched,
-//   silently inert on any host/version whose subagent tool is named Task).
-// Action: BLOCK (exit 2) when isolation should be enforced and is not
-// No-op: any tool other than Agent/Task, non-executor targets, GSD projects
-//        whose resolved isolation is not harness-worktree, non-GSD projects,
-//        malformed payloads, or a dispatch that already carries the correct
-//        isolation parameter.
+// A harness cannot isolate a Fossil project (Claude Code's isolation="worktree"
+// is git-only), so execute-phase creates each executor's checkout itself
+// (`gsd_run checkout create`, a separate `fossil open` holding
+// `.gsd-checkout.json` = {main, branch, plan}) and pins the Agent()/Task()
+// dispatch to it with the prompt's `<checkout path="…">` block (or a host
+// working-directory field, `tool_input.cwd`). Nothing but prose delivers that
+// pin, so this hook HARD-BLOCKS (exit 2) an executor dispatch whose resolved
+// isolation is harness-worktree unless the pinned directory is an executor
+// checkout whose marker names THIS project's main checkout
+// (hooks/lib/checkout-containment.js evaluateCheckoutPin, filesystem reads only).
+// Deny reasons: not pinned, several pins, not a checkout, the main checkout
+// itself, no marker, a marker naming another main (isolation-deny-reason.js).
+
+// Applicability (all three positively determined, otherwise inert): a GSD
+// project (`.planning/config.json` under cwd); resolved isolation
+// harness-worktree; an executor dispatch (`isExecutorDispatch`,
+// hooks/lib/isolation-sentinel.js, including #6213 hinted executors).
+// Isolation comes from the workflow's fresh per-dispatch record (the sentinel)
+// when one applies, else a conservative registry + config fallback (#3045
+// BLOCKER). Fail-closed (#3050): a GSD project whose isolation cannot be
+// resolved, or whose pin cannot be verified, is DENIED — "cannot determine"
+// is not "no". Only an unparseable payload fails open (ON_CRASH, #3911).
 
 'use strict';
 
@@ -74,7 +38,8 @@ if (require.main === module && !process.env.NODE_V8_COVERAGE) {
 const fs = require('fs');
 const path = require('path');
 const { readSentinel, isGsdRoleName, displayAgentName, isExecutorDispatch, EXECUTOR_SUBAGENT_TYPES, VALID_ISOLATION, extractDispatchIdentifiers, sentinelAppliesToDispatch, agedNoneGovernsDispatch, buildSentinelDiscard } = require('./lib/isolation-sentinel.js');
-const { REASON_CODE, remedyFor, composeRemedyText, describeSentinelDiscard } = require('./lib/isolation-deny-reason.js');
+const { REASON_CODE, remedyFor, composeRemedyText, describeSentinelDiscard, describePinFailure, PIN_HOWTO } = require('./lib/isolation-deny-reason.js');
+const { evaluateCheckoutPin } = require('./lib/checkout-containment.js');
 const { HOOK_ON_CRASH, allow, deny, crash } = require('./lib/hook-exit.js');
 const { readConfigFileBounded, projectConfigPath, globalDefaultsPath } = require('./lib/config-read.js');
 
@@ -104,21 +69,6 @@ const { ensureRuntimeBuild, RuntimeBuildError } = require('../gsd-core/bin/ensur
 
 // EXECUTOR_SUBAGENT_TYPES (the executor-name Set) is imported above from
 // hooks/lib/isolation-sentinel.js, the single definition shared with the Cursor hook.
-
-/**
- * Parse a registry `harnessIsolationFlag` of the shape `key="value"` (the
- * only shape an `Agent()` tool_input kwarg can express) into its parameter
- * name and expected value. Bare CLI-flag shapes (e.g. a hypothetical
- * `--worktree`) have no tool_input kwarg equivalent and are not checkable
- * here — this hook is scoped to the Claude Code `Agent` tool's keyword-arg
- * dispatch surface.
- */
-function parseHarnessFlag(flag) {
-  if (typeof flag !== 'string') return null;
-  const m = /^([A-Za-z_][\w-]*)="([^"]*)"$/.exec(flag);
-  if (!m) return null;
-  return { param: m[1], value: m[2] };
-}
 
 // ─── #3897 rung 2: per-install runtime marker, single canonical owner ────────
 // bin/install.js writes `<install>/gsd-core/.gsd-runtime` for EVERY runtime
@@ -245,9 +195,9 @@ function resolveRuntimeIdentity(cwd, configPath, resolveRuntimeNameFromCandidate
 
 /**
  * Resolve the registry-declared `harnessIsolationFlag` descriptor for
- * `runtimeId` — pure host-CAPABILITY lookup, used both when the sentinel
- * confirms harness-worktree but omitted the flag, and by the conservative
- * fallback path. Returns `null` when the host declares no usable flag.
+ * `runtimeId` — pure host-CAPABILITY lookup for the conservative fallback
+ * path, which (like the scheduler's resolver) treats a harness-worktree host
+ * declaring no flag as `none`. Returns `null` when the host declares none.
  */
 function resolveHarnessFlag(runtimeId, runtimes) {
   const runtimeEntry = runtimes != null ? runtimes[runtimeId] : null;
@@ -347,21 +297,21 @@ function resolveRegistryIsolation(cwd, configPath) {
     if (!useWorktrees) isolation = 'none';
   }
 
-  // #4734: a harness worktree can never be created in a directory that is not
-  // a git repository (or a repository with no commits) — git's definitive
-  // exit-128 answer on `rev-parse HEAD`. Demanding the isolation flag there
-  // blocked every flag-less dispatch the moment the sentinel went stale, on a
-  // root where no worktree can exist. Degrade to 'none' exactly like the
+  // #4734: an isolated checkout can never be created in a directory that is
+  // not inside a Fossil checkout — fossil's definitive "not within an open
+  // check-out" answer. Demanding the isolation flag there blocked every
+  // flag-less dispatch the moment the sentinel went stale, on a root where no
+  // isolated checkout can exist. Degrade to 'none' exactly like the
   // use_worktrees opt-out above; the classification is owned by
-  // `classifyGitHead` (worktree-base-ref.cjs) — the same single owner the
-  // base-check's degrade decision uses — and ambiguous or failed resolutions
-  // keep the conservative (enforce) default, matching that check's own
-  // fail-closed treatment of the same classes.
+  // `classifyCheckoutHead` (checkout-base-ref.cjs) — the same single owner
+  // the base-check's degrade decision uses — and ambiguous or failed
+  // resolutions (fossil timed out or could not run) keep the conservative
+  // (enforce) default, matching that check's own fail-closed treatment.
   if (isolation === 'harness-worktree') {
     try {
       ensureRuntimeBuild();
-      const { classifyGitHead } = require('../gsd-core/bin/lib/worktree-base-ref.cjs');
-      if (classifyGitHead({ cwd }).status === 'definitive-absence') {
+      const { classifyCheckoutHead } = require('../gsd-core/bin/lib/checkout-base-ref.cjs');
+      if (classifyCheckoutHead(cwd).status === 'definitive-absence') {
         isolation = 'none';
       }
     } catch {
@@ -379,7 +329,8 @@ function resolveRegistryIsolation(cwd, configPath) {
  * outcomes:
  *   - { gsdProject: false }                        — not a GSD project, inert
  *   - { gsdProject: true, error: <Error> }          — cannot verify, DENY
- *   - { gsdProject: true, isolation, harnessFlag }  — resolved cleanly
+ *   - { gsdProject: true, isolation, harnessFlag, decidedBy }  — resolved cleanly
+ *     (decidedBy: 'record' for the workflow's own record, 'fallback' for the registry)
  *
  * `.planning/config.json` EXISTING (regardless of whether it can be read) is
  * the GSD-project signal, mirroring gsd-workflow-guard.js /
@@ -429,42 +380,11 @@ function resolveIsolationState(cwd, { clock = Date, dispatchIds = null, sentinel
   // (#4594 row 15 — Postel's-Law finding) can distinguish itself from
   // "absent"/"stale" without re-deriving applicability.
   const applies = sentinelAppliesToDispatch(sentinel, dispatchIds);
+  // A fresh applicable record is authoritative. Its harness_flag no longer matters: a Fossil
+  // dispatch is isolated by its checkout pin, which evaluateDispatch verifies (#3050: a recorded
+  // harness-worktree with no flag still enforces, it never degrades to the registry's 'none').
   if (sentinel.present && !sentinel.stale && applies) {
-    if (sentinel.isolation !== 'harness-worktree') {
-      return { gsdProject: true, isolation: sentinel.isolation, harnessFlag: null, error: null, sentinelDiscarded: null };
-    }
-    if (sentinel.harnessFlag) {
-      return { gsdProject: true, isolation: 'harness-worktree', harnessFlag: sentinel.harnessFlag, error: null, sentinelDiscarded: null };
-    }
-    // #3045 BLOCKER 2 fix: the sentinel already PROVED this dispatch requires
-    // isolation (it resolved harness-worktree) but carries no usable flag —
-    // this must DENY, not degrade to the registry's "not confident -> none"
-    // fallback. That degrade exists for the case where NOTHING has resolved
-    // isolation yet (the conservative fallback path below); reusing it here
-    // was the BLOCKER: a fresh sentinel asserting harness-worktree with no
-    // flag fell through to a registry lookup that, on the common "runtime not
-    // confidently determinable" case, silently returned isolation:'none' and
-    // ALLOWED the dispatch to run unisolated in the primary checkout — the
-    // exact failure this guard exists to prevent, and on the default-install
-    // path (no `runtime` key in gsd-core/templates/config.json), not a corner
-    // case. With the #3045 CORE REDESIGN, `dispatch-isolation` always resolves
-    // and records `harnessFlag` together with `isolation` in one atomic write
-    // whenever isolation is 'harness-worktree' (routeDispatchIsolation
-    // degrades to 'none' itself when no flag is declared) — so a fresh
-    // sentinel with isolation:'harness-worktree' and no flag should not occur
-    // in practice. This branch is defense-in-depth for a sentinel written by
-    // an older gsd-tools.cjs, a hand-crafted/corrupted-in-a-*valid*-way
-    // sentinel, or any other path that reaches this state; it MUST deny.
-    return {
-      gsdProject: true,
-      isolation: null,
-      harnessFlag: null,
-      error: new Error(
-        'dispatch-isolation sentinel resolved "harness-worktree" but recorded no harness_flag — ' +
-        'cannot verify what parameter the dispatch must carry.'
-      ),
-      sentinelDiscarded: null,
-    };
+    return { gsdProject: true, isolation: sentinel.isolation, harnessFlag: sentinel.harnessFlag || null, error: null, sentinelDiscarded: null, decidedBy: 'record' };
   }
 
   // #5479: a recorded sequential degrade (`none`) for THIS dispatch's phase keeps governing it after the
@@ -474,7 +394,7 @@ function resolveIsolationState(cwd, { clock = Date, dispatchIds = null, sentinel
   // loosens toward `none`, only for the phase the dispatch itself names, never for a future-dated
   // record (see agedNoneGovernsDispatch).
   if (sentinel.present && sentinel.stale && agedNoneGovernsDispatch(sentinel, dispatchIds, { clock })) {
-    return { gsdProject: true, isolation: 'none', harnessFlag: null, error: null, sentinelDiscarded: null };
+    return { gsdProject: true, isolation: 'none', harnessFlag: null, error: null, sentinelDiscarded: null, decidedBy: 'record' };
   }
 
   // Sentinel absent, stale, or does not apply to this dispatch (F2 mismatch):
@@ -491,7 +411,7 @@ function resolveIsolationState(cwd, { clock = Date, dispatchIds = null, sentinel
 
   try {
     const { isolation, harnessFlag } = resolveRegistryIsolation(cwd, configPath);
-    return { gsdProject: true, isolation, harnessFlag, error: null, sentinelDiscarded };
+    return { gsdProject: true, isolation, harnessFlag, error: null, sentinelDiscarded, decidedBy: 'fallback' };
   } catch (err) {
     return { gsdProject: true, isolation: null, harnessFlag: null, error: err, sentinelDiscarded };
   }
@@ -580,25 +500,41 @@ function evaluateDispatch(data, { clock = Date } = {}) {
   }
 
   if (state.isolation !== 'harness-worktree') return { action: 'allow' };
+  return evaluatePin(toolInput, cwd, subagentType, state);
+}
 
-  const parsed = parseHarnessFlag(state.harnessFlag);
-  if (!parsed) return { action: 'allow' };
-
-  if (toolInput[parsed.param] === parsed.value) return { action: 'allow' };
-
-  // #6028: a fresh recorded `none` that did not apply to this dispatch means the flag was deliberately absent
-  // (a base-check degrade); advising "add the flag" there is the action the degrade refused as unsafe.
-  const remedy = remedyFor(state.sentinelDiscarded);
-  const reason =
-    `Agent isolation guard: this project's dispatch isolation resolves to "harness-worktree", ` +
-    `but the Agent() dispatch for subagent_type="${displayAgentName(subagentType)}" is missing ` +
-    `${parsed.param}="${parsed.value}".` +
-    composeRemedyText(
-      state.sentinelDiscarded,
-      ` Add ${parsed.param}="${parsed.value}" to the Agent() call so the executor runs in an isolated worktree ` +
-        `instead of the primary checkout (gsd-core/workflows/execute-phase/steps/executor-isolation-dispatch.md).`,
-    );
-  return { action: 'block', reason, reasonCode: REASON_CODE.HARNESS_FLAG_MISSING, remedy, sentinelDiscarded: state.sentinelDiscarded, agentName: displayAgentName(subagentType) };
+/**
+ * The harness-worktree verdict: the dispatch must be pinned to an executor checkout of this
+ * project (hooks/lib/checkout-containment.js evaluateCheckoutPin). The checkout readers are
+ * compiled (gsd-core/bin/lib/vcs.cjs), reached through the build seam; an unbuildable library
+ * denies with the seam's own message (#3582), never allows.
+ */
+function evaluatePin(toolInput, cwd, subagentType, state) {
+  const agentName = displayAgentName(subagentType);
+  const discardNote = state.sentinelDiscarded ? describeSentinelDiscard(state.sentinelDiscarded) : '';
+  let vcs;
+  try {
+    ensureRuntimeBuild();
+    vcs = require('../gsd-core/bin/lib/vcs.cjs');
+  } catch (err) {
+    const reason =
+      `Agent isolation guard: cannot verify the checkout subagent_type="${agentName}" is pinned to because ` +
+      `the GSD runtime library is unavailable. ${err && err.message ? err.message : String(err)} A guard that cannot ` +
+      `verify must not answer "safe" (#3050).` + discardNote;
+    return { action: 'block', reason, reasonCode: REASON_CODE.RUNTIME_BUILD_FAILED, sentinelDiscarded: state.sentinelDiscarded, agentName };
+  }
+  const verdict = evaluateCheckoutPin({ fields: [toolInput.cwd], texts: [toolInput.prompt], projectDir: cwd, vcs });
+  if (verdict.ok) return { action: 'allow' };
+  // #4734: the registry fallback never demands isolation of a project in no checkout; a record does.
+  if (verdict.code === 'project-not-checkout' && state.decidedBy === 'fallback') return { action: 'allow' };
+  const { reasonCode, text } = describePinFailure(verdict, `subagent_type="${agentName}"`);
+  if (reasonCode === REASON_CODE.CHECKOUT_NOT_PINNED) {
+    // #6028: a fresh recorded `none` that did not apply means the pin was deliberately absent (a degrade);
+    // advising "pin it" there is the action the degrade refused as unsafe.
+    const reason = `Agent isolation guard: ${text}` + composeRemedyText(state.sentinelDiscarded, PIN_HOWTO);
+    return { action: 'block', reason, reasonCode, remedy: remedyFor(state.sentinelDiscarded), sentinelDiscarded: state.sentinelDiscarded, agentName };
+  }
+  return { action: 'block', reason: `Agent isolation guard: ${text}` + discardNote, reasonCode, sentinelDiscarded: state.sentinelDiscarded, agentName };
 }
 
 /* istanbul ignore next -- stdin adapter, exercised via spawnSync in tests */
@@ -642,10 +578,10 @@ if (require.main === module) {
 
 module.exports = {
   evaluateDispatch,
+  evaluatePin,
   resolveIsolationState,
   resolveRuntimeIdentity,
   resolveHarnessFlag,
   resolveRegistryIsolation,
-  parseHarnessFlag,
   _setInstallRuntimeMarkerForTests,
 };

@@ -453,7 +453,7 @@ const routeCheckCommand = lazyFn('./lib/check-command-router.cjs', 'routeCheckCo
 const routeTaskCommand = lazyFn('./lib/task-command-router.cjs', 'routeTaskCommand');
 const parseNamedArgsOrExit = lazyFn('./lib/command-arg-projection.cjs', 'parseNamedArgsOrExit');
 const isFlagToken = lazyFn('./lib/command-arg-projection.cjs', 'isFlagToken');
-const cmdGitBaseBranch = lazyFn('./lib/git-base-branch.cjs', 'cmdGitBaseBranch');
+const cmdVcsDefaultBranch = lazyFn('./lib/vcs-default-branch.cjs', 'cmdVcsDefaultBranch');
 const getEffectiveAuthority = lazyFn('./lib/plan-drift-guard.cjs', 'getEffectiveAuthority');
 const classifyDriftSeverity = lazyFn('./lib/plan-drift-guard.cjs', 'classifyDriftSeverity');
 const comparePhaseStatus = lazyFn('./lib/plan-drift-guard.cjs', 'comparePhaseStatus');
@@ -846,7 +846,7 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
       );
       return;
     }
-    cmdGitBaseBranch(ctx, args.slice(2));
+    cmdVcsDefaultBranch(ctx, args.slice(2));
   }
 
   function routeConfigEnsureSection({ args, cwd, raw, ctx }) {
@@ -1048,15 +1048,15 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
    * `gsd-tools.cjs query select-revert-commits --phase <id>|--plan <id>
    * --range <git-revision-range>`.
    *
-   * Replaces the two `git log --oneline | grep -E ...` pipelines
+   * Replaces the two `log | grep -E ...` pipelines
    * `gsd-core/workflows/undo.md` used to run for `/gsd:undo --phase`/`--plan`
    * selection. `--range` is the ALREADY-COMPUTED `$UNDO_RANGE` the workflow's
    * own phase-directory anchor logic derives — this subcommand changes only
    * the subject-matching step, never the ranging behavior.
    *
    * Validates `--phase`/`--range <id>` via `validatePhaseNumber`
-   * (src/security.cts) BEFORE running any git command — an invalid id is
-   * refused here, never reaching git or the selection regex (closes bug
+   * (src/security.cts) BEFORE running any fossil command — an invalid id is
+   * refused here, never reaching fossil or the selection regex (closes bug
    * class 1 of #4661 by construction). A `--plan NN-MM` id is two
    * phase-number-shaped segments joined by the FIRST `-`: `validatePhaseNumber`'s
    * bracket-style alternative requires a leading letter, so a plain numeric
@@ -1071,34 +1071,20 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
    * user input.
    *
    * Output: JSON `{selected, classified}` by default; with `--raw`, one
-   * `<full-sha> <subject>` line per selected commit (preserves the visual
-   * shape `git log --oneline` produced, so the workflow's downstream
-   * confirm-screen display, >50 truncation count, and `git revert
-   * --no-commit` loop over COMMITS are unchanged).
+   * `<full-hash> <subject>` line per selected check-in, newest first (merge
+   * check-ins excluded), for the workflow's confirm screen and revert loop.
    */
   function routeSelectRevertCommits({ args, cwd, raw, error, invokingCwd }) {
-    // #4906/#4465 review fix: `cwd` here is the resolved project root (`ctx.projectRoot`),
-    // which in a linked worktree with no local `.planning/` is the MAIN worktree root —
-    // correct for a router that reads `.planning/`, e.g. `find-phase`, but wrong for this one. This
-    // command reads NO `.planning/` content — it only runs `git log` — and
-    // that git operation must see the CALLER's own worktree: its HEAD, its
-    // branch, its reachable commit range. Using the project root `cwd` instead
-    // silently resolves `--range` against a DIFFERENT repository checkout
-    // (reproduced: from a linked worktree with no local `.planning/`, a
-    // `--range HEAD~3..HEAD` that succeeds when run directly in that
-    // worktree fails with "ambiguous argument" through this command,
-    // because it silently ran against main's shorter HEAD instead —
-    // tests/undo-commit-selection-4465.test.cjs, "linked worktree: the main
-    // worktree's planning is the same repository, and is not refused").
-    // `invokingCwd` (threaded from main() through dispatchHostCommand) is
-    // the raw invoking directory; falling back to `cwd` keeps direct callers that
-    // omit it (e.g. `dispatchHostCommand` invoked without the new field)
-    // working exactly as before rather than crashing on `undefined`.
-    const gitCwd = invokingCwd || cwd;
+    // #4906/#4465: `cwd` is the resolved project root, which from an executor checkout
+    // with no local `.planning/` is the MAIN checkout. This command reads no
+    // `.planning/` content; it lists check-ins, and must see the CALLER's own checkout
+    // (its current version and branch). `invokingCwd` is the raw invoking directory;
+    // falling back to `cwd` keeps direct callers that omit it working.
+    const checkoutCwd = invokingCwd || cwd;
     const { validatePhaseNumber } = require('./lib/security.cjs');
     const { normalizePhaseName } = require('./lib/phase-id.cjs');
-    const { selectCommitsByDeclaredScope } = require('./lib/undo-commit-selection.cjs');
-    const { execGit } = require('./lib/shell-command-projection.cjs');
+    const { selectCommitsByDeclaredScope, commitsFromCheckins } = require('./lib/undo-commit-selection.cjs');
+    const vcs = require('./lib/vcs.cjs');
 
     // #4906 Phase 5 review fix: the RETIRED phase-mode grep's `0*` prefix
     // (`\(0*${TARGET_PHASE}(-[0-9]+)?\):`) tolerated an UNPADDED user-supplied
@@ -1139,10 +1125,11 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
       error('select-revert-commits requires exactly one of --phase <id> or --plan <id>', ERROR_REASON.USAGE);
       return;
     }
-    // Belt-and-suspenders alongside the --end-of-options guard below (mirrors
-    // src/git-base-branch.cts's isSafeRevisionRef posture for the same class
-    // of argument): refuse an option-shaped range before it ever reaches git.
-    if (typeof range !== 'string' || range.startsWith('-')) {
+    // ADR-XXXX: `--range <from>[..<to>]` names Fossil check-ins; `from` is INCLUDED and `to`
+    // defaults to the checked-out version. Fossil has no end-of-options marker, so an
+    // option-shaped endpoint is refused before it reaches fossil.
+    const rangeParts = typeof range === 'string' ? range.split('..') : [];
+    if (rangeParts.length < 1 || rangeParts.length > 2 || rangeParts.some((p, i) => (i === 0 && p === '') || p.startsWith('-'))) {
       error(`Invalid --range: ${JSON.stringify(range)}`, ERROR_REASON.USAGE);
       return;
     }
@@ -1215,33 +1202,12 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
       normalizedId = `${normalizePaddedPhase(phaseCheck.normalized)}-${normalizePaddedPhase(planCheck.normalized)}`;
     }
 
-    const GIT_LOG_TIMEOUT_MS = 15000;
-    const gitResult = execGit(
-      ['log', '--format=%H%x00%s', '--no-merges', '--no-decorate', '--end-of-options', range],
-      { cwd: gitCwd, timeout: GIT_LOG_TIMEOUT_MS },
-    );
-    if (gitResult.exitCode !== 0) {
-      // `execGit` (src/shell-command-projection.cts) exposes `timedOut` on
-      // its SpawnResultOutput — thread it through so a hung `git log` reads
-      // distinctly from an ordinary non-zero exit with no stderr, which
-      // otherwise both surfaced as the same unhelpful "(no stderr)" message.
-      const gitFailureDetail = gitResult.timedOut
-        ? `git log timed out after ${GIT_LOG_TIMEOUT_MS}ms`
-        : `git log failed: ${gitResult.stderr || '(no stderr)'}`;
-      error(
-        `select-revert-commits: ${gitFailureDetail} for range "${range}"`,
-        ERROR_REASON.USAGE,
-      );
+    const listed = vcs.checkinsInRange(checkoutCwd, rangeParts[0], rangeParts[1] || 'current');
+    if (!listed.ok) {
+      error(`select-revert-commits: ${listed.reason} for range "${range}"`, ERROR_REASON.USAGE);
       return;
     }
-
-    const commits = (gitResult.stdout ? gitResult.stdout.split('\n') : [])
-      .filter((line) => line.length > 0)
-      .map((line) => {
-        const nulIdx = line.indexOf('\0');
-        return nulIdx === -1 ? null : { sha: line.slice(0, nulIdx), subject: line.slice(nulIdx + 1) };
-      })
-      .filter((c) => c !== null);
+    const commits = commitsFromCheckins(listed.value);
 
     const result = selectCommitsByDeclaredScope(commits, normalizedId, mode);
     const rawLines = result.selected.map((c) => `${c.sha} ${c.subject}`).join('\n');
@@ -1644,9 +1610,10 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
           // through the clock seam, which honors the GSD_NOW_MS pin (#474).
           const { realClock } = require('./lib/clock.cjs');
           const date = realClock.localToday();
-          const { execGit } = require('./lib/shell-command-projection.cjs');
-          const hashResult = execGit(['rev-parse', '--short', 'HEAD'], { cwd });
-          const commit = hashResult.exitCode === 0 && hashResult.stdout ? hashResult.stdout : '—';
+          // The current check-in, shortened to fossil's usual 10-digit prefix.
+          const { headId } = require('./lib/vcs.cjs');
+          const head = headId(cwd);
+          const commit = head.ok && head.value ? head.value.slice(0, 10) : '—';
 
           const { appendQuickTaskRow } = require('./lib/markdown-table.cjs');
           // #6530: a quick id that already has its row gets no second one (a resumed task),
@@ -2556,14 +2523,14 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
     try {
       // #4630 child 1 — the base-check subset is READ FROM THE OWNER, not
       // re-stated here. Loaded inside this existing `try`, beside
-      // worktree-base-ref.cjs, so an unbuilt runtime lib takes the same
+      // checkout-base-ref.cjs, so an unbuilt runtime lib takes the same
       // warn-and-`false` fallback the evaluation itself does; there is
       // deliberately no catch-side literal, which would be a fresh copy of
       // the very thing the seam removes.
       const { isBaseCheckIsolationMode } = dispatchIsolationOwner();
       if (!isBaseCheckIsolationMode(isolationMode)) return false;
-      const { evaluateWorktreeBaseDegradeForCwd } = require('./lib/worktree-base-ref.cjs');
-      const evaluation = evaluateWorktreeBaseDegradeForCwd(cwd, isolationMode);
+      const { evaluateCheckoutBaseDegradeForCwd } = require('./lib/checkout-base-ref.cjs');
+      const evaluation = evaluateCheckoutBaseDegradeForCwd(cwd, isolationMode);
       // #4734 landed after #4232 closed and flipped the verified
       // no-git-repository case from `shouldDegrade: false` to `true`. That is
       // right for the GUARD — a non-git root can never host a harness worktree,
@@ -3439,18 +3406,6 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
    * per-plan degrade call site and back-compat/tests) share exactly one
    * write implementation. Never throws — returns `{ recorded, path, error? }`.
    */
-  // The `.gsd/.gitignore` rules both dispatch-isolation writers seed (#5757 tool-owned directory), so the
-  // executor-identity directory (#4904) is ignored whichever writer runs first.
-  const DISPATCH_SENTINEL_IGNORE = Object.freeze({
-    marker: '# gsd-core dispatch sentinel',
-    rules: Object.freeze([
-      '/dispatch-isolation-sentinel.json',
-      '/dispatch-isolation-sentinel.json.tmp-*',
-      '/dispatch-isolation/',
-      '/dispatch-isolation-identity/',
-      '/.gitignore',
-    ]),
-  });
 
   /**
    * #4904 (option (c), ADR-4630): write the executor identity a HELD plain query derived, for its own scope,
@@ -3472,7 +3427,7 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
       if (!name) return { recorded: false, dropped: [] };
       const { record, dropped } = executorTypeLib.buildExecutorIdentityRecord({ phase, plan }, executorType, executorTypes, clock.now());
       const toolDir = require('./lib/gsd-tool-dir.cjs');
-      toolDir.ensureToolOwnedGsdDir(cwd, DISPATCH_SENTINEL_IGNORE);
+      toolDir.ensureToolOwnedGsdDir(cwd);
       const gsdDir = nodePath.join(cwd, '.gsd');
       const identityDir = nodePath.join(cwd, sentinelLib.IDENTITY_RECORD_DIR);
       nodeFs.mkdirSync(identityDir, { recursive: true });
@@ -3621,20 +3576,17 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
     let tmpPath = null;
     try {
       // #5757: the shared tool-owned .gsd owner refuses a project-supplied
-      // symlink (or ancestor redirect) and seeds/extends .gsd/.gitignore, so
+      // symlink (or ancestor redirect) and keeps .gsd out of Fossil's view (local ignore-glob), so
       // this writer and the fork-probe cache apply one policy. An ordinary
       // ignore-file IO failure must not prevent recording isolation.
       const toolDir = require('./lib/gsd-tool-dir.cjs');
       try {
-        toolDir.ensureToolOwnedGsdDir(cwd, DISPATCH_SENTINEL_IGNORE);
+        toolDir.ensureToolOwnedGsdDir(cwd);
       } catch (ownerError) {
         // The recorded `error` text is observable JSON (hyrums-law): keep the
         // sentinel's historical wording, translating by the owner's stable code.
         if (ownerError && ownerError.code === toolDir.GSD_DIR_UNSAFE) {
           throw new Error('sentinel directory is a symlink or resolves outside the project');
-        }
-        if (ownerError && ownerError.code === toolDir.GSD_IGNORE_SYMLINK) {
-          throw new Error('sentinel ignore file is a symlink');
         }
         throw ownerError;
       }
@@ -4275,30 +4227,58 @@ function dispatchOverlayCapabilityCommand({ command, args, cwd, raw, error, load
           }
   }
 
-  function routeWorktree({ args, ctx, raw, error }) {
+  function routeCheckout({ args, ctx, error }) {
+    // ADR-XXXX §2: executor isolation in separate `fossil open` checkouts (src/checkout-safety.cts).
     const subcommand = args[1];
-          const worktreeSafety = require('./lib/worktree-safety.cjs');
-          if (subcommand === 'cleanup-wave') {
-            worktreeSafety.cmdWorktreeCleanupWave(ctx, args.slice(2));
-          } else if (subcommand === 'record-agent') {
-            worktreeSafety.cmdWorktreeRecordAgent(ctx, args.slice(2));
-          } else if (subcommand === 'reap-orphans') {
-            worktreeSafety.cmdWorktreeReapOrphans(ctx);
-          } else if (subcommand === 'worker-record') {
-            worktreeSafety.cmdWorktreeWorkerRecord(ctx, args.slice(2));
-          } else if (subcommand === 'worker-status') {
-            worktreeSafety.cmdWorktreeWorkerStatus(ctx, args.slice(2));
-          } else if (subcommand === 'worker-complete') {
-            worktreeSafety.cmdWorktreeWorkerComplete(ctx, args.slice(2));
-          } else if (subcommand === 'base-check') {
-            require('./lib/worktree-base-ref.cjs').cmdWorktreeBaseCheck(ctx, args.slice(2));
-          } else if (subcommand === 'set-baseref') {
-            require('./lib/worktree-base-ref.cjs').cmdWorktreeSetBaseRef(ctx, args.slice(2));
-          } else if (subcommand === 'create') {
-            worktreeSafety.cmdWorktreeCreate(ctx, args.slice(2));
-          } else {
-            error('Unknown worktree subcommand. Available: cleanup-wave, record-agent, reap-orphans, base-check, set-baseref, create, worker-record, worker-status, worker-complete', ERROR_REASON.SDK_UNKNOWN_COMMAND);
-          }
+    const checkoutSafety = require('./lib/checkout-safety.cjs');
+    const handlers = {
+      create: checkoutSafety.cmdCheckoutCreate,
+      merge: checkoutSafety.cmdCheckoutMerge,
+      remove: checkoutSafety.cmdCheckoutRemove,
+      list: checkoutSafety.cmdCheckoutList,
+      'cleanup-wave': checkoutSafety.cmdCheckoutCleanupWave,
+      'record-agent': checkoutSafety.cmdCheckoutRecordAgent,
+      'reap-orphans': checkoutSafety.cmdCheckoutReapOrphans,
+      'worker-record': checkoutSafety.cmdCheckoutWorkerRecord,
+      'worker-status': checkoutSafety.cmdCheckoutWorkerStatus,
+      'worker-complete': checkoutSafety.cmdCheckoutWorkerComplete,
+      'base-check': (c, a) => require('./lib/checkout-base-ref.cjs').cmdCheckoutBaseCheck(c, a),
+    };
+    if (Object.prototype.hasOwnProperty.call(handlers, subcommand)) {
+      handlers[subcommand](ctx, args.slice(2));
+    } else {
+      error(`Unknown checkout subcommand. Available: ${Object.keys(handlers).join(', ')}`, ERROR_REASON.SDK_UNKNOWN_COMMAND);
+    }
+  }
+
+  function routeTickets({ args, ctx, raw, error }) {
+    // ADR-XXXX §4 (Phase 7c): the standard GSD Fossil ticket schema (src/fossil-tickets.cts).
+    const subcommand = args[1];
+    const tickets = require('./lib/fossil-tickets.cjs');
+    if (!tickets.TICKETS_SUBCOMMANDS.includes(subcommand)) {
+      error(`Unknown tickets subcommand. Available: ${tickets.TICKETS_SUBCOMMANDS.join(', ')}`, ERROR_REASON.SDK_UNKNOWN_COMMAND);
+      return;
+    }
+    const parsed = parseNamedArgsOrExit(args, specFor(`tickets.${subcommand}`), error);
+    const recordVersion = (version) => { config.setConfigValue(ctx, 'tickets.schema_version', version); };
+    const result = tickets.runTicketsCommand(ctx, subcommand, args.slice(2), parsed, recordVersion);
+    if (result.ok !== true) process.exitCode = result.reason === 'usage' ? 2 : 1;
+    output(result, raw);
+  }
+
+  function routeVcs({ args, cwd, raw, error, invokingCwd }) {
+    // ADR-XXXX Phase 5: vcs.cts operations for prompts (src/vcs-cli.cts). Runs in the
+    // INVOKING checkout, so an executor in its own checkout sees its own branch and files.
+    const op = args[1];
+    const { cmdVcs, VCS_OPS } = require('./lib/vcs-cli.cjs');
+    if (!op || !VCS_OPS.includes(op)) {
+      error(`Unknown vcs subcommand: ${op || '(none)'}. Available: ${VCS_OPS.join(', ')}`, ERROR_REASON.SDK_UNKNOWN_COMMAND);
+      return;
+    }
+    const spec = specFor(`vcs.${op}`);
+    const flags = parseNamedArgsOrExit(args, spec, error);
+    const operands = spec.freePositionals ? positionalWords(args, spec, 2) : args.slice(2, spec.positionals);
+    cmdVcs(op, { cwd: invokingCwd || cwd, raw, flags, operands });
   }
 
   function routeDocsInit({ args, cwd, raw, error, ctx }) {
@@ -5594,7 +5574,9 @@ const HOST_COMMAND_ROUTERS = {
     'summary-extract': routeSummaryExtract,
     'websearch': routeWebsearch,
     'workstream': routeWorkstream,
-    'worktree': routeWorktree,
+    'checkout': routeCheckout,
+    'vcs': routeVcs,
+    'tickets': routeTickets,
     'docs-init': routeDocsInit,
     'learnings': routeLearnings,
     'teams-status': routeTeamsStatus,
@@ -5953,7 +5935,7 @@ const TOP_LEVEL_USAGE = 'Usage: gsd-tools <command> [args] [--raw] [--pick <fiel
   'profile-sample, progress, project-instruction-file, prompt-budget, quick-batch, quick-tasks-append, quick-tasks-migrate, requirements, research-plan, research-store, resolve-granularity, resolve-model, restore-custom-files, roadmap, runtime-identity, scaffold, smart-entry, state, ' +
   'config-set-model-profile, dispatch-capacity, dispatch-isolation, dispatch-should-flatten, inspect-dispatch-isolation, record-dispatch-isolation, estimate-calibrate, estimate-calibration, estimate-check, resolve-agent, resolve-dispatch-type, ' +
   'resolve-execution, review-lane, review-scope, select-revert-commits, skill-manifest, skills-root, stamp-codebase-map, state-snapshot, stats, summary-extract, teams-status, todo, uat, update-context, verification, websearch, windows, ' +
-  'task, template, user-story, validate, verify, verify-path-exists, verify-summary, eval, workstream, worktree\n\n' +
+  'task, template, user-story, validate, verify, verify-path-exists, verify-summary, eval, workstream, worktree, checkout, vcs, tickets\n\n' +
   'Global flags:\n' +
   '  --raw              Emit raw output without post-processing\n' +
   '  --pick <field>     Extract a single field from JSON output (dot/bracket notation)\n' +
@@ -5995,7 +5977,9 @@ const SKIP_ROOT_RESOLUTION = new Set([
   // #1854: restore-custom-files operates on a runtime config dir passed
   // explicitly via --config-dir; it never reads .planning/.
   'restore-custom-files',
-  'worktree', 'prompt-budget',
+  'checkout', 'prompt-budget',
+  // ADR-XXXX Phase 5: vcs ops run in the invoking checkout and read no .planning/.
+  'vcs',
   // #6043: project-context prints the resolved ProjectContext itself, so it
   // needs no cwd of its own; the dispatcher hands every router `ctx`.
   'project-context',
@@ -6028,21 +6012,21 @@ function skipsRootResolution(command) {
 }
 
 /**
- * Warn to stderr when git could not determine the worktree root (provenance
- * reason 'git_timed_out') rather than silently trusting a best-effort
+ * Warn to stderr when fossil could not determine the checkout root (provenance
+ * reason 'fossil_timed_out') rather than silently trusting a best-effort
  * fallback (#3050). Keyed on the resolved ProjectContext (#6043).
  *
  * @param {{ worktreeRoot: string, provenance: { reason: string } }} ctx
  * @param {(msg: string) => void} [writeWarning]
  */
-function warnIfGitTimedOut(ctx, writeWarning = (msg) => process.stderr.write(msg)) {
-  if (ctx.provenance.reason !== 'git_timed_out') return;
+function warnIfVcsTimedOut(ctx, writeWarning = (msg) => process.stderr.write(msg)) {
+  if (ctx.provenance.reason !== 'fossil_timed_out') return;
   writeWarning(
-    'WARNING: could not determine the git worktree root (git timed out). ' +
+    'WARNING: could not determine the fossil checkout root (fossil timed out). ' +
     'Planning artifacts (STATE.md, ROADMAP.md, etc.) may be written to the ' +
     `wrong tree — proceeding with "${ctx.worktreeRoot}" as a best-effort fallback. ` +
     'Retry the command; if this persists, check for a stalled filesystem mount ' +
-    'or a stale git index lock (.git/index.lock) in this worktree.\n'
+    'or a fossil process holding the repository file locked.\n'
   );
 }
 
@@ -6248,7 +6232,7 @@ function main() {
   // project root (tests/undo-commit-selection-4465.test.cjs).
   const invokingDir = cwd;
   const ctx = resolveProjectContext(cwd, { explicit: projectDirExplicit ? cwd : null });
-  warnIfGitTimedOut(ctx);
+  warnIfVcsTimedOut(ctx);
   // #4894/#6820: verification takes `ctx` itself (`ctx.provenance.source` is
   // `explicit` under `--project-dir`), so there is no module global to set or leak.
   warnOnCliSkew(ctx);
@@ -6644,7 +6628,7 @@ module.exports = {
   HOST_COMMAND_ROUTERS,
   TOP_LEVEL_USAGE,
   skipsRootResolution,
-  warnIfGitTimedOut,
+  warnIfVcsTimedOut,
   // #3275: exported for tests — the shared PATH+PATHEXT resolver behind
   // review-lane invoke's `deps.spawn` / `deps.hasBinary` seams.
   resolveSpawnBinary,

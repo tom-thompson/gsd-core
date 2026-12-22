@@ -6,7 +6,7 @@
 
 ## Overview
 
-`gsd-tools.cjs` centralizes config parsing, model resolution, phase lookup, git commits, summary verification, state management, and template operations across GSD commands, workflows, and agents.
+`gsd-tools.cjs` centralizes config parsing, model resolution, phase lookup, Fossil check-ins, summary verification, state management, and template operations across GSD commands, workflows, and agents.
 
 
 |                    |                                                                                                                                                                                                        |
@@ -244,7 +244,7 @@ node gsd-tools.cjs smart-entry          # Human summary + recommended route
 node gsd-tools.cjs smart-entry --json   # Machine-readable result for workflows
 ```
 
-The JSON result contains `situation`, `recommended`, `summary`, `signals`, and ordered `actions[]`. Detection reads `.planning/STATE.md`, `ROADMAP.md`, latest verification/summary artifacts, and git status; it does not write files or dispatch commands.
+The JSON result contains `situation`, `recommended`, `summary`, `signals`, and ordered `actions[]`. Detection reads `.planning/STATE.md`, `ROADMAP.md`, latest verification/summary artifacts, and Fossil checkout status; it does not write files or dispatch commands.
 
 ---
 
@@ -1170,7 +1170,7 @@ The exit status of a gate verb is a function of its verdict (`gateExitOutcome`, 
 | Status | `phase uat-passed`, `verify artifacts`, `verify plan-structure`, `verify phase-completeness`, `verify references`, `verify commits`, `verify key-links` | stdout JSON and `$?` (`valid` / `complete` / `all_valid` / `all_passed` / `all_verified` / `passed`) | `1` negative verdict, `66` empty scope, `69` could not look |
 | Payload | every `check <verb>`, `verify schema-drift`, `verify codebase-drift`, `verify context-drift`, `check prohibition-enforcement` | stdout JSON, `.block` | only `69` (or an `error()`): the gate dispatch routes a non-zero status by `onError`, so a blocking verdict stays `0` |
 
-`phase uat-passed` exits `0` when `passed` is `true` and `1` when it is `false` with the JSON on stdout; a phase it cannot read is `error()` (exit `1`, stdout empty), so the two are told apart by whether stdout is empty. `verify commits` outside a git work tree answers `{"error":"Not a git repository"}` with `69`. `verify schema-drift` reads `files_modified` through the Frontmatter Module, so a YAML block sequence and CRLF line endings yield their files (#4562). `verify plan-structure` flags a `! grep -q 'LIT' f` negative gate whose literal also appears in the same task `<action>`, as it does for the positive form (#4541). To handle every status from a script see [Handle gate verb exit statuses](how-to/handle-gate-verb-exit-statuses.md).
+`phase uat-passed` exits `0` when `passed` is `true` and `1` when it is `false` with the JSON on stdout; a phase it cannot read is `error()` (exit `1`, stdout empty), so the two are told apart by whether stdout is empty. `verify commits` outside a Fossil checkout answers `{"error":"Not a Fossil checkout"}` with `69`. `verify schema-drift` reads `files_modified` through the Frontmatter Module, so a YAML block sequence and CRLF line endings yield their files (#4562). `verify plan-structure` flags a `! grep -q 'LIT' f` negative gate whose literal also appears in the same task `<action>`, as it does for the positive form (#4541). To handle every status from a script see [Handle gate verb exit statuses](how-to/handle-gate-verb-exit-statuses.md).
 
 ### `verify codebase-drift` (structural drift of the codebase map, #2003, #5134)
 
@@ -1196,7 +1196,7 @@ Compares the changes since `last_mapped_commit` against the codebase map in `.pl
 
 A rename counts its old path as `deleted` and its new path as an addition; a typechange counts as `modified`. For an added file the specific category (`migration`, then `route`, then `barrel`) wins over `new_dir`. Every element counts toward `workflow.drift_threshold`.
 
-**Skip reasons** (`skipped: true`, with `reason`): `no-structure-md` (no `STRUCTURE.md`), `cannot-read-structure-md` (`STRUCTURE.md` is not a regular file or is larger than 1 MiB), plus the existing git and baseline reasons. Any other document that is not a regular file or is larger than 1 MiB is unreadable: it is left out and listed in `documents_unreadable`.
+**Skip reasons** (`skipped: true`, with `reason`): `no-structure-md` (no `STRUCTURE.md`), `cannot-read-structure-md` (`STRUCTURE.md` is not a regular file or is larger than 1 MiB), plus the existing checkout (`not-a-checkout`) and baseline reasons. Any other document that is not a regular file or is larger than 1 MiB is unreadable: it is left out and listed in `documents_unreadable`.
 
 **Payload fields added by #5134:**
 
@@ -1728,13 +1728,13 @@ It moves every directory under `.planning/quick/` into `.planning/milestones/<ve
 
 **`milestone release-tags` (#5705)**
 
-Creates one annotated git tag per repository listed in `sub_repos`. `--map` points at a JSON file (at most 1 MiB) holding an array of at most 256 entries (`skip` entries count toward the limit): `{ "repo": "api", "tag": "v1.2.0", "ref": "HEAD", "message": "...", "skip": false }`. `repo` must be listed in `sub_repos` (a leading `./` and trailing `/` are ignored; absolute paths, `..` segments and backslash variants are rejected). `ref` defaults to `HEAD`; `message` defaults to the tag name; `skip: true` reports the repo as skipped without touching it.
+Creates one Fossil tag (`fossil tag add`; the message is stored as the tag's value) per checkout listed in `sub_repos`. `--map` points at a JSON file (at most 1 MiB) holding an array of at most 256 entries (`skip` entries count toward the limit): `{ "repo": "api", "tag": "v1.2.0", "ref": "HEAD", "message": "...", "skip": false }`. `repo` must be listed in `sub_repos` (a leading `./` and trailing `/` are ignored; absolute paths, `..` segments and backslash variants are rejected). `ref` names a check-in and defaults to the checked-out version (`current`); `message` defaults to the tag name; `skip: true` reports the repo as skipped without touching it.
 
-Every entry is validated before the first tag is written, so a predictable failure creates nothing anywhere. A tag that already exists at the requested commit is reported `already_tagged` (re-running the same map is safe); a tag at a different commit is a `tag_conflict` and is never overwritten. `--dry-run` runs the validation only and reports `would_create`. Nothing is pushed.
+Every entry is validated before the first tag is written, so a predictable failure creates nothing anywhere. A tag that already exists at the requested commit is reported `already_tagged` (re-running the same map is safe); a tag at a different check-in is a `tag_conflict` and is never moved or added to a second check-in. `--dry-run` runs the validation only and reports `would_create`. Nothing is synced.
 
 Tag creation is not transactional across repositories. If a write fails after earlier ones succeeded, the remaining repositories are still attempted, `created` lists every `repo:tag` already written, and the command exits non-zero; re-run the same map to retry only the failed ones.
 
-JSON result: `{ ok, phase, repos, created, errors }`. `phase` is `preflight` (validation failed), `dry_run` or `apply`. `repos` is keyed by repo path (`repo:tag` when one repo receives two tags); each value has `status` (`created`, `already_tagged`, `skipped`, `would_create`, `failed`, `error`) plus `tag`, `commit`, and on failure `reason`, `error`, `existing_commit`, `requested_commit`. Reason codes: `no_sub_repos`, `invalid_request`, `too_many_entries`, `repo_not_configured`, `repo_path_invalid`, `repo_missing`, `not_a_git_repo`, `tag_invalid`, `ref_unresolved`, `tag_conflict`, `duplicate_entry`, `git_timeout`, `tag_create_failed`.
+JSON result: `{ ok, phase, repos, created, errors }`. `phase` is `preflight` (validation failed), `dry_run` or `apply`. `repos` is keyed by repo path (`repo:tag` when one repo receives two tags); each value has `status` (`created`, `already_tagged`, `skipped`, `would_create`, `failed`, `error`) plus `tag`, `commit`, and on failure `reason`, `error`, `existing_commit`, `requested_commit`. Reason codes: `no_sub_repos`, `invalid_request`, `too_many_entries`, `repo_not_configured`, `repo_path_invalid`, `repo_missing`, `not_a_checkout`, `tag_invalid`, `ref_unresolved`, `tag_conflict`, `duplicate_entry`, `vcs_timeout`, `tag_create_failed`.
 
 ---
 
@@ -1874,7 +1874,7 @@ Prints project statistics as JSON; bare `stats` does the same, and `stats table`
 | `percent` | `phases_completed` as a percentage of `phases_total` |
 | `plan_percent` | `total_summaries` as a percentage of `total_plans` |
 | `requirements_total`, `requirements_complete` | Count of `- [x] **` and `- [ ] **` lines in REQUIREMENTS.md |
-| `git_commits`, `git_first_commit_date` | Commits reachable from `HEAD`, and the date of the root commit (`YYYY-MM-DD`) |
+| `git_commits`, `git_first_commit_date` | Check-ins in the Fossil repository's history up to the current check-in, and the date of the first check-in (`YYYY-MM-DD`); the field names are kept for compatibility |
 | `last_activity` | The last-activity line of STATE.md; `null` when absent |
 | `phase_scope` | `complete` when every phase was enumerated; any other value means the phase list could not be fully read |
 
@@ -1919,7 +1919,7 @@ The current runtime is resolved in this order: `GSD_RUNTIME`, `runtime` in the c
 | `--phase <n>`, `--plan <id>` | Identifiers recorded with the decision. |
 | `--force-isolation <mode>` | Override the resolved mode with context the resolver cannot see (for example a per-plan submodule check). A value outside the closed mode list is ignored. `none` clears the harness flag and `exec`. |
 | `--renew-held <ms>` | With `--force-isolation none`, marks the write as a dispatch following a held degrade and carries that decision's own `decidedAt`. |
-| `--cwd-target <path>` | The worktree path the orchestrator will run in. `exec` (the resolved `{ command, args, cwd }`) is returned only for `orchestrator-worktree`, and only when this is given. |
+| `--cwd-target <path>` | The executor checkout path the orchestrator will run in. `exec` (the resolved `{ command, args, cwd }`) is returned only for `orchestrator-worktree`, and only when this is given. |
 | `--prompt <text>` | Prompt bound into `exec` when `--cwd-target` is given. |
 | `--json` | Print the object above instead of the bare mode. |
 
@@ -2036,9 +2036,9 @@ gsd-tools commit-docs-guard enable
 gsd-tools commit-docs-guard disable
 ```
 
-`check-commit` inspects the staged files and, when `.planning/` files are staged, allows the commit only if `commit_docs` resolves to `true` (phase-level or project-level); otherwise it exits with an error that lists the files and how to unstage them. It prints `{ allowed: true, reason }` with `reason` one of `phase_commit_docs_true`, `commit_docs_enabled` or `no_planning_files_staged`; `--raw` prints `allowed`.
+`check-commit` inspects the files of the check-in and, when `.planning/` files are among them, allows the commit only if `commit_docs` resolves to `true` (phase-level or project-level); otherwise it exits with an error that lists the files and says to name only the other files (`fossil commit -m "<message>" <file>...`). Fossil has no staging index: inside the guard hook the file list comes from the commit description Fossil hands the hook (`%A`); run by hand, it judges every uncommitted change to a managed file. It prints `{ allowed: true, reason }` with `reason` one of `phase_commit_docs_true`, `commit_docs_enabled` or `no_planning_files_staged`; `--raw` prints `allowed`.
 
-`commit-docs-guard enable` installs a GSD-marked `pre-commit` hook and prints `{ enabled: true, action, path }` with `action` `written` or `already_enabled`. It refuses outside a git repository and when `core.hooksPath` is set (the hook would never run). `commit-docs-guard disable` removes that hook and prints `{ disabled: true, action, path }` with `action` `removed` or `noop`; it refuses to remove a `pre-commit` hook that does not carry the GSD marker.
+`commit-docs-guard enable` writes a GSD-marked guard script beside the repository file (`<repository>.gsd-commit-docs-guard.sh`), registers it as a Fossil `before-commit` hook (`fossil hook add`; other before-commit hooks keep running, Fossil runs every hook of a type in turn) and prints `{ enabled: true, action, path }` with `action` `written` or `already_enabled`. It refuses outside a Fossil checkout and refuses to overwrite a script at that path that does not carry the GSD marker. `commit-docs-guard disable` unregisters the hook, removes the script and prints `{ disabled: true, action, path }` with `action` `removed` or `noop`; it refuses to remove a script that does not carry the GSD marker.
 
 ### Workstreams
 
@@ -2070,7 +2070,7 @@ gsd-tools stamp-codebase-map [--files <names>]
 - **`skills-root <runtime>`** prints `{ "skills_root": "<path>" }`, the global skills directory of the runtime. An unregistered runtime id is an error, and a missing argument is a usage error.
 - **`update-context`** probes the runtime config directories for an installed GSD and prints `{ installedVersion, scope, runtime, gsdDir }`; `scope` is `LOCAL` or `GLOBAL`, and with no install found it prints version `0.0.0`, scope `UNKNOWN` and empty `runtime` and `gsdDir`. `--config-dir` names a preferred install directory, probed first, and `--runtime` names the preferred runtime.
 - **`normalize-test-command <command>`** prints the command rewritten to a one-shot form so a watch-mode runner cannot hang a verification gate: `vitest` becomes `vitest run`, `jest --watch` becomes `jest --watchAll=false`, a package-manager `test` script whose `package.json` runs vitest or jest in watch mode gets a `CI=true` prefix, and any other command is printed unchanged. `--cwd` locates `package.json`.
-- **`stamp-codebase-map`** stamps the codebase map documents under `.planning/codebase/` with the current `HEAD` commit and date. It never fails the caller: with no `.planning/codebase/`, outside a git repository or with no map documents it prints `{ stamped: [], commit: null, stamped_at: null, skipped: true, reason }`. `--files <names>` restricts the stamp to the named map documents; an unknown name or an empty value is skipped with a reason.
+- **`stamp-codebase-map`** stamps the codebase map documents under `.planning/codebase/` with the current check-in id and date. It never fails the caller: with no `.planning/codebase/`, outside a Fossil checkout or with no map documents it prints `{ stamped: [], commit: null, stamped_at: null, skipped: true, reason }`. `--files <names>` restricts the stamp to the named map documents; an unknown name or an empty value is skipped with a reason.
 
 ## Utility Commands
 
@@ -2198,14 +2198,14 @@ node gsd-tools.cjs audit-open acknowledge --category <category> --milestone <ver
 # Reverse-migrate a GSD-2 project into the current structure (backs `/gsd-import --from-gsd2`)
 node gsd-tools.cjs from-gsd2 [--path <dir>] [--force] [--dry-run]
 
-# Git commit with config checks
-node gsd-tools.cjs commit <message> [--files f1 f2] [--files-removed f3 dir/] [--amend] [--no-verify] [--respect-staged]
+# Fossil check-in with config checks (explicit file list; no staging index)
+node gsd-tools.cjs commit <message> [--files f1 f2] [--files-removed f3 dir/] [--amend] [--no-verify]
 ```
 
-> `--files-removed <paths>` (#4208): the caller-declared deletions. A `--files` entry that is missing on disk is skipped, never staged as a deletion (#2014) — so a moved file's old path cannot be recorded through `--files` at all, and the only form that recorded a move was a directory entry, which also commits any unrelated file sitting in that directory. Each `--files-removed` entry names a file, or a directory whose tracked-but-absent files are the removals; those paths are staged as deletions and join the commit pathspec. "Tracked" means in the index or in `HEAD`, so a deletion the caller already staged with `git rm` is committed too; "present" is the path itself (`lstat`), so a symlink counts as present even when its target is gone. A file entry that is still present on disk fails the commit closed (`reason: 'staging_failed'`); a path git never tracked is a no-op. Absence alone is not removal: an index entry that is absent from the worktree by design — a submodule gitlink, a skip-worktree (sparse-checkout) path, an assume-unchanged path, an unmerged entry, an intent-to-add (`git add -N`) entry — is never staged as a deletion; under a directory entry it is left alone like a present file, and named directly (by any spelling that resolves to it) it fails closed naming the state. On a staging failure the rollback puts back every index entry this call removed with its recorded mode and blob (`update-index --cacheinfo`), including on an unborn `HEAD` where `git reset` has nothing to restore from; like the addition-side reset it is best-effort — an index that cannot be written reports the staging error, not a clean rollback. `--files` keeps its skip-if-missing contract unchanged. A move is therefore `--files new/path --files-removed old/path`. GSD's own `close_phase_todos` step (`execute-phase.md`) uses exactly that form, naming each moved todo on both sides rather than passing the two directories: a directory entry would also commit an unrelated todo a concurrent session dropped into `pending/` or `completed/` while the phase was closing.
+> `--files-removed <paths>` (#4208): the caller-declared deletions. A `--files` entry that is missing on disk is skipped, never recorded as a deletion (#2014) — so a moved file's old path cannot be recorded through `--files` at all, and the only form that recorded a move was a directory entry, which also commits any unrelated file sitting in that directory. Each `--files-removed` entry names a file, or a directory whose managed-but-absent files are the removals; those paths are forgotten (`fossil forget`, the disk is untouched) and join the commit's file list. "Managed" means Fossil manages the path in this checkout; "present" is the path itself (`lstat`), so a symlink counts as present even when its target is gone. A file entry that is still present on disk fails the commit closed (`reason: 'staging_failed'`); a path Fossil never managed is a no-op, and a path added but never committed is only forgotten (history has nothing to delete). On a staging failure the paths this call added are forgotten again (best-effort) and the commit does not run; if the commit itself fails, the forgotten removals stay pending and are listed in `removals_pending`. `--files` keeps its skip-if-missing contract unchanged. A move is therefore `--files new/path --files-removed old/path`. GSD's own `close_phase_todos` step (`execute-phase.md`) uses exactly that form, naming each moved todo on both sides rather than passing the two directories: a directory entry would also commit an unrelated todo a concurrent session dropped into `pending/` or `completed/` while the phase was closing.
 
-> `--no-verify`: Skips pre-commit hooks. Used by parallel executor agents during wave-based execution to avoid build lock contention (e.g., cargo lock fights in Rust projects). The orchestrator runs hooks once after each wave completes. Do not use `--no-verify` during sequential execution — let hooks run normally.
-> `--files <paths>` **staging behaviour**: by default, `--files` runs `git add -- <path>` for each named file before committing. This overwrites any per-hunk staging set up via `git add -p`. Pass `--respect-staged` to skip the `git add` step and commit only what is already in the index within the requested pathspec. If nothing is staged within that scope, the command returns `{ committed: false, reason: 'nothing staged' }` without error. The trailing `-- <paths>` pathspec on the commit is applied under both modes, so files staged outside the `--files` scope are never included (#3061 invariant).
+> `--no-verify`: Skips Fossil's `before-commit` hooks for this check-in. Used by parallel executor agents during wave-based execution to avoid build lock contention (e.g., cargo lock fights in Rust projects). The orchestrator runs hooks once after each wave completes. Do not use `--no-verify` during sequential execution — let hooks run normally.
+> `--files <paths>` **file-list behaviour**: Fossil has no staging index, so there is no per-hunk staging to respect: a new file named in `--files` is put under management (`fossil add`) and the check-in names exactly the `--files` / `--files-removed` paths, so a change outside that scope is never included (#3061 invariant). With neither flag the scope is `.planning/` (files deleted under it are recorded as deletions). When nothing in the declared scope changed, the command returns `{ committed: false, reason: 'nothing_to_commit' }` without running Fossil, so a `before-commit` hook never fires for an empty check-in. `--amend`: Fossil cannot rewrite a check-in, so `--amend` records a **new** check-in of the named paths (reusing the checked-out version's comment when no message is given) and the result carries `amend: "new_checkin"`. Outside a Fossil checkout the commit is refused with `reason: "not_checkout"`.
 
 ```bash
 # Web search (requires Brave API key)
@@ -2218,38 +2218,38 @@ node gsd-tools.cjs websearch <query> [--limit N] [--freshness day|week|month]
 
 These verbs run as `node gsd-tools.cjs <verb>` (or `node gsd-tools.cjs query <verb>`); the [global flags](#command-flags-and-the-cli-surface-manifest) apply.
 
-### `select-revert-commits --range <git-range> (--phase <id> | --plan <id>)`
+### `select-revert-commits --range <from>[..<to>] (--phase <id> | --plan <id>)`
 
-Selects, from a git range, the commits that belong to one phase or one plan, for `/gsd-undo`. Exactly one of `--phase` and `--plan` is required, and `--range` is required and must not start with `-`; each failure is a usage error. The verb runs `git log --no-merges` over `--range` in the directory it was invoked from (not the main worktree) and reads each subject's declared scope: the `scope` of a `type(scope):` header, with a leading `fixup! ` or `squash! ` or a `Revert "…"` wrapper removed first. A subject with no scope, or no `type:` header, has no declared scope and is never selected.
+Selects, from a range of Fossil check-ins, the check-ins that belong to one phase or one plan, for `/gsd-undo`. Exactly one of `--phase` and `--plan` is required, and `--range` is required; `<from>` is included, `<to>` defaults to the checked-out version (`current`), and neither endpoint may start with `-` (Fossil has no end-of-options marker). Each failure is a usage error. The verb lists the check-ins in the range in the checkout it was invoked from (not the main checkout), leaves out merge check-ins, and reads the declared scope of each comment's first line: the `scope` of a `type(scope):` header, with a leading `fixup! ` or `squash! ` or a `Revert "…"` wrapper removed first. A subject with no scope, or no `type:` header, has no declared scope and is never selected.
 
 | Flag | Selects a commit when its declared scope is |
 |------|---------------------------------------------|
 | `--phase <id>` | the phase id, or starts with `<id>-` (so `3` selects `03` and `03-01`; an all-digit id is zero-padded first; a bracket-style id such as `PROJ-42` is used as given) |
 | `--plan <id>` | exactly the plan id, in the two-segment form `NN-MM` (`3-1` is padded to `03-01`). A three-segment id, or a bracket-style phase segment, is refused |
 
-Output: `{selected: [{sha, subject}], classified: [{sha, subject, parsedScope, matched}]}`, `classified` holding every commit in the range with its parsed scope. With `--raw` the output is one `<sha> <subject>` line per selected commit. A `git log` failure (an invalid range, or one that takes more than 15 seconds) is a usage error naming the range.
+Output: `{selected: [{sha, subject}], classified: [{sha, subject, parsedScope, matched}]}`, `classified` holding every check-in in the range with its parsed scope (`sha` is the full check-in id, SHA1 or SHA3). With `--raw` the output is one `<sha> <subject>` line per selected check-in. A range Fossil cannot list (an unknown check-in name, or a timeout) is a usage error naming the range.
 
 ```bash
-node gsd-tools.cjs select-revert-commits --range main..HEAD --plan 03-01
-node gsd-tools.cjs select-revert-commits --range HEAD~20..HEAD --phase 3 --raw
+node gsd-tools.cjs select-revert-commits --range trunk..current --plan 03-01
+node gsd-tools.cjs select-revert-commits --range a1b2c3d4 --phase 3 --raw
 ```
 
 ### `commit-to-subrepo "<message>" --files <path>...`
 
-Commits files in the sub-repositories listed in `sub_repos` of `.planning/config.json`, one commit per sub-repository. The message is required, `sub_repos` must be non-empty, and `--files` is required, each a usage error. Each path is assigned to the sub-repository whose name is the longest prefix of the path (`sub_repos: ["packages", "packages/core"]` sends `packages/core/x.ts` to `packages/core`); a path matching none is reported on stderr and listed in `unmatched`. Within each sub-repository the verb stages the named paths (relative to it) and commits only those, never the rest of the index. A path that fails to stage unstages what this call staged and records `staging_failed` (or `staging_timeout`) for that sub-repository.
+Commits files in the sub-repositories listed in `sub_repos` of `.planning/config.json`, one commit per sub-repository. The message is required, `sub_repos` must be non-empty, and `--files` is required, each a usage error. Each path is assigned to the sub-repository whose name is the longest prefix of the path (`sub_repos: ["packages", "packages/core"]` sends `packages/core/x.ts` to `packages/core`); a path matching none is reported on stderr and listed in `unmatched`. Within each sub-repository (a Fossil checkout) the verb puts each named path under management (`fossil add`, relative to it; a path missing on disk is recorded as a removal with `fossil forget`) and commits only the named paths. A path that fails to add undoes what this call added and records `staging_failed` (or `staging_timeout`) for that sub-repository.
 
 Output: `{committed, repos: {<repo>: {committed, hash, files, reason?, error?}}, unmatched?}`. `committed` is `true` when any sub-repository committed. A sub-repository that did not commit carries `reason`: `nothing_to_commit`, `staging_failed`, `staging_timeout`, `commit_timeout` or `error`. With `--raw` the output is `<repo>:<hash>` pairs, `skip` standing for a missing hash.
 
 ### `pr-subrepo "<message>" --repo <path> --branch <name>`
 
-Puts a sub-repository's tracked changes on a new branch and pushes it, ready for a pull request. The message, `--repo` and `--branch` are required; `--branch` must not start with `-`; `--repo` must resolve inside the project root (an escaping path is refused). The verb collects the tracked changes of the sub-repository (untracked files are excluded; a rename counts both paths), refuses when the branch already exists, creates the branch, stages exactly those files, commits them with the message, and runs `git push --set-upstream origin <branch>`. It does not open the pull request.
+Puts a sub-repository's uncommitted changes to managed files on a new Fossil branch and syncs it. The message, `--repo` and `--branch` are required; `--branch` must not start with `-`; `--repo` must resolve inside the project root (an escaping path is refused). The verb collects the changed managed files of the sub-repository checkout (unmanaged files are excluded; a deleted managed file is recorded as a removal with `fossil forget`), refuses when the branch already exists (open or closed, or when that cannot be checked), commits exactly those files onto the new branch (`fossil commit --branch`, so a failed commit leaves no branch behind) and runs `fossil sync`. Fossil has no pull requests; the verb keeps its historical name.
 
 | Result | Output |
 |--------|--------|
 | No tracked changes | `{ok: true, repo, branch, committed: false, reason: "nothing_to_commit", files: []}`; no branch is created |
-| Pushed | `{ok: true, repo, branch, committed: true, files, commit_hash, remote_url, remote_slug}`; `remote_slug` is the `owner/repo` of a GitHub `origin`, else `null` |
-| Staging or commit fails | The branch is deleted and the previous branch restored; the verb exits with an error |
-| Push fails | The error names the retry command; the local branch and its commit are kept |
+| Synced | `{ok: true, repo, branch, committed: true, files, commit_hash, remote_url, remote_slug}`; `remote_url` is the checkout's default remote (or `null`); `remote_slug` is always `null` (it only ever named a GitHub `origin`) |
+| Commit fails | No branch exists (Fossil creates it with the check-in); the verb exits with an error |
+| Sync fails | The error names the retry command (`fossil sync` in the sub-repository); the local branch and its check-in are kept |
 
 ### `quick-tasks-migrate`
 
@@ -2314,111 +2314,201 @@ single unwritable entry is reported and the remaining entries still restore.
 
 ---
 
-## Worktree Commands
+## Checkout Commands
 
-Diagnose and configure the worktree fork base used by Claude Code's `isolation="worktree"` executor dispatch. These commands address the branch-divergence condition described in [Fix the worktree base-mismatch (exit 42) error](how-to/fix-worktree-base-mismatch.md).
-
-```bash
-# Check whether the current HEAD has diverged from the worktree fork base.
-# Returns JSON: { shouldDegrade, reason, message, headSha, forkRef, forkSha }
-node gsd-tools.cjs worktree base-check
-
-# Same check, but against the fork base a worktree this host created was
-# actually observed to have (git rev-parse HEAD inside it, before any commit).
-node gsd-tools.cjs worktree base-check --observed-fork-base <sha>
-
-# Write worktree.baseRef:"head" into .claude/settings.local.json (no-clobber).
-# Returns JSON: { changed, skipped, previous, baseRef, file }
-node gsd-tools.cjs worktree set-baseref
-```
-
-**`worktree base-check`** reads `worktree.baseRef` from a three-layer cascade — `.claude/settings.local.json`, then `.claude/settings.json`, then the user/global `settings.json` under `CLAUDE_CONFIG_DIR` (or `~/.claude`) — and compares the current `HEAD` SHA against `origin/HEAD`. Project-level settings take precedence over the user/global layer, so a machine-wide `worktree.baseRef:"head"` set via `/config` is honored when no project override exists. The result names the settings layer that produced the value in `baseRefLayer` (`runtime-local`, `runtime-shared`, `runtime-user`, or `null` when `worktree.baseRef` is set nowhere); a layer whose `baseRef` is not a string is skipped. The layer is provenance only: it does not change `shouldDegrade` or `reason`. A settings layer that cannot be read or parsed is skipped, and the resolver now writes its one-time unusable-config warning to stderr for it; stdout and the verdict are unaffected. The `shouldDegrade` field is `true` when the execute-phase orchestrator will fall back to sequential execution. `--mode` declares who creates the isolated worktree (#3659): `harness-worktree` (the default — the runtime harness forks it) or `orchestrator-worktree` (GSD itself runs `git worktree add` with an explicit start-point). `worktree.baseRef:"head"` is honored by the orchestrator by construction and by the Claude Code harness as measured from all three settings layers (#4588; the #48 finding that the harness did not read the setting predates upstream claude-code#54940); Cursor, the other `harness-worktree` host, is unmeasured. With `"head"` set the check does not compare in either mode unless `--observed-fork-base` is given (below), with one further exception under `harness-worktree` and no observation: when a Claude Code `WorktreeCreate` hook is configured in any of the same three settings files, or one of them does not parse, the hook creates the agent worktree and Claude Code does not apply `worktree.baseRef` to it, so the check compares `HEAD` against `origin/HEAD` as if the setting were absent (#4588). The #4868 prior-worktree observation is **not** consulted on that path: a worktree sitting at `HEAD` records nothing about which creator made it, so one the plain harness left there before the hook was configured would read as evidence for the hook (#4881). Pass `--observed-fork-base` for a trusted verdict on a hook host. Hooks from managed policy settings, a `--settings` file, plugins, agent frontmatter or SDK registrations are not visible to the check; the exit-42 guard remains the backstop for those. `--observed-fork-base <sha>` supplies the fork base a worktree created for a dispatch was actually measured to have (`git rev-parse HEAD` inside it, before any commit — a full 40- or 64-hex sha, case-insensitive; abbreviations are refused because the comparison is exact); when given, it replaces the `origin/HEAD` inference as the fork side of the comparison and `"head"` no longer short-circuits — the verdict then reports a measurement, and a mismatch under `"head"` means the worktree was not forked from HEAD despite the setting. Invalid values for either flag fail closed with an error. Possible `reason` values:
-
-| `reason` | `shouldDegrade` | Meaning |
-|---|---|---|
-| `baseref-head-bypassed-by-hook` | `true` | `worktree.baseRef:"head"` is set under `harness-worktree` with no fork base observed, but a Claude Code `WorktreeCreate` hook is configured in one of the three settings files (or one of them does not parse, so a hook cannot be ruled out), and `HEAD` differs from the inferred fork base. The hook creates the agent worktree and Claude Code does not apply `worktree.baseRef` to it, so the setting is not trusted; `message` names the file (#4588). The #4868 prior-worktree observation does **not** lift it: a worktree sitting at `HEAD` carries no record of which creator left it there, so one the plain harness created before the hook was configured is indistinguishable from one the hook created (#4881). Only `--observed-fork-base` restores a trusted verdict here. The fallback comparison is not a measurement of the hook: when `HEAD` matches the inferred fork base the check does not degrade, and the exit-42 guard remains the backstop. `--observed-fork-base` gives a measured verdict |
-| `baseref-head` | `false` | `worktree.baseRef:"head"` is set and no fork base was observed (and, under `harness-worktree`, no `WorktreeCreate` hook was found in the settings files) — the fork base is the orchestrator HEAD in either mode (by construction under `orchestrator-worktree`; under `harness-worktree` as measured on Claude Code, #4588 — Cursor is unmeasured). The spawn-time `worktree-branch-check` exit-42 guard remains the backstop on a host that does not honor it |
-| `baseref-head-ignored-by-harness` | `true` | `worktree.baseRef:"head"` is set but the fork base passed via `--observed-fork-base` differs from HEAD — the worktree was not forked from HEAD despite the setting (in either mode), so the run degrades to sequential (#3659, #4588) |
-| `observed-fork-matches-head` | `false` | The fork base passed via `--observed-fork-base` equals HEAD (#4588) |
-| `fork-from-head-observed` | `false` | Under `harness-worktree` with no `--observed-fork-base`, a clean linked worktree under `.claude/worktrees/agent-*` sits at the current `HEAD` — positive evidence that this host's worktree creator forks from `HEAD` (#4868). Reached only when `"head"` is absent or not `"head"` — with the setting trusted the check returns `baseref-head` first, and under a `WorktreeCreate` hook with `"head"` set the observation is withheld rather than consulted, because it cannot be attributed to the hook (#4881). Cached per `HEAD` in `.gsd/harness-fork-probe.json`; a dirty worktree, one at another commit, none at all, or a git failure is inconclusive and falls through |
-| `head-matches-fork` | `false` | HEAD and the inferred fork base (`origin/HEAD`, or its symbolic-ref fallback such as `origin/next` — reported in `forkRef`) are the same commit |
-| `head-diverged-from-fork` | `true` | Branch is ahead of or diverged from the fork base — the inferred `origin/HEAD` (or its fallback), or the `--observed-fork-base` value when one was given (`forkRef: "observed"`) |
-| `fork-ref-unknown` | `true` | `origin/HEAD` could not be resolved |
-| `no-head` | `true` for exit 128, `false` for exit 0 with empty stdout | Exit 128 is git's definitive "no resolvable HEAD here" answer — not a git repository, or a repository with no commits; no harness worktree can be created, so the check degrades to sequential (#4734), with a `message` explaining why. Exit 0 with empty stdout is ambiguous (git completed without a definitive answer) and stays non-degrading (`headAbsenceVerified` distinguishes the two: `true` / `false`) |
-| `head-unresolvable` | `true` | `git rev-parse HEAD` did not return a definitive answer (timed out, `git` missing, or any other non-128 failure) — fails closed rather than being treated as `no-head` |
-
-**`worktree set-baseref`** applies a no-clobber write of `worktree.baseRef:"head"` to `.claude/settings.local.json`. If the file already contains an explicit `baseRef` value other than `"head"`, the existing value is preserved and `skipped:"explicit-other"` is returned. Malformed JSON causes an error rather than a silent overwrite. Both fresh installs and upgrades of GSD Core run this automatically when `workflow.use_worktrees` is enabled (the default); the command is also available for manual use — for example, to apply the setting when worktrees were toggled on after installation, or to re-apply it after a settings change.
-
-### Worktree creation
+Parallel executors run in separate Fossil checkouts — extra `fossil open`s of the one repository file — that GSD creates itself. Each executor checkout has its own branch `gsd/<plan>` (by default `gsd/<phase>-<plan>`), lives at `<main-parent>/.gsd-checkouts/<main-basename>/<plan>`, and holds a `.gsd-checkout.json` marker (`{"main": <abs root>, "branch", "plan"}`) naming the main checkout. Every `checkout` verb runs from the main checkout or from an executor checkout (the marker leads back to the main one) and prints JSON. Source: `src/checkout-safety.cts`, `src/checkout-base-ref.cts`.
 
 ```bash
-# Create an agent worktree and atomically record it in the wave cleanup manifest.
-# Returns JSON: { ok, reason, entry, manifest_path } (exit 0), or
-#   { ok:false, reason, hint } with a non-zero exit on a rejected/failed create.
-node gsd-tools.cjs worktree create \
-  --manifest <path> --agent-id <id> --path <worktree> --branch <branch> --base <sha> --root <dir> \
-  [--files "<space-separated declared paths>"]
+node gsd-tools.cjs checkout create --plan <id> [--path <dir>] [--branch gsd/<name>] [--base <checkin>] \
+  [--manifest <path> --agent-id <id> [--files "<paths>"] [--deletions "<paths>"]]
+node gsd-tools.cjs checkout merge (--branch <branch> | --plan <id> | --path <checkout>) [--into <branch>] [--phase <N>] [--message <text>]
+node gsd-tools.cjs checkout remove (--path <checkout> | --plan <id>) [--force] [--close-branch]
+node gsd-tools.cjs checkout list
+node gsd-tools.cjs checkout cleanup-wave --manifest <path> [--into <branch>] [--phase <N>]
+node gsd-tools.cjs checkout record-agent --manifest <path> --agent-id <id> --path <checkout> --branch <branch> --base <checkin> \
+  [--files "<paths>"] [--deletions "<paths>"]
+node gsd-tools.cjs checkout reap-orphans
+node gsd-tools.cjs checkout worker-record --path <checkout> --pid <pid> --plan <plan> --summary-path <path> [--log-file <path>] [--executor-runtime <runtime>]
+node gsd-tools.cjs checkout worker-status (--path <checkout> | --root <checkouts-dir>)
+node gsd-tools.cjs checkout worker-complete --path <checkout> --exit-code <n> [--note <text>]
+node gsd-tools.cjs checkout base-check [--mode <harness-worktree|orchestrator-worktree>] [--phase <N>] [--into <branch>] [--checkout <dir>]
 ```
 
-**`worktree create`** validates and records the manifest entry BEFORE running any git command, then runs `git worktree add` for the validated `{path, branch, base}`, and only on success finalizes the manifest write — a rejected entry or a failed `git worktree add` never leaves a partially-recorded manifest or an unmanifested worktree on disk. `--root` is **mandatory** (#3050): the fail-closed root-confinement check resolves `--path` and `--root` and rejects (`reason:"path_outside_root"`) unless `--path` resolves strictly inside `--root` — this closes a prior gap where an unconfined `--path` (no `--root` check at all) could point a spawned executor's worktree anywhere on the filesystem. Omitting `--root` fails closed with `reason:"root_required"` rather than silently skipping confinement. All other flags share `worktree record-agent`'s validation rules above (`--branch` namespace, non-empty/non-whitespace `--path`/`--branch`/`--base`, `--agent-id` required). It also accepts the same optional `--files` as `record-agent` (#2596). `--files`/`--deletions` values are whitespace-separated: a value containing a comma is rejected with `reason:"comma_joined_scope"` and a hint naming the space separator, before any git command runs and with nothing written (#6510).
+A missing required flag prints the verb's usage line and exits `2`; a refusal or failure prints `{ ok: false, reason, ... }` and exits `1`. "Could not tell" (Fossil did not answer) is always reported apart from "no" and never acts (#3050, #3911).
+
+### `checkout create`
+
+Opens the executor checkout for one plan. `--plan` is required and must match `^[A-Za-z0-9._-]+$`; `--branch` defaults to `gsd/<plan>` and must stay under `gsd/`; `--base` defaults to the main checkout's current check-in (`current`) and is resolved to a full id before anything is created; `--path` defaults to the placement above and must not contain a `..` segment or lie inside an existing checkout. No value may start with `-`. The branch must not exist yet (`branch_exists`). The checkout is created with a new branch and the marker; a failure after `fossil open` removes what the call made. Success prints `{ ok: true, reason: "created", checkout_path, branch, base, plan }`.
+
+With `--manifest`, the wave-manifest entry (see `record-agent`) is validated **before** any Fossil side effect and written after the checkout exists; if that write fails the new checkout is removed (`manifest_write_failed`), so a checkout never exists without its manifest entry. The result then also carries `entry` and `manifest_path`. `--files` / `--deletions` values are whitespace-separated: a token containing a comma is refused with `reason: "comma_joined_scope"` and a hint naming the space separator, with nothing created (#6510).
+
+### `checkout merge`
+
+In the main checkout, moves to the merge target, merges the executor branch and commits the merge (`fossil merge` + `fossil commit`). The branch comes from `--branch`, or from the marker of the checkout named by `--path` / `--plan`, and must be a `gsd/` branch. The merge target is `--into` when given; otherwise, under `vcs.branching_strategy: phase`, the phase branch (rendered from `vcs.phase_branch_template` for `--phase`, or the current branch when no phase is named); under `milestone`, the `vcs.milestone_branch_template` branch; otherwise the default branch (`vcs.base_branch`, else the repository's `main-branch` setting, else `trunk`). A target branch that does not exist yet is created from the default branch. `--message` replaces the default check-in comment `chore: merge executor checkout (<branch>)`.
+
+The merge is refused while the main checkout has uncommitted changes to managed files (`main_checkout_dirty`, or `main_state_unknown` when that could not be read): aborting a Fossil merge is `fossil revert`, which would discard them. A conflict (`merge_conflict`, with `conflicts`) or a failed merge or merge commit (`merge_failed`, `merge_commit_failed`) is reverted and reported; `halt: true` says the main checkout could not be confirmed clean afterwards. The merge and its commit run under a 2-minute budget, longer than the 10-second default of other Fossil calls, because `before-commit` hooks run during the merge commit. Success prints `{ ok: true, reason: "merged", checkin, branch, into, ... }`.
+
+### `checkout remove`
+
+Closes an executor checkout (`fossil close`) and deletes its directory. Refused for the main checkout (`refused_main_checkout`), for a checkout whose marker does not name this main checkout (`not_an_executor_checkout`), and, without `--force`, for one holding uncommitted or unmanaged work (`uncommitted_work`). A directory that is already gone has its stale checkout record forgotten instead (`stale_entry_forgotten`, or `already_gone`). With `--close-branch`, the checkout's branch is closed (`fossil branch close`; Fossil branches are closed, never deleted) once it is merged into the merge target or the default branch; the result reports `branch_closed` and, when it stayed open, `branch_close_detail`.
+
+### `checkout list`
+
+Prints `{ ok, main, placement_root, checkouts }`: every checkout the repository records, plus directories under the placement root it does not record. Each entry has `root`, `exists`, `main`, `listed` (false for an unrecorded directory), `branch` and `marker`.
+
+### `checkout reap-orphans`
+
+Reaps orphaned isolation state of the main checkout and never fails the workflow (exit `0`, kept entries counted on stderr): checkout records whose directory is confirmed gone (ENOENT) are forgotten; executor checkouts whose marker names this main checkout are removed only when older than the 5-minute race guard, with no running worker, clean, and merged into the merge target or the default branch; directories under the placement root with no checkout database are deleted only when empty. Anything else is kept with a reason (`too_fresh`, `worker_alive`, `uncommitted_work`, `branch_not_merged`, `could_not_tell`, `residue_holds_files`, ...). Prints `{ ok: true, reaped, entries, scan }`.
+
+### Worker lifecycle records
+
+`worker-record`, `worker-status` and `worker-complete` keep a durable launch/terminal record for a process-spawned executor as `<checkout>.worker.json`, beside the checkout (not inside it, so removing the checkout keeps the record), so a resumed session can tell who was dispatched, whether the process still runs, and whether it needs reconciliation (#4624). `worker-record` is refused while a record for the checkout says a live process is running.
 
 ### Wave-manifest recording
 
-The execute-phase orchestrator records each spawned executor's worktree identity into a wave cleanup manifest so the matching `cleanup-wave` reader can later merge and remove exactly those worktrees.
+The execute-phase orchestrator records each executor checkout in a wave manifest (`{"orchestrator_root": "...", "checkouts": []}`, or a bare array) so `cleanup-wave` later merges and removes exactly those checkouts. `checkout create --manifest` records the entry itself; `record-agent` appends one to an already-initialized manifest.
 
-```bash
-# Append a validated per-agent entry to the wave cleanup manifest.
-# Returns JSON: { ok, reason, entry, manifest_path } (exit 0), or
-#   { ok:false, reason, hint } with a non-zero exit on a rejected entry.
-node gsd-tools.cjs worktree record-agent \
-  --manifest <path> --agent-id <id> --path <worktree> --branch <branch> --base <sha> \
-  [--files "<space-separated declared paths>"]
-```
+**`checkout record-agent`** appends one `{agent_id, checkout_path, branch, expected_base}` entry, validating every field **at write time using the same rules the `cleanup-wave` reader enforces**: `--branch` must match the `gsd/` executor namespace, and `--agent-id`, `--path`, `--branch` and `--base` must be non-empty (values are trimmed). A missing or garbled field — or a duplicate `(checkout_path, branch)` the reader would dedup away — fails loudly with a recovery hint and a non-zero exit **without** writing. Prints `{ ok, reason, entry, manifest_path }`, or `{ ok: false, reason, hint }`. The same comma rejection as `checkout create` applies (#6510).
 
-**`worktree record-agent`** appends one `{agent_id, worktree_path, branch, expected_base}` entry to an already-initialized manifest, validating every field **at write time using the same rules the `cleanup-wave` reader enforces** — `--branch` must match the disposable `^(worktree-)?agent-[A-Za-z0-9._/-]+$` namespace (accepts both `agent-<id>` and legacy `worktree-agent-<id>`), and `--path`/`--branch`/`--base` must be non-empty. `--agent-id` is required (write-strict), even though the reader treats it as optional. A missing or garbled field — or a duplicate `(worktree_path, branch)` the reader would dedup away — fails loudly with a recovery hint and a non-zero exit **without** writing, instead of appending an under-populated or silently-dropped entry. Whitespace-only `--path`/`--base` are rejected (values are trimmed). The on-disk manifest shape is unchanged unless `--files` is supplied (see below); the reader still re-derives `allowed_bases`, and the orchestrator still initializes the empty `{orchestrator_root, worktrees: []}` shell inline before any agent is recorded. `--files`/`--deletions` values are whitespace-separated: a value containing a comma is rejected with `reason:"comma_joined_scope"` and a hint naming the space separator, and nothing is written (#6510).
+`--files` is optional (#2596). When supplied it records the plan's declared `files_modified` — the same whitespace-separated `PLAN_FILES` list the per-plan dispatch already builds — as an extra `files_modified` array on the entry, and `cleanup-wave` then reports any path the branch committed outside it. A blank or omitted `--files` writes no field, and the scope check is skipped for that entry: an unrecorded scope means *unknown*, never *declares nothing*. Values are compared against a diff, never opened as paths and never passed to a shell.
 
-`--files` is optional (#2596). When supplied it records the plan's declared `files_modified` — the same whitespace-separated `PLAN_FILES` list the per-plan worktree gate already builds — as an extra `files_modified` array on the entry, and `cleanup-wave` then reports any path the branch committed outside it. A blank or omitted `--files` writes no field at all, leaving the 4-field on-disk shape untouched, and the scope check is simply skipped for that entry: an unrecorded scope means *unknown*, never *declares nothing*. Values are compared against a diff, never opened as paths and never passed to a shell.
+`--deletions` is optional (#3003). When supplied it records the plan's declared `files_deleted` as a `declared_deletions` array on the entry, the opt-in the deletions guard reads (below). A blank or omitted `--deletions` writes no field and leaves the guard's unconditional block in force.
 
-`--deletions` is optional (#3003). When supplied it records the plan's declared `files_deleted` — built by the per-plan worktree gate exactly like `PLAN_FILES`, from the plan's own frontmatter — as a `declared_deletions` array on the entry. It is the opt-in the deletions guard reads (see below). A blank or omitted `--deletions` writes no field, leaving the on-disk shape untouched and the guard's original unconditional block in force. Like `--files`, values are compared against a diff and never opened or passed to a shell.
+### `checkout cleanup-wave`
+
+Moves the main checkout to the wave's merge target (`--into`, else the branching strategy's target for `--phase`, exactly as `checkout merge` resolves it; a missing phase or milestone branch is created from the default branch; a dirty main checkout is refused), then works through the manifest entries in order:
+
+1. **Identity** — the checkout at the entry's path is on the entry's branch (`branch_mismatch` otherwise). A checkout directory that is already gone is accepted only when its branch exists and the repository still records a checkout there; the entry then carries an `accepted_absent_checkout` warning.
+2. **Base** — the fork point of the branch (merge base with the current check-in) is the recorded `expected_base` (`base_mismatch` otherwise).
+3. **Deletions** (gate) and 4. **scope** (advisory), from one diff of the branch against its fork point.
+5. **SUMMARY rescue** — `.planning/**/*SUMMARY.md` files the executor left uncommitted are copied into the main checkout.
+6. **Dirty check** — any other uncommitted change in the executor checkout blocks the entry (`checkout_dirty`).
+7. **Merge** — as `checkout merge`.
+8. **Teardown** — the executor checkout is removed and its branch closed. A branch that fails to close leaves the entry at `status: "warning"`, `reason: "branch_close_failed"`.
+
+An entry's own problem blocks only that entry (`status: "blocked"`, with `reason` and `stderr`); the rest of the wave proceeds. A main checkout that cannot be confirmed clean after an aborted merge (or is dirty or unreadable) halts the wave and lists the remaining entries under `pending`. Prints `{ ok, into, plan, result: { ok, action, reason, entries, pending, warnings } }`; a merged entry has `status: "merged_removed"` and its merge `checkin`. Exits `1` when any entry did not merge cleanly.
 
 **Intentional deletions (gate, #3003)**
 
-`cleanup-wave` blocks the merge of any executor branch whose diff deletes a file — a net against a mass-deletion accident. A plan whose scope legitimately includes removing a file declares those paths in its `files_deleted` frontmatter, which reaches the entry as `declared_deletions`; the guard then blocks only the deletions **not** in that list.
+`cleanup-wave` blocks the merge of any executor branch whose diff deletes a file — a net against a mass-deletion accident. A plan whose scope legitimately includes removing a file declares those paths in its `files_deleted` frontmatter, which reaches the entry as `declared_deletions`; the guard then blocks only the deletions **not** in that list (`branch_contains_deletions`, naming them).
 
 | Branch deletes | Entry declares | Result |
 |---|---|---|
 | nothing | — | merges |
-| `tests/a.ts` | *(no field)* | **blocked** — unchanged pre-#3003 behavior |
+| `tests/a.ts` | *(no field)* | **blocked** |
 | `tests/a.ts` | `["tests/a.ts"]` | merges |
 | `tests/a.ts`, `src/b.ts` | `["tests/a.ts"]` | **blocked**, and the block detail names only `src/b.ts` |
 | `tests/a.ts` | `["tests"]` | **blocked** — a directory does not authorize its children |
 | `tests/a.ts` | `["*.ts"]` | **blocked** — globs are literal paths here, matching nothing |
 
-Matching is **exact after normalization**: git's C-quoting is decoded, backslashes become forward slashes, and a leading `./` and any trailing `/` are stripped — on both sides. The decode matters more than it looks: with `core.quotepath` at its git default, a path like `tests/é.ts` is reported as the literal `"tests/\303\251.ts"`, which would never compare equal to the plainly-declared path, so a correctly declared deletion of any non-ASCII path would block forever with nothing pointing at the encoding. It is deliberately neither a prefix nor a glob match — either would let one declaration authorize a whole set of deletions, which is the accident the guard exists to catch. A declared path that was not in fact deleted is inert. A blocked entry still isolates: the rest of the wave proceeds (#2852). If the deletion check itself fails the entry blocks on `deletion_check_failed` and is never filtered — a broken check is not an authorization.
+Matching is **exact after normalization**: backslashes become forward slashes, and a leading `./` and any trailing `/` are stripped — on both sides (Fossil prints paths unquoted, so there is no quoting to decode). It is deliberately neither a prefix nor a glob match — either would let one declaration authorize a whole set of deletions, which is the accident the guard exists to catch. A declared path that was not in fact deleted is inert. If the diff itself cannot be computed the entry blocks on `deletion_check_failed` — a broken check is not an authorization.
 
-A declared deletion is also treated as in-scope by the advisory below, so authorizing a removal does not then warn that the removed path was out of the declared scope. That is done by **subtracting** declared deletions from the advisory's findings, not by adding them to the declared scope it matches against — the advisory reads its scope list with prefix-and-glob semantics, so adding them would quietly give `declared_deletions` a second, wider matching rule than the table above, and `["*.md"]` would go from inert to silencing the advisory entirely. One field, one matching rule, on every surface. Subtraction also means the advisory's activation is unchanged: it still runs only when `files_modified` is recorded, so a plan that declares deletions alone stays as silent as it was before #3003.
+A declared deletion is also treated as in-scope by the advisory below, by **subtracting** declared deletions from the advisory's findings rather than adding them to the declared scope it matches against (the advisory reads its scope with prefix-and-glob semantics, which would quietly give `declared_deletions` a second, wider matching rule). The advisory still runs only when `files_modified` is recorded.
 
-One limit worth knowing, shared with `--files` and failing closed: a declared path containing a **space** cannot be expressed, because the flag value is whitespace-separated — such a path splits into fragments, matches nothing, and the entry blocks. Flag values are also read positionally and, apart from the documented comma rejection (#6510), never re-inspected for shape, so a malformed `--deletions --files src/a.ts` records the literal `--files` as the declaration; that is harmless (it is a path git never reports as deleted, so it authorizes nothing) and `--files` still resolves to `src/a.ts` on its own lookup.
+One limit, shared with `--files` and failing closed: a declared path containing a **space** cannot be expressed, because the flag value is whitespace-separated — such a path splits into fragments, matches nothing, and the entry blocks.
 
 **Scope conformance at merge (advisory, #2596)**
 
-When a manifest entry carries a declared `files_modified`, `cleanup-wave` compares the branch's actual committed diff (`HEAD...<branch>`) against it and appends one entry to the result's `warnings` array for every path outside the declared scope, with `code: "scope_out_of_declared"` and the offending `path`. If the diff itself cannot be computed the entry gets a single `code: "scope_check_unavailable"` warning instead, so an unknown result is never mistaken for a clean one. Warnings are also aggregated on the top-level `warnings` array, each tagged with its `branch`.
-
-This is advisory: it does not change `ok`, `reason`, the per-entry `status`, or the exit code, and the merge proceeds either way. Promotion to a hard gate would be a separate, disclosed change.
+When a manifest entry carries a declared `files_modified`, `cleanup-wave` compares the branch's committed diff against it and adds one warning per path outside the declared scope, with `code: "scope_out_of_declared"` and the offending `path`, to the entry's `warnings` and to the top-level `warnings` (each tagged with its `branch`). This is advisory: it does not change `ok`, `reason`, the per-entry `status` or the exit code.
 
 Two deliberate limits keep it from crying wolf. `.planning/**/*SUMMARY.md` paths are always exempt — the executor writes a SUMMARY by orchestration contract and no plan declares it. Glob patterns are matched by their literal prefix only, so `src/**/*.ts` covers everything under `src/`, and a pattern with no literal prefix (`*.md`) suppresses warnings for that entry rather than reporting every file.
 
-**Merge timeout and a killed merge's residue (#4721)**
+### `checkout base-check`
 
-The merge step is the one git call in `cleanup-wave` that runs the commit-family hooks (`pre-merge-commit`, `prepare-commit-msg`, `commit-msg`, `post-merge`), so it runs under its own budget — 10 minutes by default (`DEFAULT_MERGE_TIMEOUT_MS`; `deps.mergeTimeoutMs` for callers of the module) — rather than the 10-second timeout every other git call in the wave keeps. (`worktree add` runs `post-checkout` and every ref update runs `reference-transaction`; those are plumbing-cheap and stay on the default.) A repo whose pre-merge hook is a test-suite gate therefore merges instead of being killed mid-hook.
+Answers whether a parallel dispatch from the current checkout should degrade to sequential execution. Every executor checkout forks from the main checkout's current check-in and is merged back into the merge target (resolved as for `checkout merge`; `--phase` and `--into` feed it, and a target branch that does not exist yet is compared through the default branch), so parallel dispatch is safe only when that check-in **is** the target's tip. Both `--mode` values are checked alike — only GSD creates Fossil checkouts; an invalid `--mode` fails closed with an error. Prints `{ shouldDegrade, reason, message, headId, trunkRef, targetSource, trunkId, behind, headAbsenceVerified }`:
 
-When the merge does exceed its budget the entry blocks on `reason: "merge_timed_out"`, and its `stderr` names the budget, says the hook may still be running, and labels whatever the hook had printed as output before the kill — instead of the old `merge_failed`, which carried that partial output as though it were git's own error. `merge_failed` is otherwise unchanged — a merge git refused, one that conflicted, or one killed by a signal from outside (which the seam reports with the signal, not as a timeout; that case still takes the restore below).
+| `reason` | `shouldDegrade` | Meaning |
+|---|---|---|
+| `head-matches-trunk` | `false` | The current check-in is the merge target's tip |
+| `head-behind-trunk` | `true` | The current check-in is an ancestor of the tip; `behind` counts the missing check-ins. Fix: `fossil update <target>` |
+| `head-off-trunk` | `true` | The current check-in is ahead of, and not on, the target |
+| `head-diverged-from-trunk` | `true` | The current check-in and the target have diverged |
+| `no-head` | `true` | The directory is not inside a Fossil checkout (`headAbsenceVerified: true`) |
+| `head-unresolvable` | `true` | Fossil did not answer for the current check-in — fails closed |
+| `trunk-unresolvable` | `true` | Fossil did not answer for the target's tip — fails closed |
+| `target-unresolvable` | `true` | The merge target cannot be named (for example, a phase not found, or a milestone with no version) |
 
-A merge killed while its hook runs has already staged the merged tree into the primary checkout's index but never wrote `MERGE_HEAD`, so `git merge --abort` finds nothing and the mid-merge check (#2852) reads the primary as clean. Left there, a plain `git commit` from the primary would squash the executor's history into a single-parent commit. After a merge that was **killed** — at its budget, or by a signal from outside — and only then, `cleanup-wave` reads the index, runs `git reset --merge` (which restores exactly the paths the merge staged and keeps unrelated unstaged edits), and re-reads it. Each restored path is reported as a `code: "merge_residue_restored"` warning and the wave continues. If the index is still dirty afterwards, or cannot be read at all, each remaining path (or a single `path: null` when the read itself failed) is reported as `code: "merge_residue_left_staged"` and the remaining entries are moved to `pending` — the same repo-level halt an unfinished merge triggers, because every later merge would run against that dirty index.
+With `--checkout <dir>` it instead reports how far the merge target has moved since that executor checkout forked: `{ ok, reason, indeterminate, root, branch, trunkRef, trunkId, forkPoint, behind, drifted, detail }`, with `reason` `ok`, `not-a-checkout`, `not-an-executor-checkout` (no marker) or `unresolvable`. See [Fix the worktree base-mismatch (exit 42) error](how-to/fix-worktree-base-mismatch.md).
 
-The kill gate is what makes the staged set attributable to the merge. A merge git *refuses* (`error: Your local changes to the following files would be overwritten by merge`) is the immediate exit a pre-existing dirty index earns, and it leaves that index untouched; on that path nothing is read or reset, because anything staged is your own work. The one exception is `merge.autoStash`: git then parks your staged work in `MERGE_AUTOSTASH` and starts anyway, and a merge killed before `MERGE_HEAD` exists never re-applies it. `git reset --merge` moves that autostash into the stash list, and `cleanup-wave` then runs `git stash pop --index` to put it back with its staged state intact. If the pop fails, or the autostash state could not be determined, the entry carries a `code: "merge_autostash_unrestored"` warning (`path: null`) and your work stays in `git stash list`; the index is then re-read, and the wave continues only if it is clean — a pop that left conflict entries behind halts the remaining entries as `merge_residue_left_staged`, since the next merge would fail on unmerged files. A kill that lands once `MERGE_HEAD` exists (inside `commit-msg`, say) is the ordinary abort path: `git merge --abort` restores the tree and re-applies an autostash itself — unstaged, as git does for any aborted autostashed merge — and the residue step finds nothing to do.
+## VCS Commands
 
-Known limit: the kill terminates `git`, not the hook process it spawned. A hook that keeps running and itself stages files after the wave has verified the index clean can re-dirty the primary; the `merge_timed_out` detail says so, and a hook that takes minutes belongs under a larger `mergeTimeoutMs`, not under this recovery.
+`gsd-tools vcs <op>` exposes GSD's Fossil operations to prompts, so workflow text never spells out raw `fossil` argv. Every operation runs in the **invoking** checkout (an executor in its own checkout sees its own branch and files); relative file arguments are relative to it. Success prints `{ ok: true, ... }` and exits `0`; with `--raw` it prints the bare value (an id, a path, one item per line, or `true` / `false`). Failure prints `{ ok: false, op, reason, indeterminate }` plus a `[gsd] vcs.<op>:` line on stderr and exits `1`; `indeterminate` is `true` when Fossil could not answer (#3911). The questions `is-clean` and `is-ancestor` answer in the payload and exit `0` either way. Check-in ids are full SHA1 or SHA3 hashes; never assume a length. Source: `src/vcs-cli.cts`.
+
+| Operation | Flags / operands | Payload |
+|---|---|---|
+| `vcs root` | — | `root`: the checkout root |
+| `vcs prefix` | — | `prefix`: the invoking directory relative to the checkout root |
+| `vcs head` | — | `head`: the current check-in id |
+| `vcs branch` | — | `branch`: the current branch |
+| `vcs default-branch` | `[--is-protected <branch>]` | `branch`: the branch work merges into (`vcs.base_branch`, else the repository's `main-branch` setting, else `trunk`); with `--is-protected`, `{ branch, is_protected }` from `vcs.protected_branches`, failing closed |
+| `vcs resolve` | `<checkin-name>` | `{ name, id }` |
+| `vcs status` | — | `{ clean, files: [{ status, path }] }` (`--raw`: `STATUS path` lines; `EXTRA` is an unmanaged file) |
+| `vcs changed` | — | `files`: changed managed files |
+| `vcs untracked` | — | `files`: unmanaged, non-ignored files |
+| `vcs tracked` | — | `files`: managed files |
+| `vcs is-clean` | — | `clean` |
+| `vcs add` | `--files <path>...` | `added` |
+| `vcs commit` | `--files <path>... --message <text> [--add-new] [--remove <path>...] [--user <login>] [--branch <name>] [--allow-empty] [--no-verify]` | `{ id, files }`: commits exactly the named paths; `--add-new` runs `fossil add` on them first, `--remove` forgets paths and records them as removals, `--branch` starts a new branch with the check-in, `--no-verify` skips `before-commit` hooks |
+| `vcs commit-merge` | `--message <text> [--user <login>] [--no-verify]` | `id`: commits a pending merge or backout as one unit |
+| `vcs revert` | `--files <path>...` \| `--all` | `reverted`: discards uncommitted changes |
+| `vcs stash` | `--message <text>` | `stashed` (`fossil stash save`) |
+| `vcs update` | `<checkin-or-branch>` | `{ to, head }` (`fossil update`) |
+| `vcs diff` | `--from <checkin> [--to <checkin>] [--name-only] [--files <path>...]` | `diff` text, or with `--name-only` the changed `files`; `--to` defaults to `current` |
+| `vcs log` | `[--limit <n>] [--branch <name>]` | `entries` of the timeline (default 20) |
+| `vcs range` | `--from <checkin> [--to <checkin>]` | `entries`: the check-ins in the range |
+| `vcs files` | `<checkin>...` | `{ checkins, files }`: files those check-ins touched |
+| `vcs merge-base` | `<a> <b>` | `base` |
+| `vcs is-ancestor` | `<ancestor> <descendant>` | `is_ancestor` |
+| `vcs count` | `<from> <to>` | `count` of check-ins between them |
+| `vcs tag` | `<name> [<checkin>] [--message <text>]` | `{ tag, id }`: adds a tag (default: `current`); refused when the tag already exists |
+| `vcs ignore-local` | `<glob>` | `glob`: adds the glob to the repository's local, unversioned `ignore-glob` setting (Fossil's counterpart of git's `.git/info/exclude`) |
+| `vcs sync` | — | `synced` (`fossil sync` with the default remote) |
+| `vcs init-project` | `[--name <name>] [--repo-dir <dir> \| --repository <file.fossil>] [--ignore-git] [--use-existing] [--ignore <glob>...]` | Gives the invoking directory a Fossil checkout when it has none (used by `/gsd-new-project` and `/gsd-onboard`). `action` is `created` (`fossil init` + `fossil open`; the repository file goes beside the project as `<parent>/<name>.fossil` unless `--repo-dir` or `--repository` says otherwise), `existing` (already a checkout root; machine-local ignore globs are re-applied), `nested` (inside another checkout; nothing created), `git_project` (`.git` present: nothing created, and `migration_hint` carries the `fossil import --git` command for you to run; `--ignore-git` starts an empty repository instead), `repository_exists` (the target repository file exists; `--use-existing` opens it, `action: "opened"`) |
+
+`gsd-tools git base-branch [--is-protected <branch>]` is kept as a legacy alias of `vcs default-branch` (plain-text output). See [Migrate a git project to Fossil](migration/git-to-fossil.md) for existing git projects.
+
+## Planning Wiki Commands
+
+With `planning.store: "wiki"` the project's planning docs live in the Fossil wiki, which is the source of truth: `.planning/<path>.md` maps to the page `GSD/<path>` (mimetype `text/x-markdown`), and `GSD/Index` is a generated table of contents, regenerated on every push that changed a page. `.planning/` becomes a local mirror excluded from the checkout through `ignore-glob` (glob `.planning`), so planning docs are not committed. Always local: `config.json`, machine-local state (locks, sessions, claims, the active-workstream pointer), dot-files, and the caches under `graphs/`, `intel/`, `sessions/`, `locks/`, `cache/`, `tmp/`, `autopause/`, `checkouts/`, `worktrees/` and `metrics/`. With `planning.store` unset, the store is on once `pull` or `import` created the mirror index (`.planning/.wiki-index.json`), else off; new Fossil projects set `"wiki"`, existing projects stay on `"files"` until `planning import`. Source: `src/planning-store-wiki.cts`.
+
+```bash
+node gsd-tools.cjs planning pull
+node gsd-tools.cjs planning push [--check] [--path <.planning-relative path>]...
+node gsd-tools.cjs planning import [--force]
+node gsd-tools.cjs planning status
+node gsd-tools.cjs planning attach (--branch <name> | --tag <name>)
+```
+
+- **`pull`** fills the mirror from the wiki and records each page's version in the mirror index. It never overwrites a local edit that was not pushed: an edit whose page is unchanged is listed in `local_changes` (push it), one whose page also moved in `conflicts` (decide). Prints `{ ok, pulled, unchanged, conflicts, local_changes, removed, errors, ignore_glob }`. GSD runs it at session start and resume and at workflow start.
+- **`push`** writes changed mirror files to their pages. A page that changed since this mirror last pulled it is refused, never overwritten (`stale`). `--path` (repeatable) limits the push to those files. `--check` writes nothing and lists in `drift` every path where mirror and wiki differ; the workflow gates call it and stop on a non-zero exit. Prints `{ ok, check, pushed, removed, unchanged, stale, drift, errors, index_regenerated }`. The `gsd-planning-wiki-sync` PostToolUse hook pushes each Write/Edit under `.planning/` as it happens.
+- **`import`** uploads an existing `.planning/` tree once and turns the store on: it writes `planning.store: "wiki"`, the mirror index and the `ignore-glob` entry, and regenerates `GSD/Index`. A page that already exists with different text is a conflict unless `--force` overwrites it. Prints `{ ok, created, updated, unchanged, conflicts, errors, ignore_glob }`.
+- **`status`** prints `{ ok, mode, configured, index_present, in_sync, modified, local_only, remote_changed, remote_only, errors }`.
+- **`attach`** writes the generated page `branch/<name>` or `tag/<name>`, which Fossil shows beside that branch or tag. A `gsd/<phase>-<plan>` branch page links the plan's PLAN, SUMMARY and phase VERIFICATION pages; a tag page links the pages naming the tag plus `MILESTONES.md` and `ROADMAP.md`, with the milestone summary inlined when one exists.
+
+On a project that does not use the wiki store, `pull`, `push` and `attach` succeed with `{ skipped: true, reason: "store_files" }`; outside a Fossil checkout every subcommand reports `reason: "not_a_checkout"` (`status` reports `mode: "files"`). A usage error exits `2`; any other failure exits `1`.
+
+## Ticket Commands
+
+Fossil tickets follow a versioned GSD schema (templates under `gsd-core/templates/fossil-tickets/v<N>/`): extra `gsd_*` columns (scope, kind, category, milestone, phase, plan, parent, wiki page, branch, check-in), the status set `Open`, `Planned`, `In Progress`, `Blocked`, `Review`, `Verified`, `Closed`, `Deferred`, an assignee list that includes `clanker` (the agent's work queue, `tickets.agent_assignee`), the ticket page scripts and the `GSD:`-prefixed reports. Tickets own status and assignment; wiki pages own content. `/gsd-tickets` is the interactive front end; the guidelines are in `gsd-core/references/ticketing.md`. Source: `src/fossil-tickets.cts`.
+
+```bash
+node gsd-tools.cjs tickets check
+node gsd-tools.cjs tickets apply [--force]
+node gsd-tools.cjs tickets migrate [--user <login> | --as-agent]
+node gsd-tools.cjs tickets new --title <text> --kind <kind> [--status <s>] [--assign <user>] [--scope <s>] [--category <c>] [--milestone <m>] [--phase <p>] [--plan <p>] [--parent <uuid>] [--wiki <page>] [--branch <b>] [--checkin <id>] [--type <t>] [--priority <p>] [--field name=value]... [--comment <markdown>] [--user <login> | --as-agent]
+node gsd-tools.cjs tickets set <uuid> [--title <text>] [--kind <kind>] [--status <s>] [--assign <user>] [--scope <s>] [--category <c>] [--milestone <m>] [--phase <p>] [--plan <p>] [--parent <uuid>] [--wiki <page>] [--branch <b>] [--checkin <id>] [--type <t>] [--priority <p>] [--field name=value]... [--comment <markdown>] [--user <login> | --as-agent]
+node gsd-tools.cjs tickets list [--status <s>]... [--open] [--assign <user>] [--kind <k>] [--scope <s>] [--milestone <m>] [--phase <p>] [--plan <p>] [--parent <uuid>] [--limit <n>]
+node gsd-tools.cjs tickets queue [--limit <n>]
+```
+
+- **`check`** compares the repository's ticket configuration with the templates and lists `drift` (schema not installed, outdated or newer than this GSD, changed page scripts, assignee or category lists, missing columns, missing or modified reports, a missing `clanker` user or capabilities, a `tickets.schema_version` that disagrees with the repository) with the actions that fix it (`apply` or `migrate`). It changes nothing.
+- **`apply`** installs the current schema (`fossil configuration import`), refreshes the assignee list and creates the agent user. On a repository with an older installed schema it refuses (`outdated_use_migrate`); `--force` reinstalls without the data steps.
+- **`migrate`** runs the migration steps from the installed schema version to the newest, converting existing tickets.
+- **`new`** and **`set`** fill the ticket fields from flags: `--title`, `--status`, `--assign`, `--kind`, `--scope`, `--category`, `--milestone`, `--phase`, `--plan`, `--parent` (a ticket uuid), `--wiki`, `--branch`, `--checkin`, `--type`, `--priority`, and repeatable `--field name=value` for any other column. Status, kind, scope, category and assignee are validated against the installed schema and config. `new` requires `--title` and `--kind`, and defaults status `Open`, scope (`external` for kind `external`, else `gsd`) and assignee `unassigned`. On `set`, `--comment` is appended as a remark.
+- **`list`** prints `{ ok, count, tickets }`, oldest first; `--open` keeps the active statuses only (not `Verified`, `Closed` or `Deferred`).
+- **`queue`** is the agent's work queue: open tickets assigned to `tickets.agent_assignee` (default `clanker`), oldest first. `/gsd-next` and `/gsd-progress` read it.
+
+`--as-agent` records the change as the agent user; `--user` names another login. `apply` and `migrate` record the installed version as `tickets.schema_version` in `.planning/config.json` when that file exists (`config_recorded`). A usage error exits `2`; any other failure exits `1`.
 
 ---
 
@@ -2549,7 +2639,11 @@ Prints, as plain text, the project instruction file a runtime reads: `.claude/CL
 | Context Predicates | `lib/context-predicates.cjs` | `CONTEXT.md` predicate fact-store parser/selector (ADR-1671, #2928) — backs `query context-predicates` and `scripts/gen-context-index.cjs`'s `docs/CONTEXT-INDEX.json` drift guard |
 | Capability State | `lib/capability-state.cjs` | Capability-state resolver — composes install profile, surface, and config into per-capability `enabled`/`active` view |
 | Capability Writer | `lib/capability-writer.cjs` | Capability-state writer (ADR-1213) — write-side inverse; projects `--on`/`--off`/`--gate` onto surface + config substrates then re-resolves |
-| Worktree Base Ref | `lib/worktree-base-ref.cjs` | Worktree fork-base detection and `worktree base-check` / `set-baseref` commands (#683) |
+| Checkout Safety | `lib/checkout-safety.cjs` | Executor checkout lifecycle — `checkout create` / `merge` / `remove` / `list` / `cleanup-wave` / `record-agent` / `reap-orphans` / `worker-*` |
+| Checkout Base Ref | `lib/checkout-base-ref.cjs` | Executor-checkout base drift detection and `checkout base-check` (#683) |
+| VCS | `lib/vcs.cjs`, `lib/vcs-cli.cjs` | Every Fossil call (one module); `vcs <op>` exposes the operations to prompts |
+| Planning wiki store | `lib/planning-store-wiki.cjs` | Planning docs in the Fossil wiki — `planning pull` / `push` / `import` / `status` / `attach` |
+| Fossil tickets | `lib/fossil-tickets.cjs` | The versioned GSD ticket schema — `tickets check` / `apply` / `migrate` / `new` / `set` / `list` / `queue` |
 
 ---
 
@@ -2568,7 +2662,7 @@ Slugs are validated against `[a-zA-Z0-9_-]+`; empty or path-containing slugs are
 
 ## Secret Handling
 
-API keys configured via `/gsd-settings` (`brave_search`, `firecrawl`, `exa_search`) are written plaintext to `.planning/config.json` but are masked (`****<last-4>`) in every `config-set` / `config-get` output, confirmation table, and interactive prompt. See `gsd-core/bin/lib/secrets.cjs` for the masking implementation. The `config.json` file itself is the security boundary — protect it with filesystem permissions and keep it out of git (`.planning/` is gitignored by default).
+API keys configured via `/gsd-settings` (`brave_search`, `firecrawl`, `exa_search`) are written plaintext to `.planning/config.json` but are masked (`****<last-4>`) in every `config-set` / `config-get` output, confirmation table, and interactive prompt. See `gsd-core/bin/lib/secrets.cjs` for the masking implementation. The `config.json` file itself is the security boundary — protect it with filesystem permissions and keep it out of the repository (`config.json` is always local: the wiki planning store never uploads it, and with `planning.store: "wiki"` the whole `.planning/` mirror is excluded through `ignore-glob`).
 
 ---
 
@@ -2578,4 +2672,5 @@ API keys configured via `/gsd-settings` (`brave_search`, `firecrawl`, `exa_searc
 - [Configuration](CONFIGURATION.md)
 - [Architecture](ARCHITECTURE.md)
 - [Fix the worktree base-mismatch (exit 42) error](how-to/fix-worktree-base-mismatch.md)
+- [Migrate a git project to Fossil](migration/git-to-fossil.md)
 - [docs index](README.md)

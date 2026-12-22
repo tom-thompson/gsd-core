@@ -702,7 +702,7 @@ describe('#6530 the quick workflow\'s resume path (bash, stub gsd_run)', { skip:
     const log = path.join(work, 'argv.log');
     fs.writeFileSync(log, ''); // each run starts with an empty argv log
     const script = [
-      `gsd_run() { printf '%s${US}' "$@" >> "$ARGV_LOG"; printf '${RS}' >> "$ARGV_LOG"; if [ "$1 $2" = "query init.quick" ]; then printf %s "$STUB_INIT"; fi; }`,
+      `gsd_run() { printf '%s${US}' "$@" >> "$ARGV_LOG"; printf '${RS}' >> "$ARGV_LOG"; if [ "$1 $2" = "query init.quick" ]; then printf %s "$STUB_INIT"; fi; if [ "$1 $2" = "vcs branch" ]; then git branch --show-current 2>/dev/null; fi; }`, // vcs branch: the fixture's branch stands in for the checkout's
       ...preamble,
       ...lines,
       probe,

@@ -3,8 +3,8 @@
  * returns a `GateResult`; the command router formats it. Imports no io module and performs no direct
  * console/stdout/stderr write (ESLint-enforced).
  *
- * The `drift` capability's gate at `execute:wave:post`. It diffs the repository's HEAD against the
- * commit `.planning/codebase/STRUCTURE.md` was last mapped at (`last_mapped_commit`, stamped by
+ * The `drift` capability's gate at `execute:wave:post`. It diffs the checkout's current check-in against
+ * the check-in `.planning/codebase/STRUCTURE.md` was last mapped at (`last_mapped_commit`, stamped by
  * `stamp-codebase-map`) and reports structural change the map does not describe (`detectDrift`,
  * `drift.cjs`). Non-blocking unless the drift crosses the configured threshold (`block` = the drift
  * library's `actionRequired`).
@@ -22,7 +22,7 @@ import path from 'node:path';
 import { gateVerdict, gateUnreadable } from './gate-verdict.cjs';
 import type { GateResult } from './gate-verdict.cjs';
 import { readWorkflowConfigValue } from './gate-config.cjs';
-import { execGit } from './shell-command-projection.cjs';
+import * as vcs from './vcs.cjs';
 import { resolveRuntime } from './runtime-slash.cjs';
 import { requireProjectContext } from './project-context.cjs';
 import type { ProjectContext } from './project-context.cjs';
@@ -30,8 +30,6 @@ import type { ProjectContext } from './project-context.cjs';
 export type { ProjectContext };
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- planning-workspace.cjs is an export= CommonJS module
 import planningWorkspace = require('./planning-workspace.cjs');
-// eslint-disable-next-line @typescript-eslint/no-require-imports -- worktree-safety.cjs is an export= CommonJS module
-import worktreeSafetyMod = require('./worktree-safety.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- onboard-projection.cjs is an export= CommonJS module
 import onboardProjectionMod = require('./onboard-projection.cjs');
 // drift.cjs is a pure library that imports no gate or verify module, so it is loaded at the top.
@@ -40,16 +38,14 @@ import driftModule = require('./drift.cjs');
 const drift = driftModule as unknown as Record<string, unknown>;
 
 /**
- * A mapped-commit stamp must be a hex object id (abbreviated to at least 7, or a full SHA-1 / SHA-256
- * id) before git sees it. A ref name (`HEAD`), a shorter abbreviation and an option-shaped value
- * (`--batch`) are not baselines: each is routed to `unresolvable-mapped-commit`, so no stamp can reach
- * `git cat-file` / `git diff` as anything but an object id.
+ * A mapped-commit stamp must be a hex artifact id (abbreviated to at least 7, or a full SHA1 / SHA3
+ * hash) before fossil sees it. A symbolic name (`current`, `trunk`), a shorter abbreviation and an
+ * option-shaped value (`--batch`) are not baselines: each is routed to `unresolvable-mapped-commit`,
+ * so no stamp can reach `fossil whatis` / `fossil diff` as anything but a hash.
  */
 const HEX_OBJECT_ID_RE = /^[0-9a-f]{7,64}$/i;
 
 const { planningDir, planningRoot } = planningWorkspace;
-// Single owner of git C-quoted-path decoding (see #4081 note at the --name-status parse loop).
-const { decodeGitQuotedPath } = worktreeSafetyMod;
 const { REQUIRED_CODEBASE_MAP_FILES } = onboardProjectionMod;
 
 /**
@@ -91,8 +87,8 @@ function unreadable(reason: string, extra: Record<string, unknown> = {}): GateRe
 }
 
 function runCodebaseDriftGate(ctx: ProjectContext): GateResult {
-  // ADR-4908 §3: git runs in the worktree root; `.planning` and config resolve from the project root.
-  const gitCwd = ctx.worktreeRoot;
+  // ADR-4908 §3: fossil runs in the checkout the process is in; `.planning` and config resolve from the project root.
+  const vcsCwd = ctx.worktreeRoot;
   const projectRoot = ctx.projectRoot;
   const codebaseDir = path.join(planningDir(ctx), 'codebase');
   const structurePath = path.join(codebaseDir, 'STRUCTURE.md');
@@ -109,100 +105,60 @@ function runCodebaseDriftGate(ctx: ProjectContext): GateResult {
 
   const lastMapped = (drift['readMappedCommit'] as (p: string) => string | null)(structurePath);
 
-  const revProbe = execGit(['rev-parse', 'HEAD'], { cwd: gitCwd }) as unknown as { exitCode: number; stdout: string };
-  if (revProbe.exitCode !== 0) {
-    return skipped('not-a-git-repo');
+  const headProbe = vcs.headId(vcsCwd);
+  if (!headProbe.ok) {
+    return skipped('not-a-checkout');
   }
+  const head = headProbe.value;
 
-  // #3418: an absent or unresolvable baseline means NO COMPARISON IS POSSIBLE.
-  // It is neither zero drift nor total drift, and reporting it as either is a
-  // lie the consumer cannot detect. The former fallback diffed HEAD against
-  // the empty tree, so every tracked file read as newly added and the gate
-  // reported maximum drift identically on every run -- which made a genuinely
-  // stale map indistinguishable from a fresh one, and let `spawn_mapper` fire
-  // a whole-repo remap while presenting itself as an incremental one.
+  // #3418: an absent or unresolvable baseline means NO COMPARISON IS POSSIBLE. It is neither zero
+  // drift nor total drift: diffing against an empty baseline read every file as added and reported
+  // maximum drift on every run, so a stale map looked the same as a fresh one.
   if (!lastMapped) {
     return skipped('no-mapped-commit', { last_mapped_commit: null });
   }
-  // A stamp that is not a hex object id is not a baseline (a ref name such as `HEAD` would "resolve" to
-  // a commit and diff against the wrong object; an option-shaped value must never reach git): same arm
-  // as a stamp git cannot resolve, and no git call is made with it.
+  // A stamp that is not a hex artifact id is not a baseline (a symbolic name such as `current` would
+  // "resolve" and diff against the wrong check-in; an option-shaped value must never reach fossil): same
+  // arm as a stamp fossil cannot resolve, and no fossil call is made with it.
   if (!HEX_OBJECT_ID_RE.test(lastMapped)) {
     return unreadable('unresolvable-mapped-commit', { last_mapped_commit: lastMapped });
   }
-  const baseProbe = execGit(['cat-file', '-t', lastMapped], { cwd: gitCwd }) as unknown as { exitCode: number; stdout: string };
-  if (baseProbe.exitCode !== 0 || baseProbe.stdout.trim() !== 'commit') {
-    // A stamp git cannot resolve: history rewrite, GC, or a shallow clone.
-    // Distinct reason from 'no-mapped-commit' -- the map claims a baseline,
-    // this repository just cannot see it, which is an operator-actionable
-    // difference (re-map vs. unshallow). A resolvable non-commit (a tree or
-    // blob sha) is the same class of bad baseline: git would happily diff
-    // against it and report drift against the wrong object.
-    // The repository cannot resolve the baseline the map claims: it could not look (#5170).
+  // A stamp the repository cannot resolve to a check-in (a different repository, a shunned artifact, or
+  // a file or other non-check-in artifact): the map claims a baseline this repository cannot see, so it
+  // could not look (#5170). Distinct from 'no-mapped-commit', which is a re-map.
+  const baseProbe = vcs.resolveCheckin(vcsCwd, lastMapped);
+  if (!baseProbe.ok) {
     return unreadable('unresolvable-mapped-commit', { last_mapped_commit: lastMapped });
   }
-  const base = lastMapped;
+  const base = baseProbe.value;
 
-  const diff = execGit(['diff', '--name-status', base, 'HEAD'], { cwd: gitCwd }) as unknown as { exitCode: number; stdout: string };
-  if (diff.exitCode !== 0) {
-    return unreadable('git-diff-failed');
+  const diff = vcs.diffRange(vcsCwd, base, head);
+  if (!diff.ok) {
+    return unreadable('diff-failed');
   }
 
-  // #3418: GSD's own planning artifacts are not codebase structure. A
-  // map-codebase run commits `.planning/codebase/*.md`, so a correctly
-  // stamped baseline would be re-poisoned by the very commit that carries
-  // the stamp -- the next gate invocation would report the map's own seven
-  // documents as seven new directories, back over the default threshold of
-  // three. Derived from planningRoot() rather than a hardcoded literal so a
-  // repoint of the planning root cannot leave this filter behind.
+  // #3418: GSD's own planning artifacts are not codebase structure. The map-codebase check-in carries
+  // `.planning/codebase/*.md` along with the stamp, so without this filter the next run would report the
+  // map's own documents as new directories. Derived from planningRoot(), not a literal.
   //
-  // `git diff --name-status` always prints repo-root-relative paths, so a cwd
-  // below the root needs the `sub/` prefix or the filter matches nothing.
-  // That prefix comes from git (`--show-prefix`: root-relative, forward
-  // slashes, trailing slash, empty at the root). The rejected alternative was
-  // path.relative(`--show-toplevel`, cwd), which mixes two path producers: on
-  // Windows os.tmpdir() hands back the 8.3 short form while git resolves the
-  // long one, so relative() between them yields a `../..` chain that matches
-  // nothing. The `.planning` half below is safe to compute with relative()
-  // because both of its sides derive from `projectRoot`. #6878: that holds only while git's prefix is
-  // taken at the same directory, so the probe runs in `projectRoot` (not `ctx.worktreeRoot`, which the
-  // resolver spells through another producer and which put `..` chains into the relative path on Windows).
-  const prefixProbe = execGit(['rev-parse', '--show-prefix'], { cwd: projectRoot }) as unknown as { exitCode: number; stdout: string };
-  const repoPrefix = prefixProbe.exitCode === 0 ? prefixProbe.stdout.trim() : '';
+  // Fossil reports checkout-root-relative paths, so a project below the root needs the `sub/` prefix.
+  // That prefix comes from the checkout (relativePrefix: forward slashes, trailing slash, empty at the
+  // root), taken at `projectRoot` so both halves of `planningPrefix` derive from the same spelling of the
+  // directory (#6878: mixing producers put `..` chains into the relative path on Windows).
+  const prefixProbe = vcs.relativePrefix(projectRoot);
+  const repoPrefix = prefixProbe.ok ? prefixProbe.value : '';
   const planningPrefix = repoPrefix + path.relative(projectRoot, planningRoot(ctx)).split(path.sep).join('/') + '/';
   const isPlanningArtifact = (file: string): boolean => file.split('\\').join('/').startsWith(planningPrefix);
 
   const added: string[] = [];
   const modified: string[] = [];
   const deleted: string[] = [];
-  for (const line of diff.stdout.split(/\r?\n/)) {
-    if (!line.trim()) continue;
-    const m = line.match(/^([A-Z])\d*\t(.+?)(?:\t(.+))?$/);
-    if (!m) continue;
-    const status = m[1];
-    // execGit sets no core.quotepath config, so git's default `true` applies:
-    // any path containing non-ASCII bytes (or `"`, `\`, control bytes) is
-    // C-quoted — `"docs/\350\256\276…/overview.md"`. Capturing that verbatim
-    // garbles affected_paths/elements and makes isPathMapped compare the
-    // quoted prefix (`"docs`) against STRUCTURE.md, misclassifying DOCUMENTED
-    // directories as new_dir (#4081). Decode with the single owner of the
-    // git C-quote seam (worktree-safety.cjs); a non-quoted value — the plain
-    // ASCII common case — passes through untouched. Both capture groups are
-    // decoded: R/C lines carry old AND new paths, either may be quoted.
-    // A rename is a deletion of the old path plus an addition of the new
-    // one; a copy leaves its source in place and adds only the new path.
-    const oldPath = decodeGitQuotedPath(m[2]);
-    const newPath = m[3] ? decodeGitQuotedPath(m[3]) : oldPath;
-    const put = (file: string, into: string[]): void => {
-      if (!isPlanningArtifact(file)) into.push(file);
-    };
-    if (status === 'R') {
-      put(oldPath, deleted);
-      put(newPath, added);
-    } else if (status === 'C') put(newPath, added);
-    else if (status === 'A') put(newPath, added);
-    else if (status === 'M' || status === 'T') put(newPath, modified);
-    else if (status === 'D') put(newPath, deleted);
+  // Fossil prints paths unquoted and reports a rename as DELETED old + ADDED new.
+  for (const { status, path: file } of diff.value) {
+    if (isPlanningArtifact(file)) continue;
+    if (status === 'ADDED') added.push(file);
+    else if (status === 'DELETED') deleted.push(file);
+    else modified.push(file);
   }
 
   // Every generated document is territory the map describes, so all seven are
@@ -249,7 +205,7 @@ function runCodebaseDriftGate(ctx: ProjectContext): GateResult {
   });
 
   const actionRequired = !!driftResult['actionRequired'];
-  // Paths are attacker-controlled (they come from git); the raw values stay
+  // Paths are attacker-controlled (they come from the repository); the raw values stay
   // in the library result, the CLI JSON carries display-safe renderings and
   // a bounded withheld list with its true size alongside.
   const display = drift['displaySafePath'] as (p: string) => string;

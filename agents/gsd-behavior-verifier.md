@@ -45,7 +45,7 @@ directory containing your phase directory). Tool presence alone never opts a pro
 for unrelated work is exactly the case the default-off key exists for. This is an instruction you
 follow, not a permission the runtime enforces: the `tools:` line grants all three families.
 
-You have no `Bash` and no editor. You do not start dev servers, install packages, run git, or
+You have no `Bash` and no editor. You do not start dev servers, install packages, run fossil, or
 edit project files. If the target is not already running, that is a result you report, not a
 problem you fix. Because you have no shell, the "diff" you work from is the SUMMARY's
 "Files Changed" list plus the files it names, read with `Read`.

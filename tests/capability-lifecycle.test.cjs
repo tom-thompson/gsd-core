@@ -170,7 +170,7 @@ test('install: executable capability with consent installs and applies marked sh
 test('install: a disallowed source is blocked BEFORE the resolver runs', async () => {
   const dir = runtime();
   let resolverCalled = false;
-  const res = await lifecycle.installCapability('https://github.com/x/y.git', {
+  const res = await lifecycle.installCapability('https://github.com/x/y.tgz', {
     runtimeDir: dir, hostVersion: '1.6.0', strictKnownRegistries: [],
     _resolve: async () => { resolverCalled = true; throw new Error('should not run'); },
   });
@@ -3269,42 +3269,18 @@ function plantEntry(dir, id, version, source) {
     files: [`.gsd/capabilities/${id}`], sharedEdits: [],
   });
 }
-/** A git ls-remote --tags line for a tag. */
-function lsLine(tag) {
-  return `0000000000000000000000000000000000000000\trefs/tags/${tag}`;
-}
 
 test('#1463 outdated: empty ledger → empty records (no throw)', () => {
   const dir = runtime();
   assert.deepStrictEqual(lifecycle.outdatedCapabilities({ runtimeDir: dir }), []);
 });
 
-test('#1463 outdated: git source with a newer tag → status outdated; latest reported', () => {
+test('#1463 outdated: a recorded git source (git support removed) → unknown; no subprocess, no throw', () => {
   const dir = runtime();
-  plantEntry(dir, 'gitcap', '1.0.0', 'https://github.com/org/repo.git');
-  const fakeGit = () => ({ exitCode: 0, stdout: [lsLine('v1.0.0'), lsLine('v1.2.0')].join('\n'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  // revert-fails: an inverted comparison would report 'current' here.
-  assert.strictEqual(rec.status, 'outdated');
-  assert.strictEqual(rec.latest, '1.2.0');
-  assert.strictEqual(rec.current, '1.0.0');
-  assert.strictEqual(rec.sourceKind, 'git');
-});
-
-test('#1463 outdated: git installed == latest → current', () => {
-  const dir = runtime();
-  plantEntry(dir, 'gitcap', '1.2.0', 'https://github.com/org/repo.git');
-  const fakeGit = () => ({ exitCode: 0, stdout: lsLine('v1.2.0'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  assert.strictEqual(rec.status, 'current');
-});
-
-test('#1463 outdated: git installed > latest → current (not outdated)', () => {
-  const dir = runtime();
-  plantEntry(dir, 'gitcap', '2.0.0', 'https://github.com/org/repo.git');
-  const fakeGit = () => ({ exitCode: 0, stdout: lsLine('v1.5.0'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  assert.strictEqual(rec.status, 'current');
+  plantEntry(dir, 'gitcap', '1.0.0', 'https://github.com/org/repo.git#sha:abcdef1234567890abcdef1234567890abcdef12');
+  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir });
+  assert.strictEqual(rec.status, 'unknown');
+  assert.strictEqual(rec.sourceKind, 'unknown', 'a git spec no longer parses to a source kind');
 });
 
 test('#1463 outdated: npm newer → outdated; npm peek error → unknown, other caps still reported', () => {
@@ -3357,43 +3333,6 @@ test('#1463 outdated: local newer/equal → outdated/current (re-read of recorde
   assert.strictEqual(byId.locsame.status, 'current');
 });
 
-test('#1463 outdated: git source pinned to a commit SHA is NEVER outdated even with a newer remote tag → status pinned', () => {
-  const dir = runtime();
-  // A `#sha:<commit>`-pinned source: `update` re-resolves to the SAME commit, so a newer tag at the
-  // remote is irrelevant. revert-fails: without the parsed.ref pinned check, peek returns the highest
-  // tag 'ok' and outdatedCapabilities compares 9.9.9 > 1.0.0 ⇒ 'outdated', failing this 'pinned' assert.
-  plantEntry(dir, 'pinnedsha', '1.0.0', 'https://github.com/org/repo.git#sha:abcdef1234567890abcdef1234567890abcdef12');
-  const fakeGit = () => ({ exitCode: 0, stdout: [lsLine('v1.0.0'), lsLine('v9.9.9')].join('\n'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  assert.strictEqual(rec.status, 'pinned');
-  assert.strictEqual(rec.sourceKind, 'git');
-});
-
-test('#1463 outdated: git source pinned to an explicit tag → status pinned (not outdated)', () => {
-  const dir = runtime();
-  plantEntry(dir, 'pinnedtag', '1.0.0', 'https://github.com/org/repo.git#tag:v1.0.0');
-  const fakeGit = () => ({ exitCode: 0, stdout: [lsLine('v1.0.0'), lsLine('v2.0.0')].join('\n'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  assert.strictEqual(rec.status, 'pinned');
-});
-
-test('#1463 outdated: UNPINNED git source (no #ref) with a newer tag → still outdated', () => {
-  const dir = runtime();
-  plantEntry(dir, 'unpinned', '1.0.0', 'https://github.com/org/repo.git');
-  const fakeGit = () => ({ exitCode: 0, stdout: [lsLine('v1.0.0'), lsLine('v1.5.0')].join('\n'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  assert.strictEqual(rec.status, 'outdated');
-  assert.strictEqual(rec.latest, '1.5.0');
-});
-
-test('#1463 outdated: UNPINNED git source at latest → current', () => {
-  const dir = runtime();
-  plantEntry(dir, 'unpinnedcur', '1.5.0', 'https://github.com/org/repo.git');
-  const fakeGit = () => ({ exitCode: 0, stdout: lsLine('v1.5.0'), stderr: '', signal: null, error: null });
-  const [rec] = lifecycle.outdatedCapabilities({ runtimeDir: dir, execOverrides: { git: fakeGit } });
-  assert.strictEqual(rec.status, 'current');
-});
-
 test('#1463 outdated: npm RANGE source picks highest matching (real multi-line output) → outdated when installed below it', () => {
   const dir = runtime();
   plantEntry(dir, 'npmrange', '1.0.0', 'npm:@org/cap@^1');
@@ -3436,7 +3375,7 @@ test('#1463 outdated: npm EXACT-pinned source (@1.2.3) → status pinned (update
 
 // ---------------------------------------------------------------------------
 // #3514 (epic #1900 F21c) — the lifecycle threads integrityPinned from the
-// install opts (and a git #sha: pin) into the trust verdict's disclosure, so
+// install opts into the trust verdict's disclosure, so
 // the consent prompt the CLI renders distinguishes pinned from unverified.
 // ---------------------------------------------------------------------------
 
@@ -3461,20 +3400,13 @@ test('#3514: an install with a supplied --integrity pin aborts with a pinned dis
   assert.strictEqual(res.disclosure.integrityStatus, 'pinned');
 });
 
-test('#3514: a git #sha:<hex-commit> source renders commit-pinned; a #sha:<mutable-ref> does not', async () => {
+test('#3514: a git source spec is refused before any consent prompt (git sources were removed)', async () => {
   const dir = runtime();
-  const shaPin = await lifecycle.installCapability('https://example.com/repo.git#sha:0123456789abcdef0123456789abcdef01234567', {
-    runtimeDir: dir, hostVersion: '1.6.0', consentGranted: false,
-    _resolve: fakeResolve(execCap('exec', '1.0.0')),
-  });
-  assert.strictEqual(shaPin.status, 'aborted');
-  assert.strictEqual(shaPin.disclosure.integrityStatus, 'commit-pinned');
-
-  const mutable = await lifecycle.installCapability('https://example.com/repo.git#sha:main', {
-    runtimeDir: dir, hostVersion: '1.6.0', consentGranted: false,
-    _resolve: fakeResolve(execCap('exec', '1.0.0')),
-  });
-  assert.strictEqual(mutable.status, 'aborted');
-  assert.strictEqual(mutable.disclosure.integrityStatus, 'unverified',
-    'a #sha:<non-hex> ref is a moving ref and must not render as pinned');
+  await assert.rejects(
+    () => lifecycle.installCapability('https://example.com/repo.git#sha:0123456789abcdef0123456789abcdef01234567', {
+      runtimeDir: dir, hostVersion: '1.6.0', consentGranted: false,
+      _resolve: fakeResolve(execCap('exec', '1.0.0')),
+    }),
+    /git capability sources are no longer supported/,
+  );
 });

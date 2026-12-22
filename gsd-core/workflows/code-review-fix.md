@@ -23,7 +23,7 @@ IFS= read -rd '' GSD_ARGS <<'GSD_ARGS_END' || true
 $ARGUMENTS
 GSD_ARGS_END
 GSD_ARGS=${GSD_ARGS%$'\n'}
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 PHASE_ARG="${1}"
 GSD_WS=$(echo " $GSD_ARGS" | sed -nE 's/.* --ws +["'\'']?([A-Za-z0-9][A-Za-z0-9._-]*).*/--ws \1/p' | head -1)
 INIT=$(gsd_run query init.phase-op ${GSD_WS:+--ws=${GSD_WS##* }} "${PHASE_ARG}")
@@ -153,50 +153,8 @@ If status is "unknown":
 Warning: Could not parse REVIEW.md status. Proceeding with fix attempt.
 ```
 
-Extract review depth for --auto re-review:
-
-```bash
-REVIEW_DEPTH=$(REVIEW_PATH="${REVIEW_PATH}" node -e "
-  const fs = require('fs');
-  const content = fs.readFileSync(process.env.REVIEW_PATH, 'utf-8');
-  const match = content.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/);
-  if (match && /depth:\s*(\S+)/.test(match[1])) {
-    console.log(match[1].match(/depth:\s*(\S+)/)[1]);
-  } else {
-    console.log('standard');
-  }
-" 2>/dev/null)
-```
-
-Extract original review file list for --auto re-review scope persistence:
-
-```bash
-# Extract review file list — portable bash 3.2+ (no mapfile, handles spaces in paths)
-REVIEW_FILES_ARRAY=()
-while IFS= read -r line; do
-  [ -n "$line" ] && REVIEW_FILES_ARRAY+=("$line")
-done < <(REVIEW_PATH="${REVIEW_PATH}" node -e "
-  const fs = require('fs');
-  const content = fs.readFileSync(process.env.REVIEW_PATH, 'utf-8');
-  const match = content.replace(/\r\n/g, '\n').match(/^---\n([\s\S]*?)\n---/);
-  if (match) {
-    const fm = match[1];
-    // Try YAML array format: files_reviewed_list: [file1, file2]
-    const bracketMatch = fm.match(/files_reviewed_list:\s*\[([^\]]+)\]/);
-    if (bracketMatch) {
-      bracketMatch[1].split(',').map(f => f.trim()).filter(Boolean).forEach(f => console.log(f));
-    } else {
-      // Try YAML list format: files_reviewed_list:\n  - file1\n  - file2
-      let inList = false;
-      for (const line of fm.split('\n')) {
-        if (/files_reviewed_list:/.test(line)) { inList = true; continue; }
-        if (inList && /^\s+-\s+(.+)/.test(line)) { console.log(line.match(/^\s+-\s+(.+)/)[1].trim()); }
-        else if (inList && /^\S/.test(line)) { break; }
-      }
-    }
-  }
-" 2>/dev/null)
-```
+Read and execute `gsd-core/workflows/code-review-fix/steps/review-scope-context.md`: it sets
+`REVIEW_DEPTH` (default `standard`) and `REVIEW_FILES_ARRAY` from the REVIEW.md frontmatter for the `--auto` re-review.
 
 If REVIEW.md contains a `files_reviewed_list` frontmatter field, use that as the re-review scope. If not present, fall back to re-reviewing the full phase (same behavior as initial code-review).
 </step>
@@ -259,7 +217,7 @@ Check if FIX_REPORT_PATH exists:
 
 Either way:
 ```
-Some fix commits may already exist in git history — check git log for fix(${PADDED_PHASE}) commits.
+Some fix check-ins may already exist in the repository history — check `gsd_run vcs log` for fix(${PADDED_PHASE}) check-ins.
 You can retry with /gsd:code-review ${PHASE_ARG} --fix.
 ```
 
@@ -486,16 +444,18 @@ if [ -f "${FIX_REPORT_PATH}" ]; then
   else
     echo "Warning: REVIEW-FIX.md has invalid frontmatter (no status field). Not committing REVIEW-FIX.md."
     echo "Agent may have produced malformed output. Review manually: ${FIX_REPORT_PATH}"
-    # Only when git sees the report.
-    FIX_REPORT_DIRTY=$(git status --porcelain -- "${FIX_REPORT_PATH}" 2>/dev/null)
+    # Only when fossil sees the report (new or edited, not ignored).
+    # `vcs status --raw` prints "STATUS path" (EDITED/ADDED/EXTRA/...), paths relative to the checkout root.
+    FIX_REPORT_REL="$(cd "$(dirname "${FIX_REPORT_PATH}")" 2>/dev/null && gsd_run vcs prefix --raw 2>/dev/null)$(basename "${FIX_REPORT_PATH}")"
+    FIX_REPORT_DIRTY=$(gsd_run vcs status --raw 2>/dev/null | sed -n 's/^[A-Z]* *//p' | grep -xF "$FIX_REPORT_REL" || true)
     if [ -n "$FIX_REPORT_DIRTY" ]; then
-      echo "The working tree stays dirty: /gsd:ship will ask you to commit or stash until ${FIX_REPORT_PATH} is fixed and committed, or deleted."
+      echo "The checkout stays dirty: /gsd:ship will ask you to commit or stash until ${FIX_REPORT_PATH} is fixed and committed, or deleted."
     fi
   fi
 else
   echo "Warning: REVIEW-FIX.md not found at ${FIX_REPORT_PATH}."
   echo "Agent may have failed before writing report."
-  echo "Check git log for any fix(${PADDED_PHASE}) commits that were applied."
+  echo "Check gsd_run vcs log for any fix(${PADDED_PHASE}) check-ins that were applied."
 fi
 
 if [ "$COMMIT_DOCS" = "true" ]; then
@@ -607,14 +567,16 @@ if [ "$AUTO_MODE" = "true" ]; then
     if [ "${#BACKUP_FILES[@]}" -gt 0 ]; then
       if [ "$COMMIT_DOCS" = "true" ]; then
         for _f in "${BACKUP_FILES[@]}"; do
-          if git ls-files --error-unmatch -- "$_f" >/dev/null 2>&1; then COMMIT_BACKUPS+=("$_f"); fi
+          # Managed (tracked) backups only: their removal must be committed.
+          _rel="$(cd "$(dirname "$_f")" 2>/dev/null && gsd_run vcs prefix --raw 2>/dev/null)$(basename "$_f")"
+          if gsd_run vcs tracked --raw 2>/dev/null | grep -qxF "$_rel"; then COMMIT_BACKUPS+=("$_f"); fi
         done
       fi
       rm -f "${BACKUP_FILES[@]}" 2>/dev/null || true
     fi
     BACKUP_ACTION="remove spent"
     BACKUP_HINT="the files are already deleted, so commit the removal yourself"
-    BACKUP_HINT="$BACKUP_HINT (git add -u -- <the listed files>)"
+    BACKUP_HINT="$BACKUP_HINT (gsd_run vcs commit --remove <the listed files> --message ...)"
     BACKUP_SKIP_HINT=" — $BACKUP_HINT"
   else
     echo "Iteration backups retained (final review status: ${FINAL_STATUS}) — post-mortem trail."
@@ -622,7 +584,7 @@ if [ "$AUTO_MODE" = "true" ]; then
       COMMIT_BACKUPS=("${BACKUP_FILES[@]}")
     fi
     BACKUP_ACTION="retain"
-    BACKUP_HINT="a rejected commit can leave them staged (git restore --staged)"
+    BACKUP_HINT="commit them yourself (gsd_run vcs commit --files <the listed files> --add-new --message ...)"
     BACKUP_SKIP_HINT=""
   fi
   # The guard is load-bearing: `query commit` given no path commits all of .planning/.
@@ -643,7 +605,7 @@ if [ "$AUTO_MODE" = "true" ]; then
       nothing|committed) ;; # unchanged, or committed without a hash
       skipped)
         echo "Note: commit skipped by the commit_docs policy (per-phase override or" \
-          "gitignored .planning); iteration backups not committed:" \
+          ".planning ignored by the repository's ignore-glob); iteration backups not committed:" \
           "$(printf '%q ' "${COMMIT_BACKUPS[@]}")${BACKUP_SKIP_HINT}" ;;
       ''|*[!0-9a-f]*)
         echo "Warning: iteration backup commit failed (${BACKUP_COMMIT:-no output});" \
@@ -678,7 +640,7 @@ if [ ! -f "${FIX_REPORT_PATH}" ]; then
   echo "───────────────────────────────────────────────────────────────"
   echo ""
   echo "The fixer agent may have failed before completing."
-  echo "Check git log for any fix(${PADDED_PHASE}) commits."
+  echo "Check gsd_run vcs log for any fix(${PADDED_PHASE}) check-ins."
   echo ""
   echo "Retry: /gsd:code-review ${PHASE_ARG} --fix"
   echo ""

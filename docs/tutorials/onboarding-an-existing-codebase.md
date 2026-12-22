@@ -257,6 +257,6 @@ For every future feature, run `/gsd-map-codebase` again whenever the structure c
 
 ## Related
 
-- [Your first project](your-first-project.md) — the full greenfield loop from install to PR
+- [Your first project](your-first-project.md) — the full greenfield loop from install to a phase shipped to trunk
 - [Commands](../COMMANDS.md) — `/gsd-onboard`, plus all `/gsd-map-codebase` flags and subcommands
 - [Documentation index](../README.md)

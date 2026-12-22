@@ -22,7 +22,6 @@ const fs = require('fs');
 const path = require('path');
 const { runGsdTools, createTempProject, cleanup } = require('./helpers.cjs');
 const { VALID_PROFILES } = require('../gsd-core/bin/lib/model-catalog.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
 
 // ─── Helpers for setting up minimal valid projects ────────────────────────────
 
@@ -1569,55 +1568,40 @@ describe('validate health — #1454 W017 excludes active worktree', () => {
 // lands in, so "W029 is in `warnings`" already encodes SEVERITY.WARNING.
 // ─────────────────────────────────────────────────────────────────────────────
 
-describe('validate health — W029 .planning/ tracked-and-gitignored (#3586)', () => {
-  function initGitRepo(cwd) {
-    gitOrThrow(['init'], { cwd });
-    gitOrThrow(['config', 'user.email', 'test@test.com'], { cwd });
-    gitOrThrow(['config', 'user.name', 'Test'], { cwd });
-    gitOrThrow(['config', 'commit.gpgsign', 'false'], { cwd });
-  }
+describe('validate health — W029 .planning/ managed-and-ignored (#3586)', { skip: require('./helpers/bash-probe.cjs').skipUnless('fossil') }, () => {
+  const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
 
-  function commitAll(cwd, message) {
-    gitOrThrow(['add', '-A'], { cwd });
-    gitOrThrow(['commit', '-m', message], { cwd });
-  }
-
-  test('C1: healthReportsTrackedIgnoredState — a temp git project with .planning/ committed then gitignored reports W029', () => {
-    const cwd = createTempProject();
-    // createTempProject() writes only an EMPTY .planning/phases/ dir — git
-    // never tracks an empty directory, so without a real file under
-    // .planning/ the initial commit would track nothing and this fixture
-    // could never reach the "tracked" half of the contradiction.
-    fs.writeFileSync(path.join(cwd, '.planning', 'PROJECT.md'), '# Project\n');
-    initGitRepo(cwd);
-    commitAll(cwd, 'initial commit — .planning/ tracked');
-    fs.writeFileSync(path.join(cwd, '.gitignore'), '.planning/\n');
-    commitAll(cwd, 'add gitignore — .planning/ now contradictorily ignored-but-tracked');
-
-    const result = runGsdTools('validate health', cwd);
-    assert.ok(result.success, `Command failed: ${result.error}`);
-
-    const output = JSON.parse(result.output);
-    const w029 = output.warnings.find(w => w.code === 'W029');
-    assert.ok(w029, `Expected W029 in warnings: ${JSON.stringify(output.warnings)}`);
-    assert.strictEqual(w029.code, 'W029');
+  test('C1: healthReportsTrackedIgnoredState — a Fossil project with .planning/ committed then ignored reports W029', () => {
+    // createFossilProject commits .planning/PROJECT.md, so .planning/ is managed before it is ignored.
+    const fixture = createFossilProject({ prefix: 'gsd-w029-' });
+    try {
+      commitFiles(fixture, 'add ignore-glob — .planning/ now contradictorily ignored-but-managed', {
+        '.fossil-settings/ignore-glob': '.planning\n.planning/*\n',
+      });
+      const result = withFossilEnv(fixture, () => runGsdTools('validate health', fixture.dir));
+      assert.ok(result.success, `Command failed: ${result.error}`);
+      const output = JSON.parse(result.output);
+      const w029 = output.warnings.find(w => w.code === 'W029');
+      assert.ok(w029, `Expected W029 in warnings: ${JSON.stringify(output.warnings)}`);
+      assert.strictEqual(w029.code, 'W029');
+    } finally {
+      cleanupFossilProject(fixture);
+    }
   });
 
-  test('C2: healthSilentOnHealthyProject — the same project layout with .planning/ tracked and NOT ignored reports no W029', () => {
-    const cwd = createTempProject();
-    fs.writeFileSync(path.join(cwd, '.planning', 'PROJECT.md'), '# Project\n');
-    initGitRepo(cwd);
-    commitAll(cwd, 'initial commit — .planning/ tracked, no .gitignore at all');
-    // No .gitignore written — the default, healthy state of essentially
-    // every GSD project (mirrors the B2a/A3 fixture convention).
-
-    const result = runGsdTools('validate health', cwd);
-    assert.ok(result.success, `Command failed: ${result.error}`);
-
-    const output = JSON.parse(result.output);
-    assert.ok(
-      !output.warnings.some(w => w.code === 'W029'),
-      `Should not have W029 on a healthy tracked-not-ignored project: ${JSON.stringify(output.warnings)}`
-    );
+  test('C2: healthSilentOnHealthyProject — the same project layout with .planning/ managed and NOT ignored reports no W029', () => {
+    // No ignore-glob at all — the default, healthy state of essentially every GSD project.
+    const fixture = createFossilProject({ prefix: 'gsd-w029-' });
+    try {
+      const result = withFossilEnv(fixture, () => runGsdTools('validate health', fixture.dir));
+      assert.ok(result.success, `Command failed: ${result.error}`);
+      const output = JSON.parse(result.output);
+      assert.ok(
+        !output.warnings.some(w => w.code === 'W029'),
+        `Should not have W029 on a healthy managed-not-ignored project: ${JSON.stringify(output.warnings)}`
+      );
+    } finally {
+      cleanupFossilProject(fixture);
+    }
   });
 });

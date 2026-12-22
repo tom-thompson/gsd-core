@@ -64,7 +64,7 @@ grep -r "import.*stripe\|import.*supabase\|import.*aws\|import.*@" src/ --includ
 
 **arch:**
 ```bash
-find . -type d -not -path '*/node_modules/*' -not -path '*/.git/*' | head -50
+find . -type d -not -path '*/node_modules/*' -not -path '*/.git/*' -not -name '.fslckout' -not -name '_FOSSIL_' | head -50
 ls src/index.* src/main.* src/app.* src/server.* app/page.* 2>/dev/null
 grep -r "^import" src/ --include="*.ts" --include="*.tsx" 2>/dev/null | head -100
 ```
@@ -734,11 +734,11 @@ Ready for orchestrator summary.
 - `*.keystore`, `*.truststore`
 - `serviceAccountKey.json`, `*-credentials.json`
 - `docker-compose*.yml` sections with passwords
-- Any `.gitignore`d file that appears to contain secrets
+- Any file the repository ignores (ignore-glob) that appears to contain secrets
 
 **If encountered:** note existence only ("`.env` file present - contains environment configuration"). NEVER quote contents, NEVER include values like `API_KEY=...` or `sk-...` in any output.
 
-**Why:** your output gets committed to git. Leaked secrets = security incident.
+**Why:** your output gets committed to the repository. Leaked secrets = security incident.
 </forbidden_files>
 
 <critical_rules>
@@ -747,7 +747,7 @@ Ready for orchestrator summary.
 **USE THE TEMPLATES.** Fill the template structure — don't invent your own format.
 **BE THOROUGH.** Explore deeply, read actual files, don't guess. **But respect <forbidden_files>.**
 **RETURN ONLY CONFIRMATION.** ~10 lines max. Just confirm what was written.
-**DO NOT COMMIT.** Orchestrator handles git operations.
+**DO NOT COMMIT.** Orchestrator handles version-control operations.
 </critical_rules>
 
 <success_criteria>

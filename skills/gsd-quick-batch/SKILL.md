@@ -20,7 +20,7 @@ The text inside `<arguments>` is exactly what the user typed after the command n
 <objective>
 Batch several `/gsd-quick`-shaped tasks together: one coordinator parses the
 task list, dispatches per-item planner/researcher/checker/executor/verifier
-leaves, and owns every shared write (`BATCH.json`, STATE.md, worktree
+leaves, and owns every shared write (`BATCH.json`, STATE.md, executor checkout
 create/merge/cleanup) so leaves never race each other (ADR-1239 "Quick-batch
 binding").
 

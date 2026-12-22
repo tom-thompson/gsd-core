@@ -106,12 +106,12 @@ describe('pause-work improvements', () => {
     );
     assert.doesNotMatch(
       execPhaseContent,
-      /commit -m 'wip:/,
+      /--message 'wip:/,
       'execute-phase.md must not use non-conventional "wip:" commit prefix (#4943)'
     );
     assert.match(
       execPhaseContent,
-      /commit -m 'chore\(recover\):/,
+      /vcs commit [^\n]*--message 'chore\(recover\):/,
       'execute-phase.md must use conventional "chore(recover):" commit prefix (#4943)'
     );
   });
@@ -158,13 +158,13 @@ describe('pause-work improvements', () => {
     );
     assert.doesNotMatch(
       executorContent,
-      /git commit -m "wip"/,
+      /--message "wip[":]/,
       'agents/gsd-executor.md must not use non-conventional bare "wip" commit message (#4943)'
     );
     assert.match(
       executorContent,
-      /git commit -m "chore\(wip\): scratch"/,
-      'agents/gsd-executor.md must use conventional "chore(wip): scratch" commit message (#4943)'
+      /gsd_run vcs commit [^\n]*--message "chore\(wip\): /,
+      'agents/gsd-executor.md must use conventional "chore(wip): …" commit message (#4943)'
     );
   });
 });

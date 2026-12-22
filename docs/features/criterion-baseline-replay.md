@@ -11,7 +11,7 @@ group: v1.43.0 Features
 **How it works:**
 - The command is the backtick span before the notation, or the text before the trailing `#` of an `<automated>` command.
 - It runs as direct argv with no shell, from the project root.
-- Only `grep`, and `git` with `grep`, `ls-files`, `rev-parse` or `rev-list`, may run. Anything else is a `disallowed` status and does not run.
+- Only `grep`, and `fossil` with `grep` or `ls`, may run. Anything else is a `disallowed` status and does not run.
 - Each command gets 10 s and 64 KiB of output. A run replays at most 50 commands within 60 s.
 
 **Output:** a `replay` key, `{ head_sha, results, mismatch_count, statuses }`. Results carry the recorded and observed values, never the raw output.

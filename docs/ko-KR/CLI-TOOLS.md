@@ -6,7 +6,7 @@
 
 ## 개요
 
-`gsd-tools.cjs`는 GSD 명령, 워크플로우, 에이전트 전반에 걸쳐 설정 파싱, 모델 해석, 단계 조회, git 커밋, 요약 검증, 상태 관리, 템플릿 작업을 중앙에서 처리합니다.
+`gsd-tools.cjs`는 GSD 명령, 워크플로우, 에이전트 전반에 걸쳐 설정 파싱, 모델 해석, 단계 조회, Fossil 커밋, 요약 검증, 상태 관리, 템플릿 작업을 중앙에서 처리합니다.
 
 
 |                    |                                                                                                                                                                                                        |
@@ -412,16 +412,40 @@ node gsd-tools.cjs audit-open [--json]
 # GSD-2 프로젝트를 현재 구조로 역 마이그레이션 (`/gsd-import --from-gsd2` 지원)
 node gsd-tools.cjs from-gsd2 [--path <dir>] [--force] [--dry-run]
 
-# 설정 확인과 함께 git 커밋
-node gsd-tools.cjs commit <message> [--files f1 f2] [--amend] [--no-verify] [--respect-staged]
+# 설정 확인과 함께 Fossil 커밋
+node gsd-tools.cjs commit <message> [--files f1 f2] [--files-removed f3 dir/] [--amend] [--no-verify]
 ```
 
-> `--no-verify`: 사전 커밋 훅을 건너뜁니다. 병렬 실행기 에이전트가 웨이브 기반 실행 중에 빌드 잠금 충돌(예: Rust 프로젝트의 cargo lock 경쟁)을 방지하기 위해 사용합니다. 오케스트레이터는 각 웨이브 완료 후 훅을 한 번 실행합니다. 순차 실행 중에는 `--no-verify`를 사용하지 마세요 — 훅이 정상적으로 실행되도록 하세요.
-> `--files <paths>` **스테이징 동작**: 기본적으로 `--files`는 커밋 전에 각 명명된 파일에 대해 `git add -- <path>`를 실행합니다. 이렇게 하면 `git add -p`를 통해 설정된 헝크별 스테이징이 덮어쓰여집니다. `--respect-staged`를 전달하면 `git add` 단계를 건너뛰고 요청된 경로 사양 내에서 이미 인덱스에 있는 것만 커밋합니다. 해당 범위 내에서 스테이징된 것이 없으면 명령은 오류 없이 `{ committed: false, reason: 'nothing staged' }`를 반환합니다. 커밋의 후행 `-- <paths>` 경로 사양은 두 모드 모두에서 적용되므로 `--files` 범위 외부에서 스테이징된 파일은 절대 포함되지 않습니다(#3061 불변식).
+> `--no-verify`: before-commit 훅을 건너뜁니다. 프로젝트가 `workflow.worktree_skip_hooks=true`로 옵트아웃한 경우에만 병렬 실행기가 웨이브 기반 실행 중 빌드 잠금 충돌(예: Rust 프로젝트의 cargo lock 경쟁)을 피하기 위해 사용하며, 이때 오케스트레이터가 각 웨이브 완료 후 훅을 한 번 실행합니다. 순차 실행 중에는 `--no-verify`를 사용하지 마세요 — 훅이 정상적으로 실행되도록 하세요.
+> `--files <paths>` **커밋 범위**: Fossil에는 스테이징 인덱스가 없습니다. 명명된 파일 중 아직 관리되지 않는 파일은 `fossil add`로 추가하고, 커밋은 명명된 경로만 대상으로 하므로 `--files` 범위 밖의 변경은 절대 포함되지 않습니다(#2112). 디스크에 없는 `--files` 항목은 건너뜁니다. 삭제는 `--files-removed`로 선언하며(`fossil forget`), 이동은 `--files new/path --files-removed old/path`입니다. `--amend`: Fossil은 체크인을 다시 쓸 수 없으므로 명명된 파일의 새 체크인을 기록합니다.
 
+```bash
 # 웹 검색 (Brave API 키 필요)
 node gsd-tools.cjs websearch <query> [--limit N] [--freshness day|week|month]
 ```
+
+---
+
+## Fossil 명령
+
+GSD는 Fossil 프로젝트만 관리합니다. 프롬프트와 워크플로우는 다음 명령 그룹을 통해 Fossil을 다룹니다.
+
+```bash
+# VCS 작업 (add, branch, changed, commit, commit-merge, default-branch, diff, head, ignore-local,
+# init-project, is-clean, log, merge-base, revert, root, status, sync, tag, tracked, update 등)
+node gsd-tools.cjs vcs <op> [...]
+
+# 병렬 실행기를 위한 별도 Fossil 체크아웃 (브랜치 gsd/<phase>-<plan>, 마커 .gsd-checkout.json)
+node gsd-tools.cjs checkout create|merge|remove|list|cleanup-wave|reap-orphans|base-check [...]
+
+# Fossil 위키의 계획 문서 (planning.store: "wiki")
+node gsd-tools.cjs planning pull|push [--check]|import|status|attach --branch <b>|--tag <t>
+
+# GSD 스키마의 Fossil 티켓 (담당자 clanker)
+node gsd-tools.cjs tickets check|apply|migrate|new|set|list|queue [...]
+```
+
+`gsd-tools git base-branch`는 기본 브랜치 조회(`vcs default-branch`)의 레거시 별칭으로 남아 있습니다.
 
 ---
 

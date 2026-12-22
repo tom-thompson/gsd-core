@@ -165,32 +165,37 @@ describe('detectSubRepos', () => {
     assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext('/nonexistent-path-xyz-' + Date.now())), []);
   });
 
-  test('detects directory with .git as sub-repo', () => {
+  test('detects directory with a .fslckout checkout database as sub-repo', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-cu-test-'));
     const subDir = path.join(tmpDir, 'myrepo');
     fs.mkdirSync(subDir);
-    fs.mkdirSync(path.join(subDir, '.git'));
+    fs.writeFileSync(path.join(subDir, '.fslckout'), '');
     assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), ['myrepo']);
   });
 
-  // #4458: a linked git worktree's .git is a FILE (a `gitdir: <path>` pointer),
-  // not a directory. detectSubRepos uses fs.existsSync (type-agnostic), so this
-  // was already correct before #4458 — this test proves it explicitly, since
-  // the actual #4458 defect was new-project.md's own `find -exec test -d
-  // "{}/.git"` predicate never calling this helper at all.
-  test('detects directory with .git as a FILE (linked worktree) as sub-repo', () => {
+  // Fossil names the checkout database `_FOSSIL_` on older or Windows-made
+  // checkouts; both spellings in vcs.CHECKOUT_DB_NAMES mark a sub-repo.
+  test('detects directory with a legacy _FOSSIL_ checkout database as sub-repo', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-cu-test-'));
-    const subDir = path.join(tmpDir, 'myworktree');
+    const subDir = path.join(tmpDir, 'mycheckout');
     fs.mkdirSync(subDir);
-    fs.writeFileSync(path.join(subDir, '.git'), 'gitdir: /some/main/repo/.git/worktrees/myworktree\n');
-    assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), ['myworktree']);
+    fs.writeFileSync(path.join(subDir, '_FOSSIL_'), '');
+    assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), ['mycheckout']);
+  });
+
+  test('a child holding only .git is not a sub-repo', () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-cu-test-'));
+    const subDir = path.join(tmpDir, 'gitclone');
+    fs.mkdirSync(subDir);
+    fs.mkdirSync(path.join(subDir, '.git'));
+    assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), []);
   });
 
   test('excludes hidden directories', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-cu-test-'));
     const hiddenDir = path.join(tmpDir, '.hidden');
     fs.mkdirSync(hiddenDir);
-    fs.mkdirSync(path.join(hiddenDir, '.git'));
+    fs.writeFileSync(path.join(hiddenDir, '.fslckout'), '');
     assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), []);
   });
 
@@ -198,7 +203,7 @@ describe('detectSubRepos', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-cu-test-'));
     const nmDir = path.join(tmpDir, 'node_modules');
     fs.mkdirSync(nmDir);
-    fs.mkdirSync(path.join(nmDir, '.git'));
+    fs.writeFileSync(path.join(nmDir, '.fslckout'), '');
     assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), []);
   });
 
@@ -207,7 +212,7 @@ describe('detectSubRepos', () => {
     for (const name of ['z-repo', 'a-repo', 'm-repo']) {
       const subDir = path.join(tmpDir, name);
       fs.mkdirSync(subDir);
-      fs.mkdirSync(path.join(subDir, '.git'));
+      fs.writeFileSync(path.join(subDir, '.fslckout'), '');
     }
     assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), ['a-repo', 'm-repo', 'z-repo']);
   });
@@ -217,7 +222,7 @@ describe('detectSubRepos', () => {
     // Create a subdirectory that doesn't start with '.' and isn't node_modules
     const subDir = path.join(tmpDir, 'normal-dir');
     fs.mkdirSync(subDir);
-    // No .git, so not a sub-repo
+    // No checkout database, so not a sub-repo
     assert.deepEqual(coreUtils.detectSubRepos(resolveProjectContext(tmpDir)), []);
   });
 });

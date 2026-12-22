@@ -8,7 +8,7 @@ const childProcess = require('node:child_process');
 const fc = require('fast-check');
 
 const {
-  execGit,
+  execFossil,
   execNpm,
   execTool,
   resolveExecutableBinary,
@@ -33,10 +33,10 @@ const {
   shellSingleQuote,
   retryRenameSync,
   contentChangedAfterNormalize,
-  GIT_LOCATION_ENV_VARS,
 } = require(path.join(__dirname, '..', 'gsd-core', 'bin', 'lib', 'shell-command-projection.cjs'));
 
-const { createTempGitProject, createTempDir, cleanup } = require('./helpers.cjs');
+const { createTempDir, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 
 /**
  * NOT a subprocess timeout -- childProcess.spawnSync is fully mocked in
@@ -55,167 +55,56 @@ const EXEC_TOOL_OPTION_PASSTHROUGH_TIMEOUT_MS = 1234;
  */
 const DISPATCH_FORCED_TIMEOUT_MS = 1;
 
-// ─── execGit ─────────────────────────────────────────────────────────────────
+// ─── execFossil (ADR-XXXX) ───────────────────────────────────────────────────
 
-describe('execGit', () => {
-  let tmpDir;
-
-  beforeEach(() => { tmpDir = createTempGitProject(); });
-  afterEach(() => { cleanup(tmpDir); });
-
-  test('returns { exitCode, stdout, stderr } shape', () => {
-    const result = execGit(['--version']);
-    assert.ok(Object.prototype.hasOwnProperty.call(result, 'exitCode'), 'missing exitCode');
-    assert.ok(Object.prototype.hasOwnProperty.call(result, 'stdout'), 'missing stdout');
-    assert.ok(Object.prototype.hasOwnProperty.call(result, 'stderr'), 'missing stderr');
-  });
-
-  test('exitCode 0 for successful command', () => {
-    const result = execGit(['--version']);
-    assert.strictEqual(result.exitCode, 0);
-  });
-
-  test('stdout contains version string for --version', () => {
-    const result = execGit(['--version']);
-    assert.strictEqual(typeof result.stdout, 'string');
-    assert.ok(result.stdout.length > 0, 'stdout should not be empty for git --version');
-  });
-
-  test('exitCode non-zero for failing command — does not throw', () => {
-    const result = execGit(['status', '--porcelain'], { cwd: '/tmp/definitely-not-a-git-repo-8675309' });
-    assert.notStrictEqual(result.exitCode, 0);
-  });
-
-  test('respects cwd option', () => {
-    const result = execGit(['status', '--porcelain'], { cwd: tmpDir });
-    assert.strictEqual(result.exitCode, 0);
-  });
-
-  // #5548: cwd selects the repository; inherited location vars must not redirect it.
-  describe('inherited repository-location env (#5548)', () => {
-    const VARS = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_AUTHOR_NAME'];
-    let other, saved;
-    beforeEach(() => {
-      other = createTempGitProject();
-      saved = Object.fromEntries(VARS.map(k => [k, process.env[k]]));
-    });
-    afterEach(() => {
-      for (const k of VARS) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
-      cleanup(other);
-    });
-    const gitDir = (dir) => fs.realpathSync.native(path.join(dir, '.git'));
-
-    test('GIT_DIR set to another repo does not redirect cwd', () => {
-      process.env.GIT_DIR = gitDir(other);
-      const r = execGit(['rev-parse', '--absolute-git-dir'], { cwd: tmpDir });
-      assert.strictEqual(r.exitCode, 0, r.stderr);
-      assert.strictEqual(fs.realpathSync.native(r.stdout), gitDir(tmpDir));
-    });
-
-    test('GIT_WORK_TREE set to another dir does not redirect cwd', () => {
-      process.env.GIT_WORK_TREE = fs.realpathSync.native(other);
-      const r = execGit(['rev-parse', '--show-toplevel'], { cwd: tmpDir });
-      assert.strictEqual(fs.realpathSync.native(r.stdout), fs.realpathSync.native(tmpDir));
-    });
-
-    test('GIT_INDEX_FILE set to another repo index does not receive cwd staging', () => {
-      process.env.GIT_INDEX_FILE = path.join(gitDir(other), 'index');
-      fs.writeFileSync(path.join(tmpDir, 'f5548.txt'), 'x');
-      assert.strictEqual(execGit(['add', 'f5548.txt'], { cwd: tmpDir }).exitCode, 0);
-      delete process.env.GIT_INDEX_FILE;
-      assert.ok(execGit(['ls-files'], { cwd: tmpDir }).stdout.split('\n').includes('f5548.txt'));
-    });
-
-    test('other env (author) is still inherited', () => {
-      process.env.GIT_AUTHOR_NAME = 'Inherited Author';
-      const r = execGit(['var', 'GIT_AUTHOR_IDENT'], { cwd: tmpDir });
-      assert.equal(r.stdout.split(' <')[0], 'Inherited Author');
-    });
-
-    test('explicit opts.env GIT_DIR still wins (opt-out)', () => {
-      const r = execGit(['rev-parse', '--absolute-git-dir'], { cwd: tmpDir, env: { GIT_DIR: gitDir(other) } });
-      assert.strictEqual(fs.realpathSync.native(r.stdout), gitDir(other));
-    });
-  });
-
-  // #5048: execGit is the shared seam behind every git call the tool makes,
-  // including the read-only ones. Left at git's default, a read refreshes the
-  // index and takes an optional .git/index.lock to write the refreshed copy
-  // back, so it can lose a race against a real `git add`/`git commit` and fail
-  // it with `Unable to create '.git/index.lock': File exists`.
-  describe('GIT_OPTIONAL_LOCKS (#5048)', () => {
-    // Deterministic env capture, mirroring the execTool mock convention used
-    // below: spawnSync is fully mocked, so no real spawn runs.
-    function captureGitSpawnOptions(opts) {
-      const original = childProcess.spawnSync;
-      let captured = null;
-      childProcess.spawnSync = (file, args, options) => {
-        captured = { file, args, options };
-        return { status: 0, stdout: '', stderr: '' };
-      };
-      try {
-        execGit(['status', '--porcelain'], opts);
-      } finally {
-        childProcess.spawnSync = original;
-      }
-      return captured;
+describe('execFossil', () => {
+  /** Run execFossil with spawnSync mocked; returns what it was handed. No real spawn runs. */
+  function captureFossilSpawn(args, opts) {
+    const original = childProcess.spawnSync;
+    let captured = null;
+    childProcess.spawnSync = (file, argv, options) => {
+      captured = { file, argv, options };
+      return { status: 0, stdout: ' out \n', stderr: '' };
+    };
+    try {
+      return { result: execFossil(args, opts), captured };
+    } finally {
+      childProcess.spawnSync = original;
     }
+  }
 
-    test('defaults to GIT_OPTIONAL_LOCKS=0', () => {
-      const captured = captureGitSpawnOptions();
-      assert.ok(captured, 'spawnSync was not called');
-      assert.equal(captured.file, 'git');
-      assert.equal(captured.options.env.GIT_OPTIONAL_LOCKS, '0');
-    });
+  test('spawns fossil with the argv, cwd, a bound, hidden window and closed stdin', () => {
+    // A fixture value proving the caller's timeout is forwarded, not a timing assertion.
+    const EXEC_FOSSIL_OPTION_PASSTHROUGH_TIMEOUT_MS = 4321;
+    const { result, captured } = captureFossilSpawn(['status'], { cwd: 'C:/x', timeout: EXEC_FOSSIL_OPTION_PASSTHROUGH_TIMEOUT_MS });
+    assert.equal(captured.file, 'fossil');
+    assert.deepEqual(captured.argv, ['status']);
+    assert.equal(captured.options.cwd, 'C:/x');
+    assert.equal(captured.options.timeout, EXEC_FOSSIL_OPTION_PASSTHROUGH_TIMEOUT_MS);
+    assert.equal(captured.options.windowsHide, true);
+    assert.equal(captured.options.stdio[0], 'ignore');
+    assert.deepEqual(result, { exitCode: 0, stdout: 'out', stderr: '', signal: null, error: null, timedOut: false });
+  });
 
-    test('the non-interactive defaults are preserved', () => {
-      const captured = captureGitSpawnOptions();
-      assert.equal(captured.options.env.GIT_TERMINAL_PROMPT, '0');
-      assert.equal(captured.options.env.GCM_INTERACTIVE, 'never');
-    });
+  test('inherits the parent env (FOSSIL_USER, FOSSIL_HOME) and lets opts.env override', () => {
+    const { captured } = captureFossilSpawn(['info'], { env: { FOSSIL_USER: 'override' } });
+    for (const key of Object.keys(process.env)) {
+      if (key === 'FOSSIL_USER') continue;
+      assert.deepEqual(captured.options.env[key], process.env[key], `env must inherit ${key}`);
+    }
+    assert.equal(captured.options.env.FOSSIL_USER, 'override');
+  });
 
-    test('the env inherits the parent environment', () => {
-      // A minimal env would drop PATH, HOME and the user's git config, so the
-      // assertion is over the whole inherited surface, not one key.
-      //
-      // The keys execGit sets on purpose are not inherited and are asserted by the
-      // sibling rows: a parent that already carries one (the Windows runner sets
-      // GCM_INTERACTIVE=Never) must not turn the intended override into a failure.
-      const OVERRIDDEN_ON_PURPOSE = new Set(['GIT_OPTIONAL_LOCKS', 'GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE']);
-      const captured = captureGitSpawnOptions();
-      for (const key of Object.keys(process.env)) {
-        if (OVERRIDDEN_ON_PURPOSE.has(key.toUpperCase())) continue;
-        if (GIT_LOCATION_ENV_VARS.includes(key.toUpperCase())) continue; // scrubbed on purpose (#5548)
-        assert.deepEqual(
-          captured.options.env[key], process.env[key],
-          `env must inherit ${key} from the parent process`);
-      }
-    });
-
-    test('a caller can opt back in through opts.env', () => {
-      // A writing command, or a status whose index refresh the caller wants
-      // persisted, must be able to turn the default back off. opts.env is
-      // spread last precisely so this override wins.
-      const captured = captureGitSpawnOptions({ env: { GIT_OPTIONAL_LOCKS: '1' } });
-      assert.equal(captured.options.env.GIT_OPTIONAL_LOCKS, '1');
-    });
-
-    test('argv and the spawn bounds are unchanged', () => {
-      // Only the env may change: a rewritten argv or a dropped timeout would
-      // be a behavior change smuggled in under this fix. The timeout is a
-      // fixture value proving execGit still forwards the caller's own option —
-      // execGit is fully mocked above, so no wall clock is involved.
-      const EXEC_GIT_OPTION_PASSTHROUGH_TIMEOUT_MS = 4321;
-      const captured = captureGitSpawnOptions({
-        cwd: tmpDir,
-        timeout: EXEC_GIT_OPTION_PASSTHROUGH_TIMEOUT_MS,
-      });
-      assert.deepEqual(captured.args, ['status', '--porcelain']);
-      assert.equal(captured.options.cwd, tmpDir);
-      assert.equal(captured.options.timeout, EXEC_GIT_OPTION_PASSTHROUGH_TIMEOUT_MS);
-      assert.equal(captured.options.encoding, 'utf-8');
-      assert.equal(captured.options.windowsHide, true);
-    });
+  test('a real fossil answers version, and a non-checkout fails without throwing', { skip: skipUnless('fossil') }, () => {
+    const v = execFossil(['version']);
+    assert.equal(v.exitCode, 0);
+    assert.match(v.stdout, /fossil version/i);
+    const dir = createTempDir('gsd-not-a-checkout-');
+    try {
+      assert.notEqual(execFossil(['status'], { cwd: dir }).exitCode, 0);
+    } finally {
+      cleanup(dir);
+    }
   });
 });
 

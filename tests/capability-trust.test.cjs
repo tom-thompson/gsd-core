@@ -142,9 +142,9 @@ test('reserved namespace: ordinary ids and non-strings are not reserved', () => 
 // evaluateSourceAllowed (strictKnownRegistries)
 // ---------------------------------------------------------------------------
 
-const gitSpec = { kind: 'git', raw: 'https://github.com/me/cap.git', target: 'https://github.com/me/cap.git' };
+const ghSpec = { kind: 'tarball', raw: 'https://github.com/me/cap.tgz', target: 'https://github.com/me/cap.tgz' };
 const subSpec = { kind: 'tarball', raw: 'https://api.github.com/x.tgz', target: 'https://api.github.com/x.tgz' };
-const evilSpec = { kind: 'git', raw: 'https://evilgithub.com/x.git', target: 'https://evilgithub.com/x.git' };
+const evilSpec = { kind: 'tarball', raw: 'https://evilgithub.com/x.tgz', target: 'https://evilgithub.com/x.tgz' };
 const localSpec = { kind: 'local', raw: './cap', target: '/abs/cap' };
 const npmSpec = { kind: 'npm', raw: 'my-pkg@1.0.0', target: 'my-pkg@1.0.0' };
 
@@ -154,26 +154,20 @@ test('source policy: local is always allowed regardless of strict list', () => {
 });
 
 test('source policy: undefined/null is permissive for external sources', () => {
-  assert.strictEqual(trust.evaluateSourceAllowed(gitSpec, undefined).allowed, true);
-  assert.strictEqual(trust.evaluateSourceAllowed(gitSpec, null).allowed, true);
+  assert.strictEqual(trust.evaluateSourceAllowed(ghSpec, undefined).allowed, true);
+  assert.strictEqual(trust.evaluateSourceAllowed(ghSpec, null).allowed, true);
 });
 
 test('source policy: [] blocks all external installs', () => {
-  const v = trust.evaluateSourceAllowed(gitSpec, []);
+  const v = trust.evaluateSourceAllowed(ghSpec, []);
   assert.strictEqual(v.allowed, false);
   assert.match(v.reason, /strict_known_registries is \[\]/);
 });
 
 test('source policy: host allowlist matches exact host and subdomains, not lookalikes', () => {
-  assert.strictEqual(trust.evaluateSourceAllowed(gitSpec, ['github.com']).allowed, true);
+  assert.strictEqual(trust.evaluateSourceAllowed(ghSpec, ['github.com']).allowed, true);
   assert.strictEqual(trust.evaluateSourceAllowed(subSpec, ['github.com']).allowed, true);
   assert.strictEqual(trust.evaluateSourceAllowed(evilSpec, ['github.com']).allowed, false);
-});
-
-test('source policy: scp-style git url host is extracted', () => {
-  const scp = { kind: 'git', raw: 'git@github.com:me/cap.git', target: 'git@github.com:me/cap.git' };
-  assert.strictEqual(trust.evaluateSourceAllowed(scp, ['github.com']).allowed, true);
-  assert.strictEqual(trust.evaluateSourceAllowed(scp, ['gitlab.com']).allowed, false);
 });
 
 test('source policy: npm requires the literal "npm" allowlist token', () => {
@@ -183,9 +177,9 @@ test('source policy: npm requires the literal "npm" allowlist token', () => {
 
 test('source policy: a malformed (non-array, non-null) strict value FAILS CLOSED', () => {
   // e.g. a hand-edited config stored the JSON as a string instead of an array.
-  assert.strictEqual(trust.evaluateSourceAllowed(gitSpec, '[]').allowed, false);
-  assert.strictEqual(trust.evaluateSourceAllowed(gitSpec, 'github.com').allowed, false);
-  assert.strictEqual(trust.evaluateSourceAllowed(gitSpec, 42).allowed, false);
+  assert.strictEqual(trust.evaluateSourceAllowed(ghSpec, '[]').allowed, false);
+  assert.strictEqual(trust.evaluateSourceAllowed(ghSpec, 'github.com').allowed, false);
+  assert.strictEqual(trust.evaluateSourceAllowed(ghSpec, 42).allowed, false);
 });
 
 test('source policy: a UNC network path is treated as external, not auto-allowed local', () => {
@@ -244,7 +238,7 @@ test('engines: unsatisfied current version falls back to newest working compatVe
 
 test('install trust: declarative capability is allowed without consent', () => {
   const v = trust.evaluateInstallTrust({
-    parsed: gitSpec,
+    parsed: ghSpec,
     manifest: { id: 'cap', version: '1.0.0', agents: ['a'] },
     hostVersion: '1.6.0',
   });
@@ -254,7 +248,7 @@ test('install trust: declarative capability is allowed without consent', () => {
 
 test('install trust: executable capability is allowed but requires consent', () => {
   const v = trust.evaluateInstallTrust({
-    parsed: gitSpec,
+    parsed: ghSpec,
     manifest: { id: 'cap', version: '1.0.0', hooks: [{ event: 'E', script: 'h.js' }] },
     hostVersion: '1.6.0',
   });
@@ -265,7 +259,7 @@ test('install trust: executable capability is allowed but requires consent', () 
 
 test('install trust: reserved namespace blocks (and suppresses consent)', () => {
   const v = trust.evaluateInstallTrust({
-    parsed: gitSpec,
+    parsed: ghSpec,
     manifest: { id: 'gsd-evil', version: '1.0.0', hooks: [{ event: 'E', script: 'h.js' }] },
     hostVersion: '1.6.0',
   });
@@ -287,7 +281,7 @@ test('install trust: blocked source contributes a block reason', () => {
 
 test('install trust: engines mismatch blocks with a compatVersions hint when available', () => {
   const v = trust.evaluateInstallTrust({
-    parsed: gitSpec,
+    parsed: ghSpec,
     manifest: { id: 'cap', version: '3.0.0', engines: { gsd: '>=2.0.0' }, compatVersions: { '1.4.0': '>=1.5.0 <2.0.0' } },
     hostVersion: '1.6.0',
   });
@@ -300,7 +294,7 @@ test('install trust: a declared artifact missing from the staged bundle blocks t
   try {
     // hook declares hooks/run.js but the staged bundle does not contain it.
     const v = trust.evaluateInstallTrust({
-      parsed: gitSpec,
+      parsed: ghSpec,
       manifest: { id: 'cap', version: '1.0.0', hooks: [{ event: 'E', script: 'hooks/run.js' }] },
       stagedDir: dir,
       hostVersion: '1.6.0',
@@ -316,7 +310,7 @@ test('install trust: a traversal artifact path blocks the install', () => {
   const dir = tmpDir();
   try {
     const v = trust.evaluateInstallTrust({
-      parsed: gitSpec,
+      parsed: ghSpec,
       manifest: { id: 'cap', version: '1.0.0', hooks: [{ event: 'E', script: '../../../etc/evil.sh' }] },
       stagedDir: dir,
       hostVersion: '1.6.0',
@@ -661,19 +655,6 @@ test('#3514: integrityPinned:false verdict carries integrityStatus "unverified" 
   const joined = trust.summarizeDisclosure(v.disclosure).join('\n');
   assert.match(joined, /NO PINNED HASH/i);
   assert.match(joined, /staged unverified/i);
-});
-
-test('#3514: integrityPin git-commit renders the commit-pinned line, never a sha512 claim', () => {
-  const v = trust.evaluateInstallTrust({
-    parsed: { kind: 'git', raw: 'https://example.com/cap.git#sha:0123456789abcdef0123456789abcdef01234567', target: 'https://example.com/cap.git' },
-    manifest: EXEC_MANIFEST_3514,
-    hostVersion: '1.6.0',
-    integrityPin: 'git-commit',
-  });
-  assert.strictEqual(v.disclosure.integrityStatus, 'commit-pinned');
-  const joined = trust.summarizeDisclosure(v.disclosure).join('\n');
-  assert.match(joined, /pinned to a git commit/i);
-  assert.doesNotMatch(joined, /sha512 pin/i, 'a commit pin must not be reported as a sha512 pin');
 });
 
 test('#3514: legacy callers (no integrityPin) see no integrity line — byte-identical rendering', () => {

@@ -48,7 +48,7 @@ test('debt marker gate stays self-evidencing and unconditional (not routed throu
 
 test('carried-forward gaps and regressions still block unconditionally, evidence or not', () => {
   assert.match(verifier, /carried-forward gap \(Step 0's `gaps:`\)/);
-  assert.match(verifier, /git-modified since the prior `verified:` timestamp/);
+  assert.match(verifier, /modified \(a check-in touched it\) since the prior `verified:` timestamp/);
 });
 
 test('unresolvable git history fails closed toward blocking', () => {
@@ -120,8 +120,8 @@ test('reference file defines deterministic evidence as a run-red test or a repro
   assert.match(gate, /is not evidence, however well-reasoned/);
 });
 
-test('reference file uses file-level git check, not line-level (reliability tradeoff is disclosed)', () => {
-  assert.match(gate, /git log --since="\$PREV_VERIFIED_TS" --oneline -- "\$file"/);
+test('reference file uses a file-level Fossil check, not line-level (reliability tradeoff is disclosed)', () => {
+  assert.match(gate, /fossil timeline after "\$PREV_VERIFIED_TS" -t ci -p "\$file"/);
   assert.match(gate, /Check file-level, not\s*\n\s*line-level/);
 });
 

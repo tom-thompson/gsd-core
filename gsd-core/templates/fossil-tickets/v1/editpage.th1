@@ -1,0 +1,194 @@
+<th1>
+  if {![info exists mutype]} {set mutype Markdown}
+  if {![info exists icomment]} {set icomment {}}
+  if {![info exists username]} {set username $login}
+  if {[info exists submit]} {
+    if {$mutype eq "Wiki"} {
+      set mimetype text/x-fossil-wiki
+    } elseif {$mutype eq "Markdown"} {
+      set mimetype text/x-markdown
+    } elseif {$mutype eq "HTML"} {
+      set mimetype text/html
+    } elseif {$mutype eq {[links only]}} {
+      set mimetype text/x-fossil-plain
+    } else {
+      set mimetype text/plain
+    }
+    submit_ticket
+    set preview 1
+  }
+</th1>
+<table cellpadding="5">
+<tr><td class="tktDspLabel">Title:</td><td>
+<input type="text" name="title" value="$<title>" size="60">
+</td></tr>
+
+<tr><td class="tktDspLabel">Status:</td><td>
+<th1>combobox status $status_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Type:</td><td>
+<th1>combobox type $type_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Severity:</td><td>
+<th1>combobox severity $severity_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Priority:</td><td>
+<th1>combobox priority $priority_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Resolution:</td><td>
+<th1>combobox resolution $resolution_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Subsystem:</td><td>
+<th1>combobox subsystem $subsystem_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Assigned&nbsp;To:</td><td>
+<th1>combobox assigned_to $assigned_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Scope:</td><td>
+<th1>combobox gsd_scope $gsd_scope_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Kind:</td><td>
+<th1>combobox gsd_kind $gsd_kind_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Category:</td><td>
+<th1>combobox gsd_category $gsd_category_choices 1</th1>
+</td></tr>
+
+<tr><td class="tktDspLabel">Milestone&nbsp;/&nbsp;Phase&nbsp;/&nbsp;Plan:</td><td>
+<input type="text" name="gsd_milestone" size="8" value="$<gsd_milestone>">
+<input type="text" name="gsd_phase" size="6" value="$<gsd_phase>">
+<input type="text" name="gsd_plan" size="8" value="$<gsd_plan>">
+</td></tr>
+
+<tr><td class="tktDspLabel">Parent&nbsp;Ticket:</td><td>
+<input type="text" name="gsd_parent" size="50" value="$<gsd_parent>">
+</td></tr>
+
+<tr><td class="tktDspLabel">Wiki&nbsp;Page:</td><td>
+<input type="text" name="gsd_wiki" size="50" value="$<gsd_wiki>">
+</td></tr>
+
+<tr><td class="tktDspLabel">Branch&nbsp;/&nbsp;Check-in:</td><td>
+<input type="text" name="gsd_branch" size="30" value="$<gsd_branch>">
+<input type="text" name="gsd_checkin" size="20" value="$<gsd_checkin>">
+</td></tr>
+
+<th1>enable_output [hascap e]</th1>
+  <tr><td class="tktDspLabel">Contact:</td><td>
+  <input type="text" name="private_contact" size="40"
+   value="$<private_contact>">
+  </td></tr>
+<th1>enable_output 1</th1>
+
+<tr><td class="tktDspLabel">Version&nbsp;Found&nbsp;In:</td><td>
+<input type="text" name="foundin" size="50" value="$<foundin>">
+</td></tr>
+
+<tr><td colspan="2">
+  Append Remark with format
+ <th1>combobox mutype {HTML {[links only]} Markdown {Plain Text} Wiki} 1</th1>
+  from
+  <input type="text" name="username" value="$<username>" size="30">:<br>
+  <textarea name="icomment" cols="80" rows="15"
+   wrap="virtual" class="wikiedit">$<icomment></textarea>
+</td></tr>
+
+<th1>enable_output [info exists preview]</th1>
+<tr><td colspan="2">
+Description Preview:<br><hr>
+<th1>
+if {$mutype eq "Wiki"} {
+  wiki $icomment
+} elseif {$mutype eq "Plain Text"} {
+  set r [randhex]
+  wiki "<verbatim-$r>\n[string trimright $icomment]\n</verbatim-$r>"
+} elseif {$mutype eq "Markdown"} {
+  html [lindex [markdown "$icomment\n"] 1]
+} elseif {$mutype eq {[links only]}} {
+  set r [randhex]
+  wiki "<verbatim-$r links>\n[string trimright $icomment]</verbatim-$r>"
+} else {
+  wiki "<nowiki>\n[string trimright $icomment]\n</nowiki>"
+}
+</th1>
+<hr>
+</td></tr>
+<th1>enable_output 1</th1>
+
+<tr>
+<td align="right">
+<input type="submit" name="preview" value="Preview">
+</td>
+<td align="left">See how the description will appear after formatting.</td>
+</tr>
+
+<th1>enable_output [info exists preview]</th1>
+<tr>
+<td align="right">
+<input type="submit" name="submit" value="Submit">
+</td>
+<td align="left">Apply the changes shown above</td>
+</tr>
+<th1>enable_output 1</th1>
+
+<tr>
+<td align="right">
+<input type="submit" name="cancel" value="Cancel">
+</td>
+<td>Abandon this edit</td>
+</tr>
+
+<th1>
+set seenRow 0
+set alwaysPlaintext [info exists plaintext]
+query {SELECT datetime(tkt_mtime,toLocal()) AS xdate, login AS xlogin,
+              mimetype as xmimetype, icomment AS xcomment,
+              username AS xusername
+         FROM ticketchng
+        WHERE tkt_id=$tkt_id AND length(icomment)>0} {
+  if {$seenRow} {
+    html "<hr>\n"
+  } else {
+    html "<tr><td colspan='2'><hr></td></tr>\n"
+    html "<tr><td colspan='2' class='tktDspLabel' style='text-align:left'>\n"
+    html "Previous User Comments:</td></tr>\n"
+    html "<tr><td colspan='2' class='tktDspValue'><div class='tktCommentArea'>\n"
+    set seenRow 1
+  }
+  html "<div class='tktCommentEntry'>"
+  html "<span class='tktDspCommenter'>"
+  puts $xlogin
+  if {$xlogin ne $xusername && [string length $xusername]>0} {
+    puts " (claiming to be $xusername)"
+  }
+  puts " added on $xdate:"
+  html "</span>\n"
+  if {$alwaysPlaintext || $xmimetype eq "text/plain"} {
+    set r [randhex]
+    if {$xmimetype ne "text/plain"} {puts "($xmimetype)\n"}
+    wiki "<verbatim-$r>[string trimright $xcomment]</verbatim-$r>\n"
+  } elseif {$xmimetype eq "text/x-fossil-wiki"} {
+    wiki "<p>\n[string trimright $xcomment]\n</p>\n"
+  } elseif {$xmimetype eq "text/x-markdown"} {
+    html [lindex [markdown $xcomment] 1]
+  } elseif {$xmimetype eq "text/html"} {
+    wiki "<p><nowiki>\n[string trimright $xcomment]\n</nowiki>\n"
+  } else {
+    set r [randhex]
+    wiki "<verbatim-$r links>[string trimright $xcomment]</verbatim-$r>\n"
+  }
+  html "</div>"; # .tktCommentEntry
+}
+if {$seenRow} {html "</div></td></tr>\n"}
+</th1>
+
+</table>

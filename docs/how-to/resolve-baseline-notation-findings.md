@@ -55,7 +55,7 @@ Measure `HEAD` again after changing the command. A notation copied from the old 
 | `malformed` | Write `HEAD=<value> EXPECT<op><value>`. The operator is one of `==` `!=` `>=` `>` `<=` `<` (`=`, `=>` and `≥` are not operators). |
 | `bad_value` | Use an integer, `absent`, `present`, or `error:<exit code 1-255>`. A missing file is `error:2`, not `0`. |
 | `ordering_needs_integer` | `>`, `>=`, `<` and `<=` need an integer `EXPECT`. For presence, use `EXPECT==present`. |
-| `bad_rev` | Write `@` with the commit sha you measured at (`git rev-parse --short HEAD`), not `HEAD~1` or a branch name. |
+| `bad_rev` | Write `@` with the check-in hash you measured at (`gsd-tools vcs head --raw`), not a relative name such as `prev` or a branch name. |
 | `pin_conflict` | Keep either `@<sha>` or `UNPINNED`, not both. |
 | `unrecognized_trailing` | Check the spelling after `EXPECT`. Only `@<sha>`, `GUARD MUTATION: <ref>` and `UNPINNED` are allowed, in that order. |
 | `unterminated` | Close the bracket on the same line. |

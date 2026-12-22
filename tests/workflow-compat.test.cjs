@@ -75,8 +75,8 @@ describe('workflow CLI compatibility (#1759)', () => {
   __foldDescribe("folded:feat-41-ship-tdd-audit-gate-status (consolidation epic #1969 B8 #1977)", () => {
 'use strict';
 
-// feat(#41): /gsd-ship generate_pr_body emits a TDD Audit table + an aggregate
-// `gate-status:` trailer so the per-commit TDD gate trail survives squash-merge.
+// feat(#41): /gsd-ship generate_ship_note emits a TDD Audit table + an aggregate
+// `gate-status:` trailer so the per-check-in TDD gate trail survives the merge into trunk.
 // These assertions pin the shipped workflow prose in gsd-core/workflows/ship.md.
 
 const fs = require('node:fs');
@@ -92,49 +92,23 @@ function readRepoFile(relativePath) {
 describe('feat-41: ship.md TDD Audit gate-status extraction', () => {
   const workflow = readRepoFile('gsd-core/workflows/ship.md');
 
-  test('adds a "## TDD Audit" section to the generated PR body', () => {
+  test('adds a "## TDD Audit" section to the generated ship note', () => {
     assert.match(workflow, /## TDD Audit/);
   });
 
-  test('shipped TDD-Audit trailer token round-trips through git (#3962)', (t) => {
-    // `_` is not a valid git trailer token character, so a `gate-status:`
-    // trailer is invisible to interpret-trailers and %(trailers:key=...) -- the
-    // audit read returned empty for every commit and self-suppression hid it.
-    // Extract the token the shipped workflow actually reads, then prove REAL
-    // git can match a commit carrying that exact trailer.
-    const { createTempGitProject, cleanup } = require('./helpers.cjs');
-    const { runGit } = require('./helpers/process-seam.cjs');
-    const tokenMatch = workflow.match(/trailers:key=([A-Za-z-]+),/);
-    assert.ok(tokenMatch, 'ship.md must read %(trailers:key=<token>,...) with a simple token');
-    const token = tokenMatch[1];
-    assert.ok(!token.includes('_'),
-      `trailer token "${token}" contains "_" -- git ignores such trailers entirely (#3962)`);
-
-    const tmpDir = createTempGitProject('gsd-3962-');
-    t.after(() => cleanup(tmpDir));
-    const msg = `test(2-01): probe\n\n${token}: skill\n`;
-    const c = runGit(['commit', '--allow-empty', '-m', msg], { cwd: tmpDir });
-    assert.equal(c.outcome, 'exited', `probe commit must exit cleanly: ${c.stderr}`);
-    const r = runGit(
-      ['log', '-1', `--format=%(trailers:key=${token},valueonly)`],
-      { cwd: tmpDir },
-    );
-    assert.equal(r.stdout.trim(), 'skill',
-      `a commit carrying "${token}: skill" must read back as "skill" via the shipped token`);
+  test('reads gate-status from the comment trailer block only, not a raw body grep', () => {
+    assert.match(workflow, /trailer block/);
+    assert.match(workflow, /never from a match anywhere in the comment/);
   });
 
-  test('extracts gate-status via Git native trailer machinery, not a raw body grep', () => {
-    assert.match(workflow, /trailers:key=gate-status/);
+  test('scopes the scan to the branch range from its merge-base with BASE_BRANCH', () => {
+    assert.match(workflow, /vcs merge-base "\$\{BASE_BRANCH\}" "\$\{CURRENT_BRANCH\}"/);
+    assert.match(workflow, /vcs range --from "\$\{RANGE_BASE\}" --to "\$\{CURRENT_BRANCH\}"/);
+    assert.match(workflow, /drop the entry whose `id` is `RANGE_BASE`/);
   });
 
-  test('scopes the scan to the merge-base..HEAD range', () => {
-    assert.match(workflow, /merge-base/);
-    assert.match(workflow, /\.\.HEAD/);
-    assert.match(workflow, /BASE_BRANCH/);
-  });
-
-  test('excludes merge commits from the audit', () => {
-    assert.match(workflow, /--no-merges/);
+  test('excludes merge check-ins from the audit', () => {
+    assert.match(workflow, /every merge check-in/);
   });
 
   test('renders a Test commit / Impl commit / gate-status table', () => {
@@ -165,8 +139,8 @@ describe('feat-41: ship.md TDD Audit gate-status extraction', () => {
     );
   });
 
-  test('places the aggregate trailer on the final line so squash-merge carries it', () => {
-    assert.match(workflow, /squash/i);
+  test('places the aggregate trailer on the final line so the merge check-in carries it', () => {
+    assert.match(workflow, /merge check-in on `\$\{BASE_BRANCH\}` carries the aggregate/);
     assert.match(workflow, /final line|last line/i);
   });
 

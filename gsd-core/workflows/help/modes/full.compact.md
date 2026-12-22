@@ -1,7 +1,7 @@
 Apply response_language to all user-facing prose — narration between tool calls, status updates, progress notes, and findings included; preserve code, paths, and identifiers.
 
 <purpose>
-Display the complete GSD Core command reference. Output ONLY the reference content. Do NOT add project-specific analysis, git status, next-step suggestions, or any commentary beyond the reference.
+Display the complete GSD Core command reference. Output ONLY the reference content. Do NOT add project-specific analysis, VCS status, next-step suggestions, or any commentary beyond the reference.
 </purpose>
 
 <reference>
@@ -109,7 +109,7 @@ Usage: `/gsd:phase "Add admin dashboard"`
 Usage: `/gsd:phase --insert 7 "Fix critical auth bug"`
 Result: Creates Phase 7.1
 
-**`/gsd:phase --remove <number>`** — Deletes a future (unstarted) phase and renumbers subsequent phases; git commit preserves history.
+**`/gsd:phase --remove <number>`** — Deletes a future (unstarted) phase and renumbers subsequent phases; the Fossil check-in preserves history.
 
 Usage: `/gsd:phase --remove 17`
 Result: Phase 17 deleted, phases 18-20 become 17-19
@@ -200,21 +200,15 @@ Usage: `/gsd:verify-work 3`
 
 ### Ship Work
 
-**`/gsd:ship [phase]`** — Pushes branch, opens a PR with a body from SUMMARY/VERIFICATION/REQUIREMENTS, optionally requests review, updates STATE.md. Requires a verified phase and authenticated `gh`.
+**`/gsd:ship [phase]`** — Commits remaining work, merges the phase branch into `trunk` with a ship note from SUMMARY/VERIFICATION/REQUIREMENTS, runs `fossil sync`, records the ship on the phase ticket, updates STATE.md. Requires a verified, complete phase.
 
-Usage: `/gsd:ship 4` or `/gsd:ship 4 --draft`
+Usage: `/gsd:ship 4`
 
 ---
 
 **`/gsd:review --phase N [--claude] [--codex] [--coderabbit] [--opencode] [--qwen] [--cursor] [--agy] [--all] [--plans <id,...> | --gaps | --unexecuted] [--cycle-summary]`** — Detects available external AI CLIs, each independently reviews the phase's plans with the same structured prompt (CodeRabbit reviews the live diff, up to ~5 min), produces REVIEWS.md with consensus. `--plans`/`--gaps`/`--unexecuted` review a subset and keep earlier findings for the rest. Feed back via `/gsd:plan-phase N --reviews`.
 
 Usage: `/gsd:review --phase 3 --all`
-
----
-
-**`/gsd:pr-branch [target]`** — Classifies commits (code-only/planning-only/mixed), cherry-picks code onto a clean branch so reviewers see no `.planning/` artifacts.
-
-Usage: `/gsd:pr-branch` or `/gsd:pr-branch main`
 
 ---
 
@@ -305,7 +299,7 @@ Every command below is also a live `/gsd-*` slash command, grouped by purpose.
 
 - **`/gsd:health [--repair] [--context]`** — Diagnoses planning-directory health, optionally repairs.
 - **`/gsd:forensics [problem description]`** — Post-mortem investigation for failed GSD workflows.
-- **`/gsd:undo --last N | --phase NN | --plan NN-MM`** — Safe git revert using the phase manifest with dependency checks.
+- **`/gsd:undo --last N | --phase NN | --plan NN-MM`** — Safe Fossil revert within the phase's own check-in window, with dependency checks.
 - **`/gsd:docs-update [--force] [--verify-only]`** — Generates/updates docs verified against the codebase.
 - **`/gsd:extract-learnings <phase>`** — Extracts decisions, lessons, patterns, surprises from phase artifacts.
 
@@ -316,7 +310,7 @@ Every command below is also a live `/gsd-*` slash command, grouped by purpose.
 - **`/gsd:mempalace-capture [artifact-type]`** — Files a phase artifact into MemPalace, mirrors decisions into its temporal KG.
 - **`/gsd:thread [list [--open|--resolved] | close <slug> | status <slug> | name | description]`** — Manages persistent context threads across sessions.
 - **`/gsd:profile-user [--questionnaire] [--refresh]`** — Generates a developer behavioral profile + Claude-discoverable artifacts.
-- **`/gsd:stats`** — Project statistics: phases, plans, requirements, git metrics, timeline.
+- **`/gsd:stats`** — Project statistics: phases, plans, requirements, Fossil metrics, timeline.
 
 ### Workflow & Orchestration
 
@@ -328,7 +322,8 @@ Every command below is also a live `/gsd-*` slash command, grouped by purpose.
 
 ### Repository Integration
 
-- **`/gsd:inbox [--issues] [--prs] [--label] [--close-incomplete] [--repo owner/repo]`** — Triages open GitHub issues/PRs against project templates and contribution guidelines.
+- **`/gsd:inbox [--external] [--gsd] [--apply] [--close-incomplete] [--limit N]`** — Triages the Fossil ticket inbox: unassigned, external and untriaged tickets.
+- **`/gsd:tickets [check | apply | migrate]`** — Checks the Fossil ticket setup against the GSD ticket schema; applies or migrates on confirmation.
 
 ### Namespace Routers (model-facing meta-skills)
 

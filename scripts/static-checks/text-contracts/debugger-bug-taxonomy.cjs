@@ -64,7 +64,7 @@ module.exports = {
       .satisfies((text) => tableRows(text).length >= 3 || `found ${tableRows(text).length}`, 'the routing table must have at least 3 class rows')
       .satisfies(onRow('bohrbug', (row) => row.includes('reproduc') || 'no reproduction'), 'the Bohrbug row must include reproduction')
       .satisfies(onRow('bohrbug', (row) => row.includes('sbfl') || 'no SBFL'), 'the Bohrbug row must include SBFL (Phase 1.25, not the epic shorthand Phase 1B)')
-      .satisfies(onRow('bohrbug', (row) => row.includes('bisect') || 'no bisect'), 'the Bohrbug row must include git bisect')
+      .satisfies(onRow('bohrbug', (row) => row.includes('bisect') || 'no bisect'), 'the Bohrbug row must include fossil bisect')
       .satisfies(onRow('heisenbug', (row) => /record-replay|stability/.test(row) || hasWord(row, 'rr') || 'no record-replay, rr or stability'), 'the Heisenbug row must include record-replay (rr) and/or stability-stress')
       .satisfies(onRow('heisenbug', (row) => row.includes('sbfl') || 'no SBFL'), 'the Heisenbug row must reference SBFL (in the revoke column)')
       .satisfies(onRow('heisenbug', (row) => /revoke|revocat/.test(row) || 'no revoke'), 'the Heisenbug row must state SBFL is REVOKED if already run (Phase 1.25 precedes classification)')

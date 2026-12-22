@@ -44,8 +44,8 @@ Often you'll spot the bug mid-explanation: "Wait, I never verified that B return
 
 **How:** Binary search over the change space — not just the code, but the commits, configs, and inputs.
 
-**Over commits (use git bisect):**
-Already covered under Git Bisect. But delta debugging extends it: after finding the breaking commit, delta-debug the commit itself — identify which of its N changed files/lines actually causes the failure.
+**Over check-ins (use fossil bisect):**
+Already covered under Fossil Bisect. But delta debugging extends it: after finding the breaking commit, delta-debug the commit itself — identify which of its N changed files/lines actually causes the failure.
 
 **Over code (systematic elimination):**
 1. Identify the boundary: a known-good state (commit, config, input) vs the broken state
@@ -203,22 +203,22 @@ app.use(bodyParser.json({ limit: '50mb' })); // Uncomment, test → BREAKS
 // FOUND: Body size limit too high causes memory issues
 ```
 
-## Git Bisect
+## Fossil Bisect
 
-**When:** Feature worked in past, broke at unknown commit.
+**When:** Feature worked in past, broke at unknown check-in.
 
-**How:** Binary search through git history.
+**How:** Binary search through the repository history.
 
 ```bash
-git bisect start
-git bisect bad              # Current commit is broken
-git bisect good abc123      # This commit worked
-# Git checks out middle commit
-git bisect bad              # or good, based on testing
-# Repeat until culprit found
+fossil bisect reset
+fossil bisect bad              # The current check-in is broken
+fossil bisect good abc123      # This check-in worked
+# Fossil updates the checkout to the middle check-in
+fossil bisect bad              # or good, based on testing
+# Repeat until culprit found; `fossil bisect reset` when done
 ```
 
-100 commits between working and broken: ~7 tests to find exact breaking commit.
+100 check-ins between working and broken: ~7 tests to find the exact breaking check-in.
 
 ## Follow the Indirection
 

@@ -136,15 +136,15 @@ Se você precisar executar um comando em um workstream específico sem alterar o
 
 Escolha workstreams quando:
 
-- Todo o trabalho está no **mesmo repositório** e compartilha o mesmo histórico git
+- Todo o trabalho está no **mesmo repositório** e compartilha o mesmo histórico Fossil
 - Você quer planejar ou discutir diferentes áreas de preocupação (API, UI, infra) **de forma simultânea** sem que o `STATE.md` de um workstream sobrescreva o de outro
 - Você não precisa de um branch separado por workstream no momento da criação (embora possa criar branches normalmente dentro da execução de cada workstream)
-- O custo de criação de worktrees git completos não é justificado pelo nível de isolamento necessário
+- O custo de criação de checkouts Fossil completos não é justificado pelo nível de isolamento necessário
 
 Escolha [workspaces](isolate-work-with-workspaces.md) quando:
 
 - Você está trabalhando em **múltiplos repositórios** (por exemplo, `hr-ui` e `ZeymoAPI`)
-- Você precisa do isolamento de uma **worktree ou clone git separado** por funcionalidade — branches, arquivos de lock e artefatos de build totalmente independentes
+- Você precisa do isolamento de um **checkout ou clone Fossil separado** por funcionalidade — branches, arquivos de lock e artefatos de build totalmente independentes
 - Você quer executar `/gsd-new-project` independentemente em cada workspace com uma raiz `.planning/` completamente separada, não um subdiretório do `.planning/` do repositório principal
 
 ---

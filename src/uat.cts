@@ -43,9 +43,7 @@ const { isAuditItemAcknowledged, deriveUatGapSnapshotValue } = auditMod;
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import verificationMod = require('./verification.cjs');
 const { reportStatusOf, isReportContained, VERIFICATION_STATUS } = verificationMod;
-// eslint-disable-next-line @typescript-eslint/no-require-imports
-import pristineBaseline = require('./pristine-baseline.cjs');
-const { gitExec } = pristineBaseline;
+import { fileAtCheckin as vcsFileAtCheckin } from './vcs.cjs';
 import { sanitizeForDisplay, PathAcceptance } from './security.cjs';
 import { requirePlanningArtifactPath, requireProjectContext, type ProjectContext } from './project-context.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- config-loader.cjs is an export= CommonJS module
@@ -651,7 +649,7 @@ interface CompleteUatSessionResult {
  * DURING the session — `complete_session` is where those rows were meant to
  * be committed, so a live-vs-result compare could report `changed: false` and
  * never commit them. `baseline` is now an explicit second input — the file's
- * content at git HEAD (`null` when untracked/absent; the caller resolves it,
+ * content at the current check-in (`null` when untracked/absent; the caller resolves it,
  * this core stays pure) — and the comparison is candidate-vs-baseline, not
  * candidate-vs-live: `changed` means "does the candidate MATERIALLY differ
  * from what is already committed", where MATERIAL excludes only the
@@ -734,31 +732,22 @@ function completeUatSession(
 }
 
 /**
- * Bounded, byte-exact read of `absPath` at git HEAD — the #5105 R1 `baseline`
- * input. Routes through `pristine-baseline.cts`'s shared `gitExec` (not the
- * trimming `execGit` shell projection, and not a second private
- * `execFileSync` wrapper — #5105 review finding 4): the comparison this
- * feeds is byte-sensitive (a trailing newline IS material), so the read must
- * not trim anything.
+ * Byte-exact read of `absPath` at the checkout's current check-in: the #5105
+ * R1 `baseline` input. Routes through `vcs.fileAtCheckin` (`fossil cat -o`),
+ * not the trimming shell projection: the comparison this feeds is
+ * byte-sensitive (a trailing newline IS material).
  *
- * The pathspec is git-native: `git show HEAD:./<basename>` run from the file's
- * own directory. A `./`-prefixed tree path is resolved by git relative to the
- * command's cwd (the form `verify.cts` uses via `rev-parse --show-prefix`), so
- * git — not JS — canonicalizes it: a symlinked `--cwd`, a project root in a
- * subdirectory of the repository, and Windows 8.3 / drive-case / forward-slash
- * toplevel shapes all resolve with no realpath or `path.relative` derivation,
- * and git itself contains the path inside the repository.
+ * The path is the file's basename, run from the file's own directory, so
+ * Fossil resolves it against the checkout (no realpath or `path.relative`
+ * derivation) and itself refuses paths outside the checkout.
  *
- * Returns `null` on any failure (git absent, not a repository, unborn HEAD,
- * the path untracked/absent at HEAD) — never throws, matching the "no
- * baseline" posture every other git-history reader in this codebase uses.
+ * Returns `null` on any failure (fossil absent, not a checkout, the file not
+ * managed at the current check-in): never throws, matching the "no baseline"
+ * posture every other history reader in this codebase uses.
  */
 function readBaselineAtHead(absPath: string): string | null {
-  try {
-    return gitExec(path.dirname(absPath), ['show', `HEAD:./${path.basename(absPath)}`]);
-  } catch {
-    return null;
-  }
+  const r = vcsFileAtCheckin(path.dirname(absPath), path.basename(absPath));
+  return r.ok ? r.value.toString('utf8') : null;
 }
 
 /**
@@ -774,7 +763,7 @@ function readBaselineAtHead(absPath: string): string | null {
  * report the real `committed`/`reason` outcome rather than assuming success.
  * A third `changed:false, restored:true` outcome (M1) writes the file — a
  * byte-exact restore to the committed baseline — but never commits: this is
- * still a no-op from git's perspective (see `completeUatSession`'s own doc).
+ * still a no-op from the VCS perspective (see `completeUatSession`'s own doc).
  */
 function cmdUatCompleteSession(
   ctx: ProjectContext,
@@ -810,7 +799,7 @@ function cmdUatCompleteSession(
   if (!result.changed) {
     // #5105 review finding 2: a `restored` result still writes (byte-exact
     // restore to HEAD's own committed form) but never commits — this is a
-    // no-op from git's perspective, not a new change.
+    // no-op from the VCS perspective, not a new change.
     if (result.restored) {
       fs.writeFileSync(resolvedPath, result.content);
     }
@@ -826,7 +815,7 @@ function cmdUatCompleteSession(
     commitRefusal(ctx: ProjectContext, files: string[] | undefined, filesRemoved: string[] | undefined): { reason: string; message: string } | null;
     commitDocsPolicyFor(ctx: ProjectContext, config: Record<string, unknown>, files: string[] | undefined): { resolved: boolean };
   };
-  // The UAT file is already written, so a commit the context refuses (not a git repository, or a file
+  // The UAT file is already written, so a commit the context refuses (not a Fossil checkout, or a file
   // outside the worktree) is reported in the envelope, never raised: this command's exit code answers
   // "did the session complete", and `committed:false` + `reason` answers the commit. cmdCommit's own order
   // is kept: a commit_docs skip wins over a refusal, so the refusal is checked only when the policy would

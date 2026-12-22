@@ -613,7 +613,7 @@ async function run(script, agentStub) {
   return new ASYNC_FUNCTION('agentStub', harness)(agentStub);
 }
 
-const META = { agent_id: 'a1', worktree_path: '/wt/a1', branch: 'worktree-wf-a1', expected_base: 'abc123' };
+const META = { agent_id: 'a1', checkout_path: '/wt/a1', branch: 'worktree-wf-a1', expected_base: 'abc123' };
 
 function twoPlanWave(secondUsesWorktree) {
   return {
@@ -633,7 +633,7 @@ describe('#4747 D: worktree metadata comes back through agent({ schema })', () =
   test('D8 the schema satisfies the documented contract', () => {
     const s = WORKTREE_METADATA_SCHEMA;
     assert.equal(s.type, 'object');
-    const keys = ['agent_id', 'worktree_path', 'branch', 'expected_base'];
+    const keys = ['agent_id', 'checkout_path', 'branch', 'expected_base'];
     assert.deepEqual(Object.keys(s.properties).sort(), [...keys].sort());
     assert.deepEqual([...s.required].sort(), [...keys].sort());
     for (const k of s.required) assert.ok(k in s.properties, k);
@@ -660,7 +660,7 @@ describe('#4747 D: worktree metadata comes back through agent({ schema })', () =
 
   test('D2/D3/D5 incomplete, null, and prose results give null metadata', async () => {
     const cases = [
-      ['missing field', { agent_id: 'a', worktree_path: '/w', branch: 'b' }],
+      ['missing field', { agent_id: 'a', checkout_path: '/w', branch: 'b' }],
       ['empty string field', Object.assign({}, META, { branch: '' })],
       ['non-string field', Object.assign({}, META, { expected_base: 7 })],
       ['agent resolved null', null],

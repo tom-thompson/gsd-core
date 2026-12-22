@@ -283,9 +283,9 @@ function checkW022(snapshot: PlanningSnapshot): Diagnostic[] {
 // registered here per the phase brief rather than in a new file, reading
 // only `snapshot.planningTracked` (`src/planning-snapshot.cts`'s
 // `buildPlanningTrackedField`). Fires ONLY when the probe's scope is
-// COMPLETE and both `ignored` and `tracked` are true: `.gitignore` has no
-// effect on files git already tracks, so a project that committed
-// `.planning/` before ignoring it keeps staging those files forever even
+// COMPLETE and both `ignored` and `tracked` are true: an ignore-glob has no
+// effect on files Fossil already manages, so a project that committed
+// `.planning/` before ignoring it keeps committing those files forever even
 // though `commit_docs` correctly auto-resolves `false`. Any other COMPLETE
 // combination (most importantly `ignored: false, tracked: true` — the
 // default, healthy state of every normal project) is silent; a degraded
@@ -302,9 +302,9 @@ function checkW029(snapshot: PlanningSnapshot): Diagnostic[] {
       code: 'W029',
       severity: SEVERITY.WARNING,
       message:
-        '.planning/ matches a gitignore rule but is still tracked by git — .gitignore has no effect on already-tracked files, so staging keeps picking them up',
+        '.planning/ matches an ignore-glob but is still managed by Fossil — an ignore-glob has no effect on managed files, so every commit keeps picking up their changes',
       remedy: adviseRemedy(
-        'Run `git rm -r --cached .planning/` to untrack it (the ignore rule then takes effect); this does not delete the files on disk',
+        'Run `fossil forget .planning` and commit to stop managing it, keeping its ignore-glob entry (`.planning` and `.planning/*`) so `fossil add`/`addremove` skip it again; this does not delete the files on disk',
       ),
     },
   ];
@@ -369,7 +369,7 @@ const RULES: Rule[] = [
   {
     code: 'W029',
     severity: SEVERITY.WARNING,
-    description: '.planning/ matches a gitignore rule but is still tracked by git (gitignore has no effect on already-tracked files)',
+    description: '.planning/ matches an ignore-glob but is still managed by Fossil (an ignore-glob has no effect on managed files)',
     repairable: false,
     check: checkW029,
   },

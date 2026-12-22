@@ -2018,7 +2018,7 @@ describe('Bug #4136: workflow consumes the classifier (contract rows)', () => {
 // --json, workflow Step 5a) distinguishes a 12-of-13 unbaselined green run
 // from a fully-verified one. The fix reports baseline coverage as a
 // headline, adds an opt-in strict coverage gate, and widens resolution
-// with a git-history tier anchored by the same pristine_hashes authority.
+// with a VCS-history tier anchored by the same pristine_hashes authority.
 // ────────────────────────────────────────────────────────────────────────
 {
   const { describe: __foldDescribe } = require('node:test');
@@ -2035,18 +2035,20 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { cleanup } = require('./helpers.cjs');
 const { runNode } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { runFossil } = require('./helpers/process-seam.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 
 const ROOT = path.join(__dirname, '..');
 const SCRIPT = path.join(ROOT, 'gsd-core', 'bin', 'verify-reapply-patches.cjs');
 const { REASON } = require(SCRIPT);
-const { findPristineInGit } = require(
+const { findPristineInHistory } = require(
   path.join(ROOT, 'gsd-core', 'bin', 'lib', 'pristine-baseline.cjs'),
 );
 const WORKFLOW_PATH = path.join(ROOT, 'gsd-core', 'workflows', 'reapply-patches.md');
 
 // 30000ms: same class as the folded blocks above — one deterministic
-// verifier pass (plus, for the git tier rows, the in-process git log/show
+// verifier pass (plus, for the history tier rows, the in-process fossil
 // walk the verifier performs) over a small mkdtemp fixture tree.
 const VERIFIER_TIMEOUT_MS = 30_000;
 
@@ -2093,17 +2095,33 @@ function runVerifier(extraArgs = []) {
   };
 }
 
-/** git fixture plumbing that must abort loudly when setup breaks. */
-function gitIn(dir, args) {
-  gitOrThrow(args, { cwd: dir });
+/** Fossil fixture plumbing that must abort loudly when setup breaks. FOSSIL_HOME is set in before(). */
+function fossilIn(dir, args) {
+  const r = runFossil(args, { cwd: dir, timeoutMs: VERIFIER_TIMEOUT_MS });
+  throwIfFailed(r, `fossil ${args.join(' ')}`);
+  return r.stdout;
 }
-function gitCommitAll(dir, message) {
-  gitIn(dir, ['add', '-A']);
-  gitIn(dir, ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', message]);
+let repoSeq = 0;
+/** Make `dir` a Fossil checkout; the repository file lives beside it, never inside. */
+function fossilInit(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const repo = path.join(tmpRoot, `repo-${repoSeq++}.fossil`);
+  fossilIn(tmpRoot, ['init', '--admin-user', 'gsd-test', repo]);
+  fossilIn(dir, ['open', repo, '--nosync', '--force']); // --force: the dir may already hold files
+}
+function fossilCommitAll(dir, message) {
+  fossilIn(dir, ['addremove']);
+  fossilIn(dir, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash']);
 }
 
+const savedFossilEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
 before(() => {
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4135-'));
+  // Isolated FOSSIL_HOME: fixture checkouts stay out of the developer's `fossil all` list. The
+  // verifier child inherits it.
+  fs.mkdirSync(path.join(tmpRoot, 'home'));
+  process.env.FOSSIL_HOME = path.join(tmpRoot, 'home');
+  process.env.FOSSIL_USER = 'gsd-test';
   patchesDir = path.join(tmpRoot, 'patches');
   configDir = path.join(tmpRoot, 'installed');
   pristineDir = path.join(tmpRoot, 'pristine');
@@ -2111,10 +2129,14 @@ before(() => {
 });
 
 after(() => {
+  for (const [k, v] of Object.entries(savedFossilEnv)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
   cleanup(tmpRoot);
 });
 
-describe('Bug #4135: baseline coverage is reported, gateable, and widened from git history', () => {
+describe('Bug #4135: baseline coverage is reported, gateable, and widened from Fossil history', { skip: skipUnless('fossil') }, () => {
   /**
    * Core regression (headline): the issue's exact scenario — 13 backed-up
    * customised files on a multi-version update, 12 changed upstream, 1
@@ -2256,12 +2278,12 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
 
   /**
    * Core regression (widening): multi-version collapse — no baseline under
-   * gsd-pristine/, but the config dir is a git repository whose history
+   * gsd-pristine/, but the config dir is a Fossil checkout whose history
    * holds the outgoing bytes (recorded pristine_hashes match). The
    * recovered baseline must produce a REAL diff: the dropped user line is
    * caught as fail_user_lines_missing, not skipped as ok_no_baseline.
    */
-  test('#4135: resolves the baseline from git history by recorded hash and catches a dropped user line', () => {
+  test('#4135: resolves the baseline from Fossil history by recorded hash and catches a dropped user line', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-01.md';
     const pristine =
@@ -2274,16 +2296,16 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
 
     writeBackupMeta({ [rel]: sha256(pristine) });
     writeFile(path.join(patchesDir, rel), backup);
-    // Config dir IS a git repo: outgoing pristine state, then the merged state.
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    // Config dir IS a Fossil checkout: outgoing pristine state, then the merged state.
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), pristine);
-    gitCommitAll(configDir, 'gsd install of the outgoing release');
+    fossilCommitAll(configDir, 'gsd install of the outgoing release');
     writeFile(path.join(configDir, rel), upstreamRewrite); // user line dropped
-    gitCommitAll(configDir, 'post-update merged state');
+    fossilCommitAll(configDir, 'post-update merged state');
 
     const { status, report } = runVerifier();
 
-    assert.equal(status, 1, 'the git-recovered baseline must catch the dropped line');
+    assert.equal(status, 1, 'the history-recovered baseline must catch the dropped line');
     assert.equal(report.no_baseline, 0, 'the baseline was recoverable — no skip');
     assert.equal(report.baseline_covered, 1);
     const r0 = report.results[0];
@@ -2297,7 +2319,7 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
    * Net observable: same recovery, user line PRESENT — the file is verified
    * (exit 0, covered) instead of silently skipped.
    */
-  test('#4135: git-recovered baseline verifies surviving user lines instead of skipping', () => {
+  test('#4135: history-recovered baseline verifies surviving user lines instead of skipping', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-02.md';
     const pristine = '# Flow 2\nOutgoing stock line with substantial content.\n';
@@ -2306,11 +2328,11 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
 
     writeBackupMeta({ [rel]: sha256(pristine) });
     writeFile(path.join(patchesDir, rel), pristine + userLine + '\n');
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), pristine);
-    gitCommitAll(configDir, 'gsd install of the outgoing release');
+    fossilCommitAll(configDir, 'gsd install of the outgoing release');
     writeFile(path.join(configDir, rel), upstreamRewrite + userLine + '\n');
-    gitCommitAll(configDir, 'post-update merged state');
+    fossilCommitAll(configDir, 'post-update merged state');
 
     const { status, report } = runVerifier();
 
@@ -2327,7 +2349,7 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
    * pass the newer (mismatching) commit and match deeper history — the
    * single-hop shape of the same recovery.
    */
-  test('#4135: single-version hop also recovers the baseline from git history', () => {
+  test('#4135: single-version hop also recovers the baseline from Fossil history', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-03.md';
     const vA = '# Flow 3\nVersion A stock line with substantial content.\n';
@@ -2335,13 +2357,13 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     const userLine = 'user customisation line present in the merged output';
     writeBackupMeta({ [rel]: sha256(vA) }); // outgoing = the OLDER commit's bytes
     writeFile(path.join(patchesDir, rel), vA + userLine + '\n');
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), vA);
-    gitCommitAll(configDir, 'gsd install vA');
+    fossilCommitAll(configDir, 'gsd install vA');
     writeFile(path.join(configDir, rel), vB);
-    gitCommitAll(configDir, 'gsd update to vB');
+    fossilCommitAll(configDir, 'gsd update to vB');
     writeFile(path.join(configDir, rel), vB + userLine + '\n');
-    gitCommitAll(configDir, 'post-update merged state');
+    fossilCommitAll(configDir, 'post-update merged state');
 
     const { status, report } = runVerifier();
 
@@ -2350,8 +2372,8 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     assert.equal(report.baseline_covered, 1);
   });
 
-  /** Negative space: no git, no pristine — the #934 advisory posture is unchanged. */
-  test('#4135: non-git config dirs keep the ok_no_baseline advisory posture', () => {
+  /** Negative space: no checkout, no pristine — the #934 advisory posture is unchanged. */
+  test('#4135: config dirs outside a checkout keep the ok_no_baseline advisory posture', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-04.md';
     const pristine = '# Flow 4\nOutgoing stock line with substantial content.\n';
@@ -2367,16 +2389,16 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     assert.equal(report.baseline_covered, 0);
   });
 
-  /** Negative space: git present but no blob matches the recorded hash. */
-  test('#4135: git tier adopts nothing when no blob matches the recorded hash', () => {
+  /** Negative space: a checkout but no file version matches the recorded hash. */
+  test('#4135: history tier adopts nothing when no version matches the recorded hash', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-05.md';
     const pristine = '# Flow 5\nOutgoing stock line with substantial content.\n';
     writeBackupMeta({ [rel]: sha256(pristine) });
     writeFile(path.join(patchesDir, rel), pristine + 'user line that survived the merge here\n');
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), 'history only ever held user-modified bytes\n');
-    gitCommitAll(configDir, 'only user state was ever committed');
+    fossilCommitAll(configDir, 'only user state was ever committed');
 
     const { status, report } = runVerifier();
 
@@ -2385,8 +2407,8 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     assert.equal(report.results[0].reason, REASON.OK_NO_BASELINE);
   });
 
-  /** Drift-path lock: #3657 is never bypassed by the git tier. */
-  test('#4135: canonical drift is never rescued by the git-history tier', () => {
+  /** Drift-path lock: #3657 is never bypassed by the history tier. */
+  test('#4135: canonical drift is never rescued by the history tier', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-06.md';
     const pristine = '# Flow 6\nOutgoing stock line with substantial content.\n';
@@ -2395,9 +2417,9 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     writeFile(path.join(patchesDir, rel), pristine + 'user line that survived the merge here\n');
     writeFile(path.join(configDir, rel), drifted + 'user line that survived the merge here\n');
     writeFile(path.join(pristineDir, rel), drifted); // canonical present, hash-mismatched
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), pristine);
-    gitCommitAll(configDir, 'history holds the recorded-hash bytes');
+    fossilCommitAll(configDir, 'history holds the recorded-hash bytes');
 
     const { status, report } = runVerifier();
 
@@ -2407,8 +2429,8 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     assert.equal(report.drifted, 1);
   });
 
-  /** Precedence lock: a matching canonical pristine beats the git tier. */
-  test('#4135: canonical pristine keeps precedence over the git-history tier', () => {
+  /** Precedence lock: a matching canonical pristine beats the history tier. */
+  test('#4135: canonical pristine keeps precedence over the history tier', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-07.md';
     const pristine = '# Flow 7\nOutgoing stock line with substantial content.\n';
@@ -2417,9 +2439,9 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     writeFile(path.join(patchesDir, rel), pristine + droppedLine + '\n');
     writeFile(path.join(configDir, rel), pristine); // dropped — caught via canonical
     writeFile(path.join(pristineDir, rel), pristine); // canonical, hash-matching
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), pristine);
-    gitCommitAll(configDir, 'history also holds the bytes');
+    fossilCommitAll(configDir, 'history also holds the bytes');
 
     const { status, report } = runVerifier();
 
@@ -2428,17 +2450,17 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
     assert.ok(report.results[0].missing.includes(droppedLine));
   });
 
-  /** Invocation-shape lock: no --pristine-dir → over-broad fallback, no git tier. */
-  test('#4135: no git-history resolution when --pristine-dir is not provided', () => {
+  /** Invocation-shape lock: no --pristine-dir → over-broad fallback, no history tier. */
+  test('#4135: no history resolution when --pristine-dir is not provided', () => {
     resetFixture();
     const rel = 'gsd-core/workflows/flow-08.md';
     const pristine = '# Flow 8\nOutgoing stock line with substantial content.\n';
     const userLine = 'user customisation line that survived the merge for flow eight';
     writeBackupMeta({ [rel]: sha256(pristine) });
     writeFile(path.join(patchesDir, rel), pristine + userLine + '\n');
-    gitIn(configDir, ['init', '-q', '-b', 'main']);
+    fossilInit(configDir);
     writeFile(path.join(configDir, rel), pristine);
-    gitCommitAll(configDir, 'history holds the recorded-hash bytes');
+    fossilCommitAll(configDir, 'history holds the recorded-hash bytes');
     // Merge kept everything — over-broad mode passes on this shape.
     writeFile(path.join(configDir, rel), pristine + userLine + '\n');
 
@@ -2449,30 +2471,30 @@ describe('Bug #4135: baseline coverage is reported, gateable, and widened from g
 
     assert.equal(r.exitCode, 0, 'all backup lines present — over-broad fallback passes');
     assert.equal(report.results[0].reason, null,
-      'without --pristine-dir the baseline logic (incl. git tier) must not run');
+      'without --pristine-dir the baseline logic (incl. history tier) must not run');
     assert.equal(report.baseline_covered, 0,
       'an over-broad run verifies nothing against a pristine baseline — coverage stays 0');
   });
 
-  /** Module unit: findPristineInGit contract on a real fixture repo. */
-  test('#4135: findPristineInGit unit — match, no-match, non-repo', () => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4135-git-unit-'));
+  /** Module unit: findPristineInHistory contract on a real fixture checkout. */
+  test('#4135: findPristineInHistory unit — match, no-match, non-checkout', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4135-vcs-unit-'));
     const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4135-plain-'));
     try {
       const rel = 'gsd-core/workflows/unit.md';
-      const content = '# Unit\noutgoing pristine bytes for the git walk unit test\n';
-      gitIn(root, ['init', '-q', '-b', 'main']);
+      const content = '# Unit\noutgoing pristine bytes for the history walk unit test\n';
+      fossilInit(root);
       writeFile(path.join(root, rel), content);
-      gitCommitAll(root, 'seed');
+      fossilCommitAll(root, 'seed');
       writeFile(path.join(root, rel), 'later user-modified bytes committed on top\n');
-      gitCommitAll(root, 'user state');
+      fossilCommitAll(root, 'user state');
 
-      assert.equal(findPristineInGit(root, rel, sha256(content)), content,
-        'an exact recorded-hash blob in history is returned verbatim');
-      assert.equal(findPristineInGit(root, rel, sha256('bytes that never existed anywhere\n')), null,
-        'no matching blob resolves to null');
-      assert.equal(findPristineInGit(plain, rel, sha256(content)), null,
-        'a non-repo directory resolves to null without throwing');
+      assert.equal(findPristineInHistory(root, rel, sha256(content)), content,
+        'an exact recorded-hash version in history is returned verbatim');
+      assert.equal(findPristineInHistory(root, rel, sha256('bytes that never existed anywhere\n')), null,
+        'no matching version resolves to null');
+      assert.equal(findPristineInHistory(plain, rel, sha256(content)), null,
+        'a directory outside any checkout resolves to null without throwing');
     } finally {
       cleanup(root);
       cleanup(plain);

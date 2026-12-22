@@ -3,8 +3,8 @@
     "query",
     "check.verify-codebase-drift"
   ],
-  "fixture": "cb-tree-stamp",
-  "stdout": "{\n  \"block\": false,\n  \"skipped\": true,\n  \"reason\": \"unresolvable-mapped-commit\",\n  \"action_required\": false,\n  \"directive\": \"none\",\n  \"elements\": [],\n  \"last_mapped_commit\": \"b022bf50882f0cc4ee84be80af7b8505ec4f5035\"\n}",
+  "fixture": "cb-file-stamp",
+  "stdout": "{\n  \"block\": false,\n  \"skipped\": true,\n  \"reason\": \"unresolvable-mapped-commit\",\n  \"action_required\": false,\n  \"directive\": \"none\",\n  \"elements\": [],\n  \"last_mapped_commit\": \"27952b9c62090281fda4538d43316e52d25a02b35c58d6046ed6a4a74ce5fb7d\"\n}",
   "stderr": "",
   "exitCode": 69
 }

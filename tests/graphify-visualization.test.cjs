@@ -11,7 +11,9 @@ const os = require('node:os');
 const { runNode } = require('./helpers/process-seam.cjs');
 const { throwIfFailed } = require('./helpers/git-fixture.cjs');
 const { BUILD_TIMEOUT_MS, INSTALL_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-const { createTempProject, createTempGitProject, cleanup } = require('./helpers.cjs');
+const { createTempProject, cleanup } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, headOf, withFossilEnv } = require('./helpers/fossil-project.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 
 const {
@@ -22,8 +24,6 @@ const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.c
 const {
   enableGraphify,
   writeGraphJson,
-  gitHead,
-  commitEmpty,
   SAMPLE_NODES_MINIMAL,
 } = require('./helpers/graphify.cjs');
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
@@ -34,72 +34,76 @@ describe('staleness', () => {
   // Regression for #3170: graphifyStatus surfaces built_at_commit staleness.
   // graphify v0.7+ embeds `built_at_commit` into graph.json at write time.
   // Tri-state on commit_stale: null means "we don't know" (pre-v0.7 graph or
-  // no git), which is semantically distinct from false ("known fresh").
+  // not a checkout), which is semantically distinct from false ("known fresh").
+  // graphifyStatus spawns fossil, so each call runs under the fixture's FOSSIL_HOME.
+  const statusIn = (repo, dir) => withFossilEnv(repo, () => graphifyStatus(stubProjectContext(dir)));
 
-  describe('git-aware', () => {
+  describe('checkout-aware', { skip: skipUnless('fossil') }, () => {
+    let repo;
     let tmpDir;
     let planningDir;
 
     beforeEach(() => {
-      tmpDir = createTempGitProject();
+      repo = createFossilProject({ prefix: 'gsd-graphify-stale-' });
+      tmpDir = repo.dir;
       planningDir = path.join(tmpDir, '.planning');
       enableGraphify(planningDir);
     });
 
-    afterEach(() => cleanup(tmpDir));
+    afterEach(() => cleanupFossilProject(repo));
 
-    test('graph rebuilt at HEAD: commits_behind=0, commit_stale=false', () => {
-      const head = gitHead(tmpDir);
+    test('graph rebuilt at the current check-in: commits_behind=0, commit_stale=false', () => {
+      const head = headOf(repo);
       writeGraphJson(planningDir, { nodes: SAMPLE_NODES_MINIMAL, edges: [], built_at_commit: head });
 
-      const result = graphifyStatus(stubProjectContext(tmpDir));
+      const result = statusIn(repo, tmpDir);
 
       assert.equal(result.built_at_commit, head.slice(0, 7),
         'short hash from graph.built_at_commit');
       assert.equal(result.current_commit, head.slice(0, 7),
-        'short hash of git HEAD');
+        'short hash of the current check-in');
       assert.equal(result.commits_behind, 0,
-        'zero commits between HEAD and itself');
+        'zero commits between the current check-in and itself');
       assert.equal(result.commit_stale, false,
         'commit_stale is explicitly false when commits_behind === 0');
     });
 
-    test('graph 5 commits behind HEAD: commits_behind=5, commit_stale=true', () => {
-      const built = gitHead(tmpDir);
-      for (let i = 0; i < 5; i += 1) commitEmpty(tmpDir, `c${i}`);
+    test('graph 5 commits behind the current check-in: commits_behind=5, commit_stale=true', () => {
+      const built = headOf(repo);
+      for (let i = 0; i < 5; i += 1) commitFiles(repo, `c${i}`, { [`c${i}.txt`]: `${i}\n` });
       writeGraphJson(planningDir, { nodes: SAMPLE_NODES_MINIMAL, edges: [], built_at_commit: built });
 
-      const result = graphifyStatus(stubProjectContext(tmpDir));
+      const result = statusIn(repo, tmpDir);
 
       assert.equal(result.commits_behind, 5);
       assert.equal(result.commit_stale, true);
       assert.equal(result.built_at_commit, built.slice(0, 7));
       assert.notEqual(result.current_commit, built.slice(0, 7),
-        'current_commit reflects HEAD, not graph build commit');
+        'current_commit reflects the current check-in, not graph build commit');
     });
 
     test('built_at_commit absent (pre-v0.7 graph): all four new fields null', () => {
       // No built_at_commit on the graph -- GSD must not fabricate one.
       writeGraphJson(planningDir, { nodes: SAMPLE_NODES_MINIMAL, edges: [] });
 
-      const result = graphifyStatus(stubProjectContext(tmpDir));
+      const result = statusIn(repo, tmpDir);
 
       assert.equal(result.built_at_commit, null);
       assert.equal(result.commits_behind, null);
       assert.equal(result.commit_stale, null,
         'tri-state: null means "we do not know", not "fresh"');
-      // current_commit may still be non-null since we are in a git repo,
+      // current_commit may still be non-null since we are in a checkout,
       // but without a baseline it cannot drive staleness.
       assert.notEqual(result.current_commit, undefined,
         'current_commit field is always present even when null');
     });
 
     test('rebased-away built_at_commit: commits_behind=null, commit_stale=null', () => {
-      // built_at_commit references a commit that never existed in this repo.
+      // built_at_commit references a check-in that never existed in this repo.
       const ghostHash = '0000000000000000000000000000000000000001';
       writeGraphJson(planningDir, { nodes: SAMPLE_NODES_MINIMAL, edges: [], built_at_commit: ghostHash });
 
-      const result = graphifyStatus(stubProjectContext(tmpDir));
+      const result = statusIn(repo, tmpDir);
 
       assert.equal(result.built_at_commit, ghostHash.slice(0, 7),
         'echoes the field even if unreachable -- caller can decide what to do');
@@ -109,14 +113,14 @@ describe('staleness', () => {
         'unknown distance means unknown staleness');
     });
 
-    test('malformed built_at_commit (dashed argv): rejected before git invocation', () => {
+    test('malformed built_at_commit (dashed argv): rejected before fossil invocation', () => {
       // Argument-injection fence: a graph.json with a hostile built_at_commit
-      // must never reach `git` as an argv element. The implementation should
-      // validate /^[0-9a-f]{4,40}$/i and treat anything else as absent.
-      const malicious = '--upload-pack=evil';
+      // must never reach `fossil` as an argv element. The implementation should
+      // validate /^[0-9a-f]{4,64}$/i and treat anything else as absent.
+      const malicious = '--repository=evil';
       writeGraphJson(planningDir, { nodes: SAMPLE_NODES_MINIMAL, edges: [], built_at_commit: malicious });
 
-      const result = graphifyStatus(stubProjectContext(tmpDir));
+      const result = statusIn(repo, tmpDir);
 
       assert.equal(result.built_at_commit, null,
         'malformed value is rejected, not echoed');
@@ -125,7 +129,7 @@ describe('staleness', () => {
     });
   });
 
-  describe('non-git cwd', () => {
+  describe('cwd outside a checkout', () => {
     let tmpDir;
     let planningDir;
 
@@ -137,7 +141,7 @@ describe('staleness', () => {
 
     afterEach(() => cleanup(tmpDir));
 
-    test('cwd has no .git: current_commit=null, derived fields=null', () => {
+    test('cwd is not a checkout: current_commit=null, derived fields=null', () => {
       const built = 'abcdef1234567890abcdef1234567890abcdef12';
       writeGraphJson(planningDir, { nodes: SAMPLE_NODES_MINIMAL, edges: [], built_at_commit: built });
 
@@ -146,32 +150,34 @@ describe('staleness', () => {
       assert.equal(result.built_at_commit, built.slice(0, 7),
         'graph field is echoed even without a local repo');
       assert.equal(result.current_commit, null,
-        'no HEAD without git');
+        'no current check-in outside a checkout');
       assert.equal(result.commits_behind, null);
       assert.equal(result.commit_stale, null);
     });
   });
 
-  describe('back-compat', () => {
+  describe('back-compat', { skip: skipUnless('fossil') }, () => {
+    let repo;
     let tmpDir;
     let planningDir;
 
     beforeEach(() => {
-      tmpDir = createTempGitProject();
+      repo = createFossilProject({ prefix: 'gsd-graphify-compat-' });
+      tmpDir = repo.dir;
       planningDir = path.join(tmpDir, '.planning');
       enableGraphify(planningDir);
       writeGraphJson(planningDir, {
         nodes: SAMPLE_NODES_MINIMAL,
         edges: [{ source: 'n1', target: 'n2', label: 'x', confidence: 'EXTRACTED' }],
         hyperedges: [],
-        built_at_commit: gitHead(tmpDir),
+        built_at_commit: headOf(repo),
       });
     });
 
-    afterEach(() => cleanup(tmpDir));
+    afterEach(() => cleanupFossilProject(repo));
 
     test('existing fields are unchanged when commit-staleness fields are added', () => {
-      const result = graphifyStatus(stubProjectContext(tmpDir));
+      const result = statusIn(repo, tmpDir);
 
       // Existing contract — must not regress.
       assert.equal(result.exists, true);

@@ -19,6 +19,7 @@ Language versions: [English](README.md) · [Português (pt-BR)](pt-BR/README.md)
 ## How-to guides
 
 - [Install on your runtime](how-to/install-on-your-runtime.md) — runtime-specific install steps for all 18 supported runtimes
+- [Migrate a GSD project from git to Fossil](migration/git-to-fossil.md) — import the git history with `fossil import --git`, move `.planning/` into the Fossil wiki with `gsd-tools planning import`, and install the GSD ticket schema
 - [Start a GSD workflow from Pi](how-to/start-a-gsd-workflow-from-pi.md) — run `/skill:gsd-<command>` (or `/gsd <command>`) in Pi instead of getting a JSON dump from `/gsd`
 - [Run two sessions with roles](how-to/run-two-sessions-with-roles.md) — pause under `--role`, resume it in another session, and have a second session find no handoff to take
 - [Check that GSD's guards run on Pi](how-to/check-gsd-guards-on-pi.md) — confirm the secret-read guard blocks a `.env` read in Pi and turn on the opt-in hooks
@@ -33,7 +34,7 @@ Language versions: [English](README.md) · [Português (pt-BR)](pt-BR/README.md)
 - [Enable the Claude orchestration Workflow backend (BETA)](how-to/enable-claude-orchestration-workflow-backend.md) — turn the capability on, check whether workflows are available in your Claude Code setup, and emit a Workflow script for a phase
 - [Review reapplied patches hunk by hunk](how-to/review-reapplied-patches.md) — after `/gsd-update`, keep, retire, or rewrite each of your edits that upstream adopted, reworded around, or orphaned
 - [Discuss a phase](how-to/discuss-a-phase.md) — capture implementation decisions before planning begins
-- [Resolve the project root in a worktree](how-to/resolve-the-project-root-in-a-worktree.md) — see which checkout GSD acts in, read the resolution provenance, and fix an `outside_worktree` or `not_git_repo` commit refusal
+- [Resolve the project root in an executor checkout](how-to/resolve-the-project-root-in-a-worktree.md) — see which checkout GSD acts in, read the resolution provenance, and fix an `outside_worktree` or `not_checkout` commit refusal
 - [Tag a multi-repository milestone](how-to/tag-a-multi-repo-milestone.md) — record each repository's own release against a milestone, create per-repository tags, and decide repository by repository what to push
 - [Replay recorded baselines](how-to/replay-recorded-baselines.md) — run each criterion's command with `verify plan-structure --replay` and compare what it prints with the recorded `HEAD`
 - [Resolve baseline-notation findings](how-to/resolve-baseline-notation-findings.md) — fix plan criteria that `verify plan-structure` flags as already true at HEAD (B1), legacy `# baseline at HEAD:` comments (B2), and unreadable notations
@@ -72,15 +73,14 @@ Language versions: [English](README.md) · [Português (pt-BR)](pt-BR/README.md)
 - [Regenerate the win32 timing table](how-to/regenerate-the-win32-timing-table.md) — rebuild `tests/test-timings.win32.json` from the Windows conformance shards' duration artifacts so the win32 shards stay balanced
 - [Split platform-sensitive tests out of a heavy test file](how-to/split-platform-sensitive-tests.md) — move the few tests that need a real OS into a `.platform.test.cjs` sibling so the rest of the file stops running on Windows, and fix the generator's split errors
 - [Consume the state contract](how-to/consume-the-state-contract.md) — read `.planning/state.json` from a workbench or editor extension, gate on the contract version, and tell "nothing to show" apart from "could not look"
-- [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md) — make `.planning/` local-only, including untracking files git already tracks (the step `.gitignore` alone cannot do)
-- [Publish PRs without planning artifacts](how-to/publish-prs-without-planning-artifacts.md) — keep `.planning/` committed locally, so worktrees and `/gsd-undo` keep working, while `planning.pr_strict` keeps every planning path out of the branch you push
+- [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md) — keep `.planning/` out of check-ins with the Fossil wiki store, or make it local-only, including `fossil forget` for planning files already committed (the step adding `.planning` to `ignore-glob` alone cannot do)
 - [Plan a phase](how-to/plan-a-phase.md) — run research, decompose work, and verify plan quality
 - [Verify a dependency-compatibility claim](how-to/verify-a-dependency-compatibility-claim.md) — act on a compatibility claim the researcher left `[ASSUMED]`, and tell "nothing declared" apart from "a constraint is declared" and "the lookup failed"
 - [Execute a phase](how-to/execute-a-phase.md) — run plans in parallel waves with fresh-context subagents
 - [Fix a reviewer lane that refused an oversized prompt](how-to/fix-a-refused-reviewer-lane.md) — read a `prompt_exceeds_context` refusal, find where the lane's cap came from, and get the review to run
 - [Enable parallel reviewer lanes](how-to/enable-parallel-reviewer-lanes.md) — cut a multi-reviewer `/gsd-review` pass toward its slowest lane, and tell a rate-limited lane apart from one that was never selected
 - [Enable concurrent per-plan planners in chunked mode](how-to/enable-concurrent-chunked-planning.md) — dispatch chunked `/gsd-plan-phase`'s per-plan Tasks together within one outline Wave instead of one at a time, and know when the setting has no effect
-- [Verify and ship](how-to/verify-and-ship.md) — walk through completed work, diagnose failures, and create the PR
+- [Verify and ship](how-to/verify-and-ship.md) — walk through completed work, diagnose failures, and merge it into `trunk` with `/gsd-ship`
 - [Enable the advisor pre-filter](how-to/enable-the-advisor-prefilter.md) — have the session advisor check the output is final and consistent before the next review gate; opt-in, advisory, cost stated
 - [Catch complexity before it compounds](how-to/act-on-a-refactor-proposal.md) — enable the post-execute refactor hook, read a proposal's score vs. anchor delta, and accept or decline it
 - [Run phases autonomously](how-to/run-phases-autonomously.md) — use autonomous mode for unattended phase execution
@@ -97,10 +97,10 @@ Language versions: [English](README.md) · [Português (pt-BR)](pt-BR/README.md)
 - [Scope code review depth by path](how-to/scope-code-review-depth-by-path.md) — escalate `/gsd-code-review` to `deep` for sensitive directories while the rest of the repo stays at the default depth
 - [Work in parallel with workstreams](how-to/work-in-parallel-with-workstreams.md) — run independent lines of work simultaneously using workstreams
 - [Isolate work with workspaces](how-to/isolate-work-with-workspaces.md) — use workspaces to sandbox experimental or risky changes
-- [Raise the commit timeout for slow pre-commit hooks](how-to/raise-the-commit-timeout-for-slow-hooks.md) — set `git.commit_timeout_ms` when a hook outlasts the 30 s SDK commit timeout
+- [Raise the commit timeout for slow pre-commit hooks](how-to/raise-the-commit-timeout-for-slow-hooks.md) — set `vcs.commit_timeout_ms` when a hook outlasts the 30 s SDK commit timeout
 - [Debug a failed execution](how-to/debug-a-failed-execution.md) — diagnose and recover from broken or incomplete phase execution
 - [Recover from an invalid verification status](how-to/recover-from-an-invalid-verification-status.md) — get a phase passing again after `verification_status_invalid`, a `W030` health warning, or `phase_dir_not_found`
-- [Interpret scope-conformance warnings](how-to/interpret-scope-conformance-warnings.md) — read the advisory the worktree-wave merge emits when a plan branch commits outside its declared scope
+- [Interpret scope-conformance warnings](how-to/interpret-scope-conformance-warnings.md) — read the advisory the `checkout cleanup-wave` merge emits when a plan branch commits outside its declared scope
 - [Interpret install-shadow warnings](how-to/interpret-install-shadow-warnings.md) — read the advisory GSD Core emits when a `/gsd-*` trigger is installed at both scopes and one silently wins, and tell "nothing to report" apart from "could not look"
 - [Interpret `state validate` results](how-to/interpret-state-validate-results.md) — read the `scope` reason codes and tell "nothing to report" apart from "could not look"
 - [Park an idea for later](how-to/park-an-idea-for-later.md) — choose between the backlog, a seed and a thread, then park, review, promote or close the idea
@@ -127,26 +127,26 @@ Language versions: [English](README.md) · [Português (pt-BR)](pt-BR/README.md)
 - [Update GSD](how-to/update-gsd.md) — re-run the installer to pick up the latest release
 - [Move GSD from OpenCode 1.x to OpenCode 2.x](how-to/upgrade-opencode-1-to-2.md) — upgrade the binary and the install before the 1.x window ends on 2026-12-31
 - [Clean up get-shit-done-cc](cleanup-get-shit-done-cc.md) — remove leftover old-package artifacts that cause a spurious `⬆ /gsd-update` indicator after migrating to `@opengsd/gsd-core`
-- [Fix the worktree base-mismatch (exit 42) error](how-to/fix-worktree-base-mismatch.md) — resolve the branch-divergence condition that halts parallel phase execution
+- [Fix the checkout base-mismatch (exit 42) error](how-to/fix-worktree-base-mismatch.md) — resolve the base-drift condition that halts or serializes parallel phase execution in executor checkouts
 - [Recover and troubleshoot](how-to/recover-and-troubleshoot.md) — fix common problems, rebuild context, and uninstall
 - [Run a long-running job asynchronously](how-to/async-external-jobs.md) — run a legitimately long execute task through the SLURM adapter
 - [Author a host plugin](how-to/author-a-host-plugin.md) — for external tool authors who want to embed GSD's orchestration
 - [Add a `command-exit-zero` gate to a capability](how-to/command-exit-zero-gate.md) — a recipe for capability authors
 - [Connect a host to the GSD companion MCP server](how-to/connect-gsd-mcp-server.md) — make an MCP-capable host talk to GSD
 - [Enable cross-session memory with MemPalace](how-to/enable-cross-session-memory-with-mempalace.md) — durable memory across sessions and projects: recall before planning, capture at each phase boundary
-- [Import a capability from a URL](how-to/import-a-capability-from-a-url.md) — install a published capability from a git repository, an npm package, a tarball or a local path
+- [Import a capability from a URL](how-to/import-a-capability-from-a-url.md) — install a published capability from an npm package, a tarball or a local path
 - [Publish a capability](how-to/publish-a-capability.md) — prepare the manifest, validate locally and release it so others can `gsd capability install` it
 - [Remove or disable a capability](how-to/remove-a-capability.md) — delete a capability and its shared configuration, or toggle it off without touching files
 - [Version and upgrade a capability](how-to/version-a-capability.md) — keep a manifest correctly versioned as an author, or apply updates safely as a consumer
 - [Update manually (non-npm install)](manual-update.md) — update when `npx @opengsd/gsd-core@latest` is unavailable
-- [Add custom PR body sections](ship-pr-body-sections.md) — make `/gsd-ship` carry user stories, acceptance criteria, risks or approval notes
+- [Add custom ship-note sections](ship-pr-body-sections.md) — make the `/gsd-ship` merge note carry user stories, acceptance criteria, risks or approval notes
 
 ---
 
 ## Reference
 
 - [Commands](COMMANDS.md) — every command with flags and examples
-- [Configuration](CONFIGURATION.md) — full config schema, model profiles, git branching strategies
+- [Configuration](CONFIGURATION.md) — full config schema, model profiles, branching strategies (`vcs.*`)
 - [CLI tools](CLI-TOOLS.md) — `gsd-tools.cjs` programmatic API for workflows and agents
 - [JSON error mode](json-errors.md) — `gsd-tools` failure channels: faults (stderr, exit 1) vs degraded results (stdout, exit 0), and the reason-code taxonomy
 - [Features](FEATURES.md) — complete feature index
@@ -220,7 +220,6 @@ Language versions: [English](README.md) · [Português (pt-BR)](pt-BR/README.md)
 - [Deep verify capability](explanation/deep-verify-capability.md) — why interaction-level behaviors are enumerated during UAT and how the capability is shaped
 - [Why planners query graphify first](explanation/graphify-query-path.md) — why the single graph query per phase goes to the CLI, with the built-in reader as fallback
 - [Codebase drift gate design](explanation/codebase-drift-gate-design.md) — why the rule is inverted, the baseline stamp is a shell step and an absent baseline is skipped
-- [Why PR-branch filtering has a strict mode](explanation/pr-branch-filtering-design.md) — why keeping planning out of git costs worktrees and strict mode does not
 - [Why the test suites are guarded the way they are](explanation/testing-suites-design.md) — the reasoning behind the regression-fold, size, QA, live-config, mergeability and timeout guards
 - [Installer permissions](explanation/installer-permissions.md) — what the installer pre-populates in `settings.json` and why two earlier rules were retired
 - [How GSD runs on OpenCode](explanation/how-gsd-runs-on-opencode.md) — how one `opencode` runtime serves OpenCode 1.x and 2.x

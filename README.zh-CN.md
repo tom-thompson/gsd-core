@@ -23,6 +23,8 @@
 
 GSD Core 是一套上下文工程与规范驱动开发框架，能够引导 AI 编程智能体（Claude Code、Codex、Antigravity CLI、Kimi CLI、Copilot、Cursor 等）按照严格的阶段循环推进工作。它解决了[上下文腐化](docs/zh-CN/explanation/context-engineering.md)问题——即随着 AI 填满上下文窗口而逐渐累积的质量下降——通过在全新上下文的子智能体中运行所有繁重的研究、规划和执行工作，同时保持主会话的精简。
 
+从 2.0 开始，GSD 管理的是 **[Fossil](https://fossil-scm.org) 项目**。并行执行器各自在独立的 Fossil checkout 中工作，规划文档存放在仓库的 Fossil wiki 中（`planning.store`），工作通过 Fossil 工单（ticket）跟踪——分配给 `clanker` 的工单构成智能体的工作队列（见 `/gsd-tickets`）。Fossil 没有 PR，`gsd-pr-branch` 已退役。来自 git 项目？请参阅[从 git 迁移到 Fossil](docs/migration/git-to-fossil.md)（`fossil import --git` 导入历史，再用 `gsd-tools planning import` 把规划文档上传到 wiki）。
+
 ---
 
 ## 工作原理
@@ -31,13 +33,15 @@ GSD Core 是一套上下文工程与规范驱动开发框架，能够引导 AI �
 
 1. **讨论（Discuss）** — 在规划任何内容之前，先捕获实现决策
 2. **规划（Plan）** — 研究、分解，并验证计划能够适配全新的上下文窗口
-3. **执行（Execute）** — 以并行波次运行计划；每个执行器以干净的 20 万 token 上下文启动
+3. **执行（Execute）** — 以并行波次运行计划；每个执行器以干净的 20 万 token 上下文、在自己的 Fossil checkout 中启动
 4. **验证（Verify）** — 检查已构建的内容；在宣告完成前诊断并修复问题
-5. **交付（Ship）** — 创建 PR，归档阶段，对下一个阶段重复上述流程
+5. **交付（Ship）** — 把工作合并到 trunk，执行 `fossil sync`，归档阶段，对下一个阶段重复上述流程
 
 ---
 
 ## 快速开始
+
+GSD 需要 `PATH` 上有 [Fossil](https://fossil-scm.org) 2.29 或更高版本。安装程序会检查这一点。
 
 ```bash
 npx @opengsd/gsd-core@latest
@@ -50,9 +54,11 @@ npx @opengsd/gsd-core@latest
 安装完成后，启动一个新项目或接入现有仓库：
 
 ```bash
-/gsd-new-project   # 新建项目
+/gsd-new-project   # 新建项目（如果还没有 Fossil 仓库，会自动创建）
 /gsd-onboard       # 现有代码库
 ```
+
+已有 git 仓库？先用 `git fast-export --all | fossil import --git ../project.fossil` 导入，然后按照[从 git 迁移到 Fossil](docs/migration/git-to-fossil.md)操作。
 
 初次使用？请按照[你的第一个项目](docs/zh-CN/tutorials/your-first-project.md)进行引导式操作，从安装到完成第一个交付阶段。对于现有仓库，请参阅[接入现有代码库](docs/zh-CN/tutorials/onboarding-an-existing-codebase.md)。
 
@@ -68,6 +74,7 @@ npx @opengsd/gsd-core@latest
 - [在你的运行时上安装](docs/zh-CN/how-to/install-on-your-runtime.md)
 - [规划一个阶段](docs/zh-CN/how-to/plan-a-phase.md)
 - [验证与交付](docs/zh-CN/how-to/verify-and-ship.md)
+- [从 git 迁移到 Fossil](docs/migration/git-to-fossil.md)
 - … [查看所有操作指南](docs/zh-CN/README.md#how-to-guides)
 
 **参考文档** — 权威信息：

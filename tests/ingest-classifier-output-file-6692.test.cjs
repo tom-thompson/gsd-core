@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const fc = require('fast-check');
 
-const { extractBashBlockContaining } = require('./helpers/pr-branch-filter.cjs');
+const { extractBashBlockContaining } = require('./helpers/bash-block.cjs');
 const { runHook } = require('./helpers/process-seam.cjs');
 
 const ROOT = path.join(__dirname, '..');

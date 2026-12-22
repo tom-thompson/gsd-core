@@ -213,8 +213,11 @@ describe('#4619 — execute-phase decimal/N-segment phase-number arithmetic', ()
     // breaking-change subject exactly as the gate does, for every kind each lookup names.
     test('the executor\'s shipped RED/GREEN/REFACTOR lookups find a `!:` subject for every kind and still reject another plan', () => {
       const ref = fs.readFileSync(TDD_REF, 'utf8');
-      const lookups = splitLines(ref).filter((line) => line.includes('--grep="^') && line.includes('${PHASE_N}'))
-        .map((line) => line.slice(line.indexOf('--grep="^') + '--grep="'.length, line.indexOf('"', line.indexOf('--grep="^') + '--grep="'.length)));
+      // Each lookup filters `gsd_run vcs log --raw` lines (`<id> <date> <time> <user> [<branch>] <comment>`)
+      // with `grep -E "\] <subject-pattern>"`; the subject pattern after `\] ` is the anchored scope.
+      const OPEN = 'grep -E "\\] ';
+      const lookups = splitLines(ref).filter((line) => line.includes(OPEN) && line.includes('${PHASE_N}'))
+        .map((line) => '^' + line.slice(line.indexOf(OPEN) + OPEN.length, line.indexOf('"', line.indexOf(OPEN) + OPEN.length)));
       const kindGroup = (lookup) => lookup.slice(1, lookup.indexOf('\\'));
       assert.deepEqual(lookups.map(kindGroup), ['test', '(feat|fix)', 'refactor'], 'the three gate lookups ship in tdd.md');
       const phaseN = runFixed('01');

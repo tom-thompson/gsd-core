@@ -193,8 +193,8 @@ describe('#5758 readSentinel: oversize hook decisions equal the no-sentinel deci
     cursorRoot = h.makeCursorProject();
   });
   after(() => {
-    cleanup(guardRoot);
-    cleanup(cursorRoot);
+    h.cleanupProject(guardRoot);
+    h.cleanupProject(cursorRoot);
   });
   afterEach(() => {
     cleanup(path.join(guardRoot, '.gsd'));

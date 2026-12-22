@@ -20,7 +20,7 @@
  * real `gsd-tools` CLI subprocess via tests/helpers/process-seam.cjs, because
  * they are the actual CLI-contract/subprocess-degrade surface.
  *
- * Hermetic: every fixture dir via createTempGitProject/createTempDir +
+ * Hermetic: every fixture dir via createTempFossilProject/createTempDir +
  * t.after(cleanup); every fs/require mock via mock.method(...), restored via
  * t.after(...mock.restore()). No shared module-level fixture state (row 91).
  * Every gsd-tools subprocess invocation clears GSD_WORKSTREAM/GSD_PROJECT/
@@ -33,8 +33,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const Module = require('node:module');
 
-const { createTempGitProject, createTempDir, cleanup } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { createTempDir, cleanup } = require('./helpers.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
 const { runNode, OUTCOME } = require('./helpers/process-seam.cjs');
 
 const {
@@ -44,7 +44,9 @@ const {
   DEFAULTS,
   analyzeSource,
 } = require('../gsd-core/bin/lib/complexity-trigger.cjs');
-const gitBaseBranch = require('../gsd-core/bin/lib/git-base-branch.cjs');
+const vcsDefaultBranch = require('../gsd-core/bin/lib/vcs-default-branch.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const fossilRepo = require('./helpers/fossil-repo.cjs');
 const windowsModule = require('../gsd-core/bin/lib/broken-windows.cjs');
 const lockModule = require('../gsd-core/bin/lib/capability-lock.cjs');
 const { routeRefactorTriggerCommand } = require('../gsd-core/bin/lib/refactor-trigger-command-router.cjs');
@@ -96,8 +98,7 @@ function seedPhaseAndAnchor(dir) {
   const phaseDir = path.join(dir, '.planning', 'phases', '01-feat');
   fs.mkdirSync(phaseDir, { recursive: true });
   fs.writeFileSync(path.join(phaseDir, '01-PLAN.md'), ['# Plan', ''].join('\n'), 'utf8');
-  gitOrThrow(['add', '-A'], { cwd: dir });
-  gitOrThrow(['commit', '-m', 'plan'], { cwd: dir });
+  commitAllChanges(dir, 'plan');
   return phaseDir;
 }
 
@@ -105,8 +106,37 @@ function commitFile(dir, relPath, content, message) {
   const full = path.join(dir, relPath);
   fs.mkdirSync(path.dirname(full), { recursive: true });
   fs.writeFileSync(full, content, 'utf8');
-  gitOrThrow(['add', '-A'], { cwd: dir });
-  gitOrThrow(['commit', '-m', message], { cwd: dir });
+  commitAllChanges(dir, message);
+}
+
+// Fossil-backed project fixtures (ADR-XXXX), keyed by project root so cleanup,
+// commits and the CLI env can find the fixture from the directory alone.
+const FOSSIL_PROJECTS = new Map();
+
+function createTempFossilProject(prefix) {
+  const project = createFossilProject({ prefix });
+  FOSSIL_PROJECTS.set(project.dir, project);
+  return project.dir;
+}
+
+function cleanupProject(dir) {
+  const project = FOSSIL_PROJECTS.get(dir);
+  if (!project) return cleanup(dir);
+  FOSSIL_PROJECTS.delete(dir);
+  return cleanupFossilProject(project);
+}
+
+/** Add every new file in the project and commit all changes (the fossil form of add -A + commit). */
+function commitAllChanges(dir, message) {
+  const project = FOSSIL_PROJECTS.get(dir);
+  fossilRepo.fossilOrThrow(project, ['addremove', '--dotfiles'], dir);
+  fossilRepo.fossilOrThrow(project, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash'], dir);
+}
+
+/** Write each [rel, content] pair into a Fossil fixture and commit them; returns the check-in id. */
+function fossilCommit(repo, files, message) {
+  for (const [rel, content] of files) fossilRepo.writeFile(repo, rel, content);
+  return fossilRepo.commitAll(repo, message, files.map(([rel]) => rel));
 }
 
 function runCliOnce(args, cwd, envOverrides = {}) {
@@ -120,6 +150,7 @@ function runCliOnce(args, cwd, envOverrides = {}) {
       GSD_WORKSTREAM: '',
       GSD_PROJECT: '',
       GSD_SESSION_KEY: '',
+      ...(FOSSIL_PROJECTS.has(cwd) ? { FOSSIL_HOME: FOSSIL_PROJECTS.get(cwd).home, FOSSIL_USER: fossilRepo.FIXTURE_USER } : {}),
       ...envOverrides,
     },
   });
@@ -140,7 +171,7 @@ function parseStderr(result) {
 /** Sets up a triggering fixture: strict per `strict`, threshold=1 (any single
  * decision point triggers), jumpDelta=100 (never independently triggers). */
 function setupTriggeringProject(prefix, strict) {
-  const dir = createTempGitProject(prefix);
+  const dir = createTempFossilProject(prefix);
   writeConfig(dir, {
     refactor: {
       trigger_enabled: true,
@@ -158,16 +189,15 @@ function setupTriggeringProject(prefix, strict) {
 
 describe('refactor-trigger router: continues analyzing after one unreadable touched file (row 54b)', () => {
   test('continuesAnalyzingAfterUnreadableFile', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-54b-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-54b-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, { refactor: { trigger_enabled: true, complexity_threshold: 1, complexity_jump_delta: 100 } });
     seedPhaseAndAnchor(dir);
     const goodAbs = path.join(dir, 'good.js');
     const badAbs = path.join(dir, 'bad.js');
     fs.writeFileSync(goodAbs, TRIGGERING_JS, 'utf8');
     fs.writeFileSync(badAbs, FLAT_JS, 'utf8');
-    gitOrThrow(['add', '-A'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'good and bad'], { cwd: dir });
+    commitAllChanges(dir, 'good and bad');
 
     const origReadFileSync = fs.readFileSync;
     const readMock = mock.method(fs, 'readFileSync', (target, ...rest) => {
@@ -199,29 +229,30 @@ describe('refactor-trigger router: continues analyzing after one unreadable touc
   });
 });
 
-// ─── Rows 55-62 — touched-file discovery (git adapter) ──────────────────────
+// ─── Rows 55-62 — touched-file discovery (VCS adapter) ──────────────────────
 
-describe('refactor-trigger: touched-file discovery (git adapter)', () => {
-  test('returnsTouchedPathsFromDiff', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-55-');
-    t.after(() => cleanup(dir));
-    const before = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
-    commitFile(dir, 'a.js', FLAT_JS, 'add a');
-    commitFile(dir, 'sub/b.js', FLAT_JS, 'add b');
-    commitFile(dir, 'c.cjs', FLAT_JS, 'add c');
+describe('refactor-trigger: touched-file discovery (VCS adapter)', () => {
+  test('returnsTouchedPathsFromDiff', { skip: skipUnless('fossil') }, (t) => {
+    const repo = fossilRepo.createFossilRepo();
+    t.after(() => fossilRepo.cleanupFossilRepo(repo));
+    const before = fossilCommit(repo, [['seed.txt', 'seed']], 'seed');
+    fossilCommit(repo, [['a.js', FLAT_JS]], 'add a');
+    fossilCommit(repo, [['sub/b.js', FLAT_JS]], 'add b');
+    fossilCommit(repo, [['c.cjs', FLAT_JS]], 'add c');
 
-    const touched = gitBaseBranch.changedFilesSince(resolveProjectContext(dir), before);
+    const touched = fossilRepo.withFossilEnv(repo, () => vcsDefaultBranch.changedFilesSince(resolveProjectContext(repo.main), before));
     assert.ok(Array.isArray(touched));
     assert.deepEqual([...touched].sort(), ['a.js', 'c.cjs', 'sub/b.js'].sort());
   });
 
-  test('handlesEmptyTouchedSet', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-56-');
-    t.after(() => cleanup(dir));
+  test('handlesEmptyTouchedSet', { skip: skipUnless('fossil') }, (t) => {
+    const repo = fossilRepo.createFossilRepo();
+    t.after(() => fossilRepo.cleanupFossilRepo(repo));
+    const dir = repo.main;
     writeConfig(dir, { refactor: { trigger_enabled: true } });
-    seedPhaseAndAnchor(dir);
+    fossilCommit(repo, [['.planning/phases/01-feat/01-PLAN.md', '# Plan\n']], 'plan');
 
-    const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
+    const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir, { FOSSIL_HOME: repo.home, FOSSIL_USER: fossilRepo.FIXTURE_USER });
     assertExited(result, 'row56');
     assert.strictEqual(result.exitCode, 0);
     const parsed = parseStdout(result);
@@ -232,7 +263,7 @@ describe('refactor-trigger: touched-file discovery (git adapter)', () => {
 
   test('degradesWhenNotAGitRepository', (t) => {
     const dir = createTempDir('gsd-refactor-cli-57-');
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, { refactor: { trigger_enabled: true } });
     const phaseDir = path.join(dir, '.planning', 'phases', '01-feat');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -251,13 +282,13 @@ describe('refactor-trigger: touched-file discovery (git adapter)', () => {
     const enoentExecGit = () => ({
       exitCode: 127,
       stdout: '',
-      stderr: 'git: not found',
+      stderr: 'fossil: not found',
       signal: null,
-      error: Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }),
+      error: Object.assign(new Error('spawn fossil ENOENT'), { code: 'ENOENT' }),
       timedOut: false,
     });
-    assert.strictEqual(gitBaseBranch.changedFilesSince(stubProjectContext('/does-not-matter'), 'HEAD~1', enoentExecGit), null);
-    assert.strictEqual(gitBaseBranch.phaseStartCommit(stubProjectContext('/does-not-matter'), '.planning/phases/01-feat', enoentExecGit), null);
+    assert.strictEqual(vcsDefaultBranch.changedFilesSince(stubProjectContext('/does-not-matter'), 'trunk', { exec: enoentExecGit }), null);
+    assert.strictEqual(vcsDefaultBranch.phaseStartCommit(stubProjectContext('/does-not-matter'), '.planning/phases/01-feat', { exec: enoentExecGit }), null);
   });
 
   test('degradesWhenGitTimesOut', () => {
@@ -266,44 +297,42 @@ describe('refactor-trigger: touched-file discovery (git adapter)', () => {
       stdout: '',
       stderr: '',
       signal: null,
-      error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }),
+      error: Object.assign(new Error('spawnSync fossil ETIMEDOUT'), { code: 'ETIMEDOUT' }),
       timedOut: true,
     });
-    assert.strictEqual(gitBaseBranch.changedFilesSince(stubProjectContext('/does-not-matter'), 'HEAD~1', timeoutExecGit), null);
-    assert.strictEqual(gitBaseBranch.phaseStartCommit(stubProjectContext('/does-not-matter'), '.planning/phases/01-feat', timeoutExecGit), null);
+    assert.strictEqual(vcsDefaultBranch.changedFilesSince(stubProjectContext('/does-not-matter'), 'trunk', { exec: timeoutExecGit }), null);
+    assert.strictEqual(vcsDefaultBranch.phaseStartCommit(stubProjectContext('/does-not-matter'), '.planning/phases/01-feat', { exec: timeoutExecGit }), null);
   });
 
-  test('roundTripsHostilePathsViaNulSeparatedDiff', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-60-');
-    t.after(() => cleanup(dir));
-    const before = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
+  test('roundTripsHostilePaths', { skip: skipUnless('fossil') }, (t) => {
+    const repo = fossilRepo.createFossilRepo();
+    t.after(() => fossilRepo.cleanupFossilRepo(repo));
+    const before = fossilCommit(repo, [['seed.txt', 'seed']], 'seed');
     const spaceName = 'a file with spaces.js';
     const unicodeName = 'café-日本.js';
     const dashLeadingName = '--leading-dash.js';
-    commitFile(dir, spaceName, FLAT_JS, 'space name');
-    commitFile(dir, unicodeName, FLAT_JS, 'unicode name');
-    commitFile(dir, dashLeadingName, FLAT_JS, 'dash-leading name');
+    fossilCommit(repo, [[spaceName, FLAT_JS], [unicodeName, FLAT_JS], [dashLeadingName, FLAT_JS]], 'hostile names');
 
-    const touched = gitBaseBranch.changedFilesSince(resolveProjectContext(dir), before);
+    const touched = fossilRepo.withFossilEnv(repo, () => vcsDefaultBranch.changedFilesSince(resolveProjectContext(repo.main), before));
     assert.ok(Array.isArray(touched));
     assert.deepEqual([...touched].sort(), [spaceName, unicodeName, dashLeadingName].sort());
   });
 
-  test('doesNotInterpretFlagLikePathAsGitOption', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-61-');
-    t.after(() => cleanup(dir));
-    const before = gitOrThrow(['rev-parse', 'HEAD'], { cwd: dir }).trim();
+  test('doesNotInterpretFlagLikePathAsFossilOption', { skip: skipUnless('fossil') }, (t) => {
+    const repo = fossilRepo.createFossilRepo();
+    t.after(() => fossilRepo.cleanupFossilRepo(repo));
+    const before = fossilCommit(repo, [['seed.txt', 'seed']], 'seed');
     const flagLikeName = '--upload-pack=evil.js';
-    commitFile(dir, flagLikeName, FLAT_JS, 'flag-like name');
+    fossilCommit(repo, [[flagLikeName, FLAT_JS]], 'flag-like name');
 
-    const touched = gitBaseBranch.changedFilesSince(resolveProjectContext(dir), before);
+    const touched = fossilRepo.withFossilEnv(repo, () => vcsDefaultBranch.changedFilesSince(resolveProjectContext(repo.main), before));
     assert.ok(Array.isArray(touched));
     assert.deepEqual(touched, [flagLikeName]);
   });
 
   test('refusesPathEscapingRepoRoot', (t) => {
     const dir = createTempDir('gsd-refactor-cli-62-');
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, { refactor: { trigger_enabled: true } });
     const phaseDir = path.join(dir, '.planning', 'phases', '01-feat');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -352,7 +381,7 @@ describe('refactor-trigger: touched-file discovery (git adapter)', () => {
 describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
   test('writesProposalArtifactForTriggeringPhase', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-63-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assertExited(result, 'row63');
@@ -365,8 +394,8 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
   });
 
   test('writesNoArtifactBelowThreshold', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-64-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-64-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, { refactor: { trigger_enabled: true, complexity_threshold: 1000, complexity_jump_delta: 1000 } });
     seedPhaseAndAnchor(dir);
     commitFile(dir, 'flat.js', FLAT_JS, 'flat file');
@@ -382,8 +411,8 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
   });
 
   test('returnsDisabledResponseWhenCapabilityOff', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-65-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-65-');
+    t.after(() => cleanupProject(dir));
     seedPhaseAndAnchor(dir);
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
@@ -395,7 +424,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('rejectsMissingPhaseArgument', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-66-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--raw'], dir, { GSD_JSON_ERRORS: '1' });
     assertExited(result, 'row66');
@@ -407,7 +436,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('rejectsEmptyAndWhitespacePhase', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-67-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     for (const phaseValue of ['', '   ']) {
       const result = runCliOnce(['refactor', 'evaluate', '--phase', phaseValue, '--raw'], dir, { GSD_JSON_ERRORS: '1' });
@@ -427,7 +456,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
   // see the final report for this discrepancy.
   test('rejectsMalformedPhaseAssignment', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-68-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     for (const arg of ['--phase=', '--phase==3']) {
       const result = runCliOnce(['refactor', 'evaluate', arg, '--raw'], dir, { GSD_JSON_ERRORS: '1' });
@@ -440,7 +469,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('rejectsDuplicatePhaseFlag', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-69-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--phase', '2', '--raw'], dir, { GSD_JSON_ERRORS: '1' });
     assertExited(result, 'row69');
@@ -451,7 +480,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('rejectsFlagLikePhaseValue', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-70-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '--raw'], dir, { GSD_JSON_ERRORS: '1' });
     assertExited(result, 'row70');
@@ -462,7 +491,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('reportsUnknownSubcommandWithAvailableList', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-71-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'frobnicate', '--raw'], dir, { GSD_JSON_ERRORS: '1' });
     assertExited(result, 'row71');
@@ -473,7 +502,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('rejectsOverlongAndUnicodePhaseValues', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-72-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     // Overlong: matches the positive-integer regex (all digits), so it clears
     // arg validation but fails to resolve as a real phase directory ->
@@ -497,7 +526,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 
   test('provesNoShellInterpolationOfPhaseValue', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-73-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const sentinel = path.join(dir, 'SENTINEL');
 
     const payloads = [
@@ -521,7 +550,7 @@ describe('refactor-trigger: CLI contract — gsd-tools refactor', () => {
 describe('refactor-trigger: disposition + ledger', () => {
   test('recordsDeclinedRefactorAsDeviationWindow', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-74-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const evalResult = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(evalResult.exitCode, 0);
     assert.strictEqual(parseStdout(evalResult).ledger_recorded, true);
@@ -540,8 +569,8 @@ describe('refactor-trigger: disposition + ledger', () => {
   });
 
   test('declinesGracefullyWithoutBrokenWindows', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-75-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-75-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, { refactor: { trigger_enabled: true, trigger_strict: false, complexity_threshold: 1, complexity_jump_delta: 100 } });
     seedPhaseAndAnchor(dir);
     commitFile(dir, 'hot.js', TRIGGERING_JS, 'hot file');
@@ -589,7 +618,7 @@ describe('refactor-trigger: disposition + ledger', () => {
 
   test('rejectsEmptyDeclineReason', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-76-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const evalResult = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(evalResult.exitCode, 0);
     const artifactPath = parseStdout(evalResult).artifact_path;
@@ -609,7 +638,7 @@ describe('refactor-trigger: disposition + ledger', () => {
 
   test('doesNotAppendDuplicateWindowOnRepeatedDecline', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-77-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const evalResult = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(evalResult.exitCode, 0);
 
@@ -627,8 +656,8 @@ describe('refactor-trigger: disposition + ledger', () => {
   });
 
   test('rejectsDeclineWithNoProposal', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-78-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-78-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, { refactor: { trigger_enabled: true } });
     seedPhaseAndAnchor(dir);
 
@@ -640,7 +669,7 @@ describe('refactor-trigger: disposition + ledger', () => {
 
   test('treatsAcceptAndDeclineAsMutuallyExclusive', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-79-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const evalResult = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(evalResult.exitCode, 0);
 
@@ -660,7 +689,7 @@ describe('refactor-trigger: disposition + ledger', () => {
 describe('refactor-trigger router: locked-ledger degrade (#3780)', () => {
   test('evaluate degrades ledger_recorded to false with a note when a writer holds the ledger lock', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-3780-lock-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const lockPath = path.join(dir, '.planning', '.WINDOWS.lock');
     const handle = lockModule.acquireLock(lockPath, { maxAttempts: 1 });
     assert.ok(handle, 'test setup: the test process must be able to acquire the ledger lock');
@@ -690,7 +719,7 @@ describe('refactor-trigger router: locked-ledger degrade (#3780)', () => {
 describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
   test('appendsNoWindowInAdvisoryMode', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-80-', false);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(result.exitCode, 0);
@@ -702,8 +731,8 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
   });
 
   test('appendsNoWindowWhenNothingTriggered', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-81-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-81-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, {
       refactor: { trigger_enabled: true, trigger_strict: true, complexity_threshold: 1000, complexity_jump_delta: 1000 },
     });
@@ -721,7 +750,7 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
 
   test('appendsDeviationWindowForUntriagedProposal', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-82-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(result.exitCode, 0);
@@ -740,7 +769,7 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
 
   test('resolvesWindowOnAcceptRegardlessOfScore', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-83-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const evalResult = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(evalResult.exitCode, 0);
@@ -765,7 +794,7 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
 
   test('waivesWindowWithReasonOnDecline', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-84-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
     const evalResult = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(evalResult.exitCode, 0);
 
@@ -783,7 +812,7 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
 
   test('doesNotDuplicateWindowOnReEvaluate', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-85-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const first = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(first.exitCode, 0);
@@ -798,8 +827,8 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
   });
 
   test('notesLedgerUnavailableWithoutBrokenWindows', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-86-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-86-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, {
       refactor: { trigger_enabled: true, trigger_strict: true, complexity_threshold: 1, complexity_jump_delta: 100 },
     });
@@ -844,7 +873,7 @@ describe('refactor-trigger: strict mode -> broken-windows ledger', () => {
 describe('refactor-trigger: strict-mode enforcement-gap warning', () => {
   test('warnsWhenStrictOnAndWindowsEnforceOff', (t) => {
     const dir = setupTriggeringProject('gsd-refactor-cli-swe-1-', true);
-    t.after(() => cleanup(dir));
+    t.after(() => cleanupProject(dir));
 
     const result = runCliOnce(['refactor', 'evaluate', '--phase', '1', '--raw'], dir);
     assert.strictEqual(result.exitCode, 0);
@@ -858,8 +887,8 @@ describe('refactor-trigger: strict-mode enforcement-gap warning', () => {
   });
 
   test('omitsWarningWhenStrictOnAndWindowsEnforceOn', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-swe-2-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-swe-2-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, {
       refactor: { trigger_enabled: true, trigger_strict: true, complexity_threshold: 1, complexity_jump_delta: 100 },
       workflow: { windows_enforce: true },
@@ -875,8 +904,8 @@ describe('refactor-trigger: strict-mode enforcement-gap warning', () => {
   });
 
   test('warnsWhenStrictOnAndBrokenWindowsAbsent', (t) => {
-    const dir = createTempGitProject('gsd-refactor-cli-swe-3-');
-    t.after(() => cleanup(dir));
+    const dir = createTempFossilProject('gsd-refactor-cli-swe-3-');
+    t.after(() => cleanupProject(dir));
     writeConfig(dir, {
       refactor: { trigger_enabled: true, trigger_strict: true, complexity_threshold: 1, complexity_jump_delta: 100 },
     });
@@ -915,8 +944,8 @@ describe('refactor-trigger: strict-mode enforcement-gap warning', () => {
 
   test('neverWarnsWhenStrictOffRegardlessOfWindowsEnforce', (t) => {
     for (const windowsEnforce of [true, false]) {
-      const dir = createTempGitProject('gsd-refactor-cli-swe-4-');
-      t.after(() => cleanup(dir));
+      const dir = createTempFossilProject('gsd-refactor-cli-swe-4-');
+      t.after(() => cleanupProject(dir));
       writeConfig(dir, {
         refactor: { trigger_enabled: true, trigger_strict: false, complexity_threshold: 1, complexity_jump_delta: 100 },
         workflow: { windows_enforce: windowsEnforce },

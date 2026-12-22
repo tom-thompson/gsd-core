@@ -19,8 +19,8 @@ const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createTempProject, createTempGitProject, cleanup } = require('./helpers.cjs');
-const { put, git, failRead } = require('./helpers/gate-positive-control.cjs');
+const { createTempProject, cleanup } = require('./helpers.cjs');
+const { put, commitAll, failRead, fossilCheckoutIn } = require('./helpers/gate-positive-control.cjs');
 
 const gate = require('../gsd-core/bin/lib/gate-schema-drift.cjs');
 const phaseContext = require('../gsd-core/bin/lib/gate-phase-context.cjs');
@@ -33,7 +33,8 @@ const PHASE = '.planning/phases/01-schema';
 
 /** Run `fn(dir)` in a fresh project, asserting the gate wrote nothing to stdout / stderr. */
 function inProject(options, fn) {
-  const dir = options.git ? createTempGitProject('gate-schema-') : createTempProject('gate-schema-');
+  const dir = createTempProject('gate-schema-');
+  const restoreCheckout = options.checkout ? fossilCheckoutIn(dir).restore : undefined;
   const writes = [];
   const outWrite = process.stdout.write;
   const errWrite = process.stderr.write;
@@ -48,6 +49,7 @@ function inProject(options, fn) {
     process.stdout.write = outWrite;
     process.stderr.write = errWrite;
     if (typeof restore === 'function') restore();
+    if (restoreCheckout) restoreCheckout();
     cleanup(dir);
   }
 }
@@ -171,7 +173,7 @@ describe('evaluateSchemaDriftGate: none versus unreadable', () => {
 
 describe('evaluateSchemaDriftGate: verdicts', () => {
   test('a plan modifying a schema with no push evidenced blocks, with the full payload', () => {
-    const result = evaluate({ git: true, setup: withSchemaPlan }, ['1']);
+    const result = evaluate({ checkout: true, setup: withSchemaPlan }, ['1']);
     assert.equal(result.outcome, 'block');
     assert.equal(result.block, true);
     assert.deepStrictEqual(Object.keys(result.payload), ['block', 'drift_detected', 'blocking', 'schema_files', 'orms', 'unpushed_orms', 'message', 'skipped']);
@@ -186,7 +188,7 @@ describe('evaluateSchemaDriftGate: verdicts', () => {
 
   test('a push evidenced in the phase summary is a pass', () => {
     const result = evaluate({
-      git: true,
+      checkout: true,
       setup: (dir) => {
         withSchemaPlan(dir);
         put(dir, `${PHASE}/01-01-SUMMARY.md`, '---\nphase: 01\n---\n\nRan `npx prisma db push` against the dev database.\n');
@@ -199,12 +201,11 @@ describe('evaluateSchemaDriftGate: verdicts', () => {
 
   test('a push evidenced in the subject of the phase\'s own commit is a pass', () => {
     const result = evaluate({
-      git: true,
+      checkout: true,
       setup: (dir) => {
         put(dir, `${PHASE}/01-01-PLAN.md`, SCHEMA_PLAN);
         put(dir, `${PHASE}/01-01-SUMMARY.md`, '---\nphase: 01\n---\n\ndone\n');
-        git(dir, 'add', '-A');
-        git(dir, 'commit', '-m', 'feat(01-01): npx prisma db push the schema');
+        commitAll(dir, 'feat(01-01): npx prisma db push the schema');
       },
     }, ['1']);
     assert.equal(result.outcome, 'pass');
@@ -212,20 +213,20 @@ describe('evaluateSchemaDriftGate: verdicts', () => {
   });
 
   test('a plan touching no schema file is a pass with nothing detected', () => {
-    const result = evaluate({ git: true, setup: (dir) => put(dir, `${PHASE}/01-01-PLAN.md`, CLEAN_PLAN) }, ['1']);
+    const result = evaluate({ checkout: true, setup: (dir) => put(dir, `${PHASE}/01-01-PLAN.md`, CLEAN_PLAN) }, ['1']);
     assert.equal(result.outcome, 'pass');
     assert.deepStrictEqual(result.payload.schema_files, []);
   });
 
   test('a phase with no plan files at all is a pass (no declared targets)', () => {
-    const result = evaluate({ git: true, setup: (dir) => put(dir, `${PHASE}/notes.txt`, 'x\n') }, ['1']);
+    const result = evaluate({ checkout: true, setup: (dir) => put(dir, `${PHASE}/notes.txt`, 'x\n') }, ['1']);
     assert.equal(result.outcome, 'pass');
     assert.equal(result.block, false);
   });
 });
 
 describe('evaluateSchemaDriftGate: the GSD_SKIP_SCHEMA_CHECK bypass arrives as env', () => {
-  const run = (env) => evaluate({ git: true, setup: withSchemaPlan }, ['1'], env);
+  const run = (env) => evaluate({ checkout: true, setup: withSchemaPlan }, ['1'], env);
 
   test('the exact string "true" bypasses: outcome skip, block false, drift still reported', () => {
     const result = run({ GSD_SKIP_SCHEMA_CHECK: 'true' });
@@ -276,7 +277,7 @@ describe('evaluateSchemaDriftGate: the non-blocking contract', () => {
   });
 
   test('every verdict the gate returns is frozen (it cannot be mutated after it was returned)', () => {
-    const result = evaluate({ git: true, setup: withSchemaPlan }, ['1']);
+    const result = evaluate({ checkout: true, setup: withSchemaPlan }, ['1']);
     assert.ok(Object.isFrozen(result.payload));
   });
 });

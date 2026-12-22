@@ -11,11 +11,11 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | Surface | Items | Documented | Fully documented | Missing items | Missing options |
 |---------|------:|-----------:|-----------------:|--------------:|----------------:|
 | [Slash commands](#slash-commands) | 73 | 73 | 73 | 0 | 0 |
-| [`gsd-tools` verbs](#gsd-tools-verbs) | 105 | 105 | 105 | 0 | 0 |
-| [Config keys](#config-keys) | 133 | 133 | 133 | 0 | 0 |
+| [`gsd-tools` verbs](#gsd-tools-verbs) | 140 | 140 | 140 | 0 | 0 |
+| [Config keys](#config-keys) | 139 | 139 | 139 | 0 | 0 |
 | [Agents](#agents) | 36 | 36 | 36 | 0 | 0 |
-| [Hooks](#hooks) | 32 | 32 | 32 | 0 | 0 |
-| [Templates](#templates) | 39 | 39 | 39 | 0 | 0 |
+| [Hooks](#hooks) | 33 | 33 | 33 | 0 | 0 |
+| [Templates](#templates) | 54 | 54 | 54 | 0 | 0 |
 | [Installer flags](#installer-flags) | 37 | 37 | 37 | 0 | 0 |
 
 ## Slash commands
@@ -70,7 +70,6 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `/gsd-phase` | [COMMANDS.md#gsd-phase](../COMMANDS.md#gsd-phase) | Reference | 4/4 | — |
 | `/gsd-plan-phase` | [COMMANDS.md#gsd-plan-phase](../COMMANDS.md#gsd-plan-phase) | Reference | 21/21 | — |
 | `/gsd-plan-review-convergence` | [COMMANDS.md#gsd-plan-review-convergence](../COMMANDS.md#gsd-plan-review-convergence) | Reference | 17/17 | — |
-| `/gsd-pr-branch` | [COMMANDS.md#gsd-pr-branch](../COMMANDS.md#gsd-pr-branch) | Reference | n/a | — |
 | `/gsd-profile-user` | [COMMANDS.md#gsd-profile-user](../COMMANDS.md#gsd-profile-user) | Reference | 2/2 | — |
 | `/gsd-progress` | [COMMANDS.md#gsd-progress](../COMMANDS.md#gsd-progress) | Reference | 5/5 | — |
 | `/gsd-project` | [COMMANDS.md#namespace-meta-skills](../COMMANDS.md#namespace-meta-skills) | Reference | n/a | — |
@@ -89,6 +88,7 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `/gsd-stats` | [COMMANDS.md#gsd-stats](../COMMANDS.md#gsd-stats) | Reference | n/a | — |
 | `/gsd-surface` | [COMMANDS.md#gsd-surface](../COMMANDS.md#gsd-surface) | Reference | n/a | — |
 | `/gsd-thread` | [COMMANDS.md#gsd-thread](../COMMANDS.md#gsd-thread) | Reference | 2/2 | — |
+| `/gsd-tickets` | [COMMANDS.md#gsd-tickets](../COMMANDS.md#gsd-tickets) | Reference | n/a | — |
 | `/gsd-ui-phase` | [COMMANDS.md#gsd-ui-phase](../COMMANDS.md#gsd-ui-phase) | Reference | n/a | — |
 | `/gsd-ui-review` | [COMMANDS.md#gsd-ui-review](../COMMANDS.md#gsd-ui-review) | Reference | n/a | — |
 | `/gsd-ultraplan-phase` | [COMMANDS.md#gsd-ultraplan-phase](../COMMANDS.md#gsd-ultraplan-phase) | Reference | n/a | — |
@@ -185,7 +185,7 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `review-scope.select` | [CLI-TOOLS.md#review-scope](../CLI-TOOLS.md#review-scope) | Reference | 1/1 | — |
 | `runtime-identity` | [COMMANDS.md#runtime-identity](../COMMANDS.md#runtime-identity) | Reference | n/a | — |
 | `scaffold` | [CLI-TOOLS.md#scaffold-commands](../CLI-TOOLS.md#scaffold-commands) | Reference | 2/2 | — |
-| `select-revert-commits` | [CLI-TOOLS.md#select-revert-commits---range-git-range---phase-id----plan-id](../CLI-TOOLS.md#select-revert-commits---range-git-range---phase-id----plan-id) | Reference | 3/3 | — |
+| `select-revert-commits` | [CLI-TOOLS.md#select-revert-commits---range-fromto---phase-id----plan-id](../CLI-TOOLS.md#select-revert-commits---range-fromto---phase-id----plan-id) | Reference | 3/3 | — |
 | `skills-root` | [CLI-TOOLS.md#environment-and-codebase-map-helpers](../CLI-TOOLS.md#environment-and-codebase-map-helpers) | Reference | n/a | — |
 | `stamp-codebase-map` | [CLI-TOOLS.md#environment-and-codebase-map-helpers](../CLI-TOOLS.md#environment-and-codebase-map-helpers) | Reference | 1/1 | — |
 | `state-snapshot` | [CLI-TOOLS.md#state-snapshot](../CLI-TOOLS.md#state-snapshot) | Reference | n/a | — |
@@ -196,6 +196,13 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `teams-status` | [CLI-TOOLS.md#query-teams-status](../CLI-TOOLS.md#query-teams-status) | Reference | 1/1 | — |
 | `template.fill` | [CLI-TOOLS.md#template-commands](../CLI-TOOLS.md#template-commands) | Reference | 6/6 | — |
 | `template.select` | [CLI-TOOLS.md#template-commands](../CLI-TOOLS.md#template-commands) | Reference | n/a | — |
+| `tickets.apply` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | 1/1 | — |
+| `tickets.check` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | n/a | — |
+| `tickets.list` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | 10/10 | — |
+| `tickets.migrate` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | 2/2 | — |
+| `tickets.new` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | 19/19 | — |
+| `tickets.queue` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | 1/1 | — |
+| `tickets.set` | [CLI-TOOLS.md#ticket-commands](../CLI-TOOLS.md#ticket-commands) | Reference | 19/19 | — |
 | `todo.complete` | [CLI-TOOLS.md#utility-commands](../CLI-TOOLS.md#utility-commands) | Reference | 1/1 | — |
 | `todo.match-phase` | [CLI-TOOLS.md#todo-match-phase-phase](../CLI-TOOLS.md#todo-match-phase-phase) | Reference | n/a | — |
 | `uat.classify-coverage` | [COMMANDS.md#summary-coverage-block](../COMMANDS.md#summary-coverage-block) | Reference | 2/2 | — |
@@ -203,6 +210,34 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `uat.render-checkpoint` | [CLI-TOOLS.md#uat-render-checkpoint---file-path](../CLI-TOOLS.md#uat-render-checkpoint---file-path) | Reference | 1/1 | — |
 | `update-context` | [CLI-TOOLS.md#environment-and-codebase-map-helpers](../CLI-TOOLS.md#environment-and-codebase-map-helpers) | Reference | 3/3 | — |
 | `user-story.validate` | [CLI-TOOLS.md#user-storyvalidate---story-text](../CLI-TOOLS.md#user-storyvalidate---story-text) | Reference | 1/1 | — |
+| `vcs.add` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 1/1 | — |
+| `vcs.branch` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.changed` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.commit` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 8/8 | — |
+| `vcs.commit-merge` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 3/3 | — |
+| `vcs.count` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.default-branch` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 1/1 | — |
+| `vcs.diff` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 4/4 | — |
+| `vcs.files` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.head` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.ignore-local` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.init-project` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 6/6 | — |
+| `vcs.is-ancestor` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.is-clean` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.log` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 2/2 | — |
+| `vcs.merge-base` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.prefix` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.range` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 2/2 | — |
+| `vcs.resolve` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.revert` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 2/2 | — |
+| `vcs.root` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.stash` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 1/1 | — |
+| `vcs.status` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.sync` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.tag` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | 1/1 | — |
+| `vcs.tracked` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.untracked` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
+| `vcs.update` | [CLI-TOOLS.md#vcs-commands](../CLI-TOOLS.md#vcs-commands) | Reference | n/a | — |
 | `verify-path-exists` | [CLI-TOOLS.md#utility-commands](../CLI-TOOLS.md#utility-commands) | Reference | n/a | — |
 | `verify-summary` | [CLI-TOOLS.md#verification-commands](../CLI-TOOLS.md#verification-commands) | Reference | 1/1 | — |
 | `websearch` | [CLI-TOOLS.md#utility-commands](../CLI-TOOLS.md#utility-commands) | Reference | 2/2 | — |
@@ -248,16 +283,6 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `gates.confirm_milestone_scope` | [CONFIGURATION.md#gate-settings](../CONFIGURATION.md#gate-settings) (table) | Reference | 3/3 | — |
 | `gates.confirm_transition` | [CONFIGURATION.md#gate-settings](../CONFIGURATION.md#gate-settings) (table) | Reference | 3/3 | — |
 | `gates.execute_next_plan` | [CONFIGURATION.md#gate-settings](../CONFIGURATION.md#gate-settings) (table) | Reference | 3/3 | — |
-| `git.allow_default_branch_commits` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.base_branch` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.branching_strategy` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.commit_timeout_ms` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.create_tag` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.milestone_branch_template` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.phase_branch_template` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.protected_branches` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.quick_branch_template` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
-| `git.repo_tagging` | [CONFIGURATION.md#git-branching](../CONFIGURATION.md#git-branching) (table) | Reference | 3/3 | — |
 | `granularity` | [CONFIGURATION.md#core-settings](../CONFIGURATION.md#core-settings) (table) | Reference | 3/3 | — |
 | `graphify.auto_update` | [CONFIGURATION.md#graphify-settings](../CONFIGURATION.md#graphify-settings) (table) | Reference | 3/3 | — |
 | `graphify.build_timeout` | [CONFIGURATION.md#graphify-settings](../CONFIGURATION.md#graphify-settings) (table) | Reference | 3/3 | — |
@@ -295,6 +320,7 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `planning.commit_docs` | [CONFIGURATION.md#planning-settings](../CONFIGURATION.md#planning-settings) (table) | Reference | 3/3 | — |
 | `planning.pr_strict` | [CONFIGURATION.md#planning-settings](../CONFIGURATION.md#planning-settings) (table) | Reference | 3/3 | — |
 | `planning.search_gitignored` | [CONFIGURATION.md#planning-settings](../CONFIGURATION.md#planning-settings) (table) | Reference | 3/3 | — |
+| `planning.store` | [CONFIGURATION.md#planning-settings](../CONFIGURATION.md#planning-settings) (table) | Reference | 3/3 | — |
 | `planning.sub_repos` | [CONFIGURATION.md#planning-settings](../CONFIGURATION.md#planning-settings) (table) | Reference | 3/3 | — |
 | `project_code` | [CONFIGURATION.md#core-settings](../CONFIGURATION.md#core-settings) (table) | Reference | 3/3 | — |
 | `ref_search` | [CONFIGURATION.md#core-settings](../CONFIGURATION.md#core-settings) (table) | Reference | 3/3 | — |
@@ -316,6 +342,21 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `statusline.show_state_freshness` | [CONFIGURATION.md#hook-settings](../CONFIGURATION.md#hook-settings) (table) | Reference | 3/3 | — |
 | `statusline.state_format` | [CONFIGURATION.md#hook-settings](../CONFIGURATION.md#hook-settings) (table) | Reference | 3/3 | — |
 | `tavily_search` | [CONFIGURATION.md#core-settings](../CONFIGURATION.md#core-settings) (table) | Reference | 3/3 | — |
+| `tickets.agent_assignee` | [CONFIGURATION.md#tickets-tickets](../CONFIGURATION.md#tickets-tickets) (table) | Reference | 3/3 | — |
+| `tickets.auto_create` | [CONFIGURATION.md#tickets-tickets](../CONFIGURATION.md#tickets-tickets) (table) | Reference | 3/3 | — |
+| `tickets.external_categories` | [CONFIGURATION.md#tickets-tickets](../CONFIGURATION.md#tickets-tickets) (table) | Reference | 3/3 | — |
+| `tickets.extra_assignees` | [CONFIGURATION.md#tickets-tickets](../CONFIGURATION.md#tickets-tickets) (table) | Reference | 3/3 | — |
+| `tickets.schema_version` | [CONFIGURATION.md#tickets-tickets](../CONFIGURATION.md#tickets-tickets) (table) | Reference | 3/3 | — |
+| `vcs.allow_default_branch_commits` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.base_branch` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.branching_strategy` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.commit_timeout_ms` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.create_tag` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.milestone_branch_template` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.phase_branch_template` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.protected_branches` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.quick_branch_template` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
+| `vcs.repo_tagging` | [CONFIGURATION.md#branching-vcs](../CONFIGURATION.md#branching-vcs) (table) | Reference | 3/3 | — |
 | `webrouter_search` | [CONFIGURATION.md#core-settings](../CONFIGURATION.md#core-settings) (table) | Reference | 3/3 | — |
 | `workflow.agent_hint_routing` | [CONFIGURATION.md#workflow-toggles](../CONFIGURATION.md#workflow-toggles) (table) | Reference | 3/3 | — |
 | `workflow.auto_advance` | [CONFIGURATION.md#workflow-toggles](../CONFIGURATION.md#workflow-toggles) (table) | Reference | 3/3 | — |
@@ -426,6 +467,7 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `gsd-path-export.js` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
 | `gsd-pause-hook.js` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
 | `gsd-phase-boundary.sh` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
+| `gsd-planning-wiki-sync.js` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
 | `gsd-prompt-guard.js` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
 | `gsd-read-guard.js` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
 | `gsd-read-injection-scanner.js` | [INVENTORY.md#hooks](../INVENTORY.md#hooks) | Reference | 1/1 | — |
@@ -464,6 +506,21 @@ In the tables, **Documented in** is the first documenting section, **Type** is t
 | `copilot-instructions.md` | [reference/templates.md#profile-and-runtime-templates](templates.md#profile-and-runtime-templates) | Reference | n/a | — |
 | `dev-preferences.md` | [reference/templates.md#profile-and-runtime-templates](templates.md#profile-and-runtime-templates) | Reference | n/a | — |
 | `discussion-log.md` | [reference/templates.md#phase-level-templates](templates.md#phase-level-templates) | Reference | n/a | — |
+| `fossil-tickets/migrations/README.md` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/common.th1` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/editpage.th1` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/manifest.json` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/newpage.th1` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/agent-queue.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/all-tickets.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/assigned-to-me.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/blocked.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/by-milestone.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/external.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/open.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/reports/unassigned.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/table.sql` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
+| `fossil-tickets/v1/viewpage.th1` | [reference/templates.md#fossil-ticket-schema-templates](templates.md#fossil-ticket-schema-templates) | Reference | n/a | — |
 | `milestone-archive.md` | [reference/templates.md#project-level-templates](templates.md#project-level-templates) | Reference | n/a | — |
 | `milestone.md` | [reference/templates.md#project-level-templates](templates.md#project-level-templates) | Reference | n/a | — |
 | `phase-prompt.md` | [reference/templates.md#phase-level-templates](templates.md#phase-level-templates) | Reference | n/a | — |

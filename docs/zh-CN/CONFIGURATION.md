@@ -2,7 +2,7 @@
 
 `.planning/config.json` 的完整 schema 参考。有关设置向导和任务操作指南，请参阅[文档索引](README.md)。
 
-> 完整配置 schema、工作流开关、模型配置文件及 git 分支选项。有关功能背景，请参阅[功能参考](FEATURES.md)。
+> 完整配置 schema、工作流开关、模型配置文件、Fossil 分支（`vcs.*`）、规划存储及工单选项。有关功能背景，请参阅[功能参考](FEATURES.md)。
 
 ---
 
@@ -96,7 +96,7 @@ GSD 将项目设置存储在 `.planning/config.json` 中。该文件在 `/gsd-ne
     "max_concurrent_agents": 3,
     "min_plans_for_parallel": 2
   },
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "create_tag": true,
     "repo_tagging": "single",
@@ -239,8 +239,8 @@ API 密钥字段接受字符串值（密钥本身）。也可以设置为哨兵�
 | `workflow.max_discuss_passes` | number | `3` | 工作流停止提问前讨论阶段的最大轮数。在无头/自动模式下防止无限讨论循环。 |
 | `workflow.skip_discuss` | boolean | `false` | 为 `true` 时，`/gsd-autonomous` 完全跳过讨论阶段，从 ROADMAP 阶段目标写入最简 CONTEXT.md。适用于开发者偏好已完整写入 PROJECT.md/REQUIREMENTS.md 的项目。v1.28 新增 |
 | `workflow.text_mode` | boolean | `false` | 将 AskUserQuestion TUI 菜单替换为纯文本编号列表。在 TUI 菜单无法渲染的 Claude Code 远程会话（`/rc` 模式）中必需。也可通过讨论阶段的 `--text` 标志按会话设置。v1.28 新增 |
-| `workflow.use_worktrees` | boolean | `true` | 为 `false` 时，禁用并行执行的 git worktree 隔离。偏好顺序执行或环境不支持 worktree 的用户可以禁用此选项。v1.31 新增 |
-| `workflow.worktree_skip_hooks` | boolean | `false` | 为 `true` 时，worktree 模式下的执行器 agent 传递 `--no-verify`（跳过提交前钩子），波次后的钩子验证改为针对合并结果运行。适用于钩子无法在 agent worktree 中运行的项目的可选逃生舱口。默认 `false` 对每次提交运行钩子（#2924）。 |
+| `workflow.use_worktrees` | boolean | `true` | 为 `true` 时，每个并行执行器都在 GSD 创建的独立 Fossil checkout 中运行（`gsd-tools checkout create`：一个 `gsd/<phase>-<plan>` 分支加上对同一仓库文件的 `fossil open`）。为 `false` 时不创建 checkout，计划在主 checkout 中顺序执行。键名沿用 git 时代的名称。v1.31 新增。每个波次前 GSD 运行 `gsd-tools checkout base-check`；主 checkout 不在该波次合并目标分支的末端时，该波次改为顺序执行并打印警告 |
+| `workflow.worktree_skip_hooks` | boolean | `false` | 为 `true` 时，各自 checkout 中的执行器 agent 向 `gsd-tools vcs commit` 传递 `--no-verify`（跳过仓库的 before-commit 钩子），波次后的钩子验证改为在主 checkout 中针对合并结果运行一次。默认 `false` 在每次提交上运行钩子（#2924）。键名沿用 git 时代的名称 |
 | `workflow.code_review` | boolean | `true` | 启用 `/gsd-code-review` 和 `/gsd-code-review --fix` 命令。为 `false` 时，命令以配置门禁消息退出。v1.34 新增 |
 | `workflow.code_review_depth` | string | `standard` | `/gsd-code-review` 的默认审查深度：`quick`（仅模式匹配）、`standard`（按文件分析）或 `deep`（带导入图的跨文件）。可通过 `--depth=` 按次运行覆盖。v1.34 新增 |
 | `workflow.code_review_depth_overrides` | array | `[]` | 有序的 `{ paths: string[], depth }` 规则列表，按目录前缀匹配对特定目录提升 `/gsd-code-review` 的审查深度，例如 `[{ "paths": ["src/auth"], "depth": "deep" }]`。每条规则的 `paths` 按整段目录路径前缀与本次审查的变更文件集合匹配（`src/auth` 匹配 `src/auth/token.ts`，但绝不匹配 `src/authfoo/x.ts` 或 `docs/src/auth/x.ts`）；匹配区分大小写，与 git 一致。glob 语法（`*`、`?`）是配置错误，而非前缀的简写形式。一个匹配的文件会将整次审查提升到该深度——深度并非逐文件应用。解析顺序：`--depth=` 标志 → 匹配到的最强规则 → `workflow.code_review_depth` → `standard`；即使规则的档位比全局默认值弱，匹配到的规则依然生效。格式错误的规则（`depth` 无效、glob 语法、绝对路径、`..` 段、路径为空、`overrides` 非数组、规则非对象、`paths` 格式错误）是配置错误，审查会中止，而不会静默回退。解析出的深度及匹配的规则会打印在审查输出中。#2554 新增 |
@@ -284,7 +284,7 @@ API 密钥字段接受字符串值（密钥本身）。也可以设置为哨兵�
 
 ## 发布设置
 
-`ship.pr_body_sections` 为 `/gsd-ship` 添加额外的 PR 正文节，用于项目特定的 PRD/PR 正文内容，而无需编辑 `gsd-core/workflows/ship.md`。
+`ship.pr_body_sections` 为 `/gsd-ship` 添加额外的正文节，而无需编辑 `gsd-core/workflows/ship.md`。Fossil 没有拉取请求：所谓“PR 正文”即发布说明，`/gsd-ship` 把它用作合并到基础分支的合并签入的注释。键名沿用 git 时代的名称。
 
 有关入门示例和故障排除的用户指南，请参阅[自定义 PR 正文节](../ship-pr-body-sections.md)。
 
@@ -348,10 +348,11 @@ API 密钥字段接受字符串值（密钥本身）。也可以设置为哨兵�
 
 | 设置 | 类型 | 默认值 | 描述 |
 |---------|------|---------|-------------|
-| `planning.commit_docs` | boolean | `true` | `.planning/` 文件是否提交到 git |
-| `planning.pr_strict` | boolean | `false` | `/gsd-pr-branch` 的过滤模式。`false` 会在 PR 分支中保留 STATE.md、ROADMAP.md、MILESTONES.md、PROJECT.md、REQUIREMENTS.md、milestones/ 等结构性规划状态；`true` 会删除所有 `.planning/` 路径 |
-| `planning.search_gitignored` | boolean | `false` | 向大范围搜索添加 `--no-ignore` 以包含 `.planning/` |
-| `planning.sub_repos` | string 数组 | `[]` | 相对于项目根目录的嵌套子仓库路径。设置后，GSD 感知工具按子仓库划定阶段查找、路径解析和提交操作的范围，而非将外层仓库视为 monorepo |
+| `planning.commit_docs` | boolean | `true` | GSD 是否把 `.planning/` 文件提交到 Fossil 仓库。当 `.planning/` 匹配 checkout 的 `ignore-glob` 时解析为 `false`（见[自动检测](#自动检测)），wiki 存储下总是如此 |
+| `planning.pr_strict` | boolean | `false` | 已退役：它选择的是已退役的 pr-branch 命令的过滤模式，该命令已随 Fossil 移植移除。不再有命令读取它 |
+| `planning.store` | string | 未设置 | 规划文档的存放位置：`"wiki"` 或 `"files"`。见下方[规划存储](#规划存储planningstore)。新 Fossil 项目为 `"wiki"`；现有项目通过 `gsd-tools planning import` 切换 |
+| `planning.search_gitignored` | boolean | `false` | 向大范围 `rg` 搜索添加 `--no-ignore` 以包含 `.planning/`。`rg` 读取 `.gitignore`/`.ignore` 文件而非 Fossil 的 `ignore-glob`，因此仅当这类文件列出 `.planning/` 时才有意义 |
+| `planning.sub_repos` | string 数组 | `[]` | 相对于项目根目录的嵌套 Fossil checkout 路径。设置后，GSD 感知工具按子仓库划定阶段查找、路径解析和提交操作的范围，而非将外层仓库视为 monorepo |
 
 ### 多仓库工作空间中的项目根目录解析
 
@@ -359,14 +360,24 @@ API 密钥字段接受字符串值（密钥本身）。也可以设置为哨兵�
 
 1. 如果起始目录本身有 `.planning/`，则其为项目根目录（不向上走）。
 2. 父目录有 `.planning/config.json`，且其 `sub_repos`（或旧版 `planning.sub_repos` 形式）中列出了起始目录的顶层段。
-3. 父目录有 `.planning/config.json`，带旧版 `multiRepo: true`，且起始目录在某个 git 仓库内。
-4. 父目录有 `.planning/`，且候选父目录到某个祖先之间包含 `.git`（启发式回退）。
+3. 父目录有 `.planning/config.json`，带旧版 `multiRepo: true`，且起始目录在某个 Fossil checkout 内。
+4. 父目录有 `.planning/`，且候选父目录到某个祖先之间包含 Fossil checkout 数据库（`.fslckout`，Windows 上为 `_FOSSIL_`）（启发式回退）。
 
 如果都不匹配，则返回起始目录不变。显式的 `--project-dir /path/to/workspace` 在此解析下是幂等的。
 
+### 规划存储（`planning.store`）
+
+- **`"wiki"`**：Fossil wiki 是唯一事实来源。`.planning/<path>.md` 对应页面 `GSD/<path>`（mimetype `text/x-markdown`），`GSD/Index` 是生成的目录。`.planning/` 是被本地 `ignore-glob`（模式 `.planning`）排除的本地镜像，因此规划文档不在 checkout 中，也从不被提交。`gsd-tools planning pull` 填充镜像（会话开始/恢复以及工作流开始时）；PostToolUse 钩子 `gsd-planning-wiki-sync` 把 `.planning/` 下的每次 Write/Edit 推送到对应页面；工作流门控处的 `gsd-tools planning push --check` 在镜像与 wiki 不一致时失败；如果页面在上次 pull 之后被修改，推送会被拒绝（`stale_page`）。`planning attach --branch <b>|--tag <t>` 生成显示在分支/标签旁的 `branch/<name>` / `tag/<name>` 页面。
+- **`"files"`**：checkout 中的 `.planning/` 文件是事实来源，由 `planning.commit_docs` 决定 GSD 是否提交它们。
+- **未设置**：一旦 `planning pull` 或 `planning import` 写入了镜像索引（`.planning/.wiki-index.json`）即为 `"wiki"`，否则为 `"files"`。
+
+`/gsd-new-project` 在 Fossil checkout 中运行时写入 `"wiki"`。现有项目保持 files 存储，直到 `gsd-tools planning import` 一次性上传其 `.planning/` 树并开启该存储。无论哪种存储，以下内容始终保留在本地、从不上传：`config.json`、机器本地状态（锁、会话、认领、活动工作流指针）、点文件，以及 `graphs/`、`intel/`、`sessions/`、`locks/`、`cache/`、`tmp/`、`autopause/`、`checkouts/`、`worktrees/`、`metrics/` 下的缓存。从 git 迁移整个项目请参阅[从 git 迁移到 Fossil](../migration/git-to-fossil.md)。
+
 ### 自动检测
 
-如果 `.planning/` 在 `.gitignore` 中，则 `commit_docs` 自动为 `false`，无论 config.json 如何设置。这可防止 git 错误。
+如果 `.planning/` 匹配 checkout 的 Fossil `ignore-glob`（项目有受版本控制的 `.fossil-settings/ignore-glob` 文件时以其为准，否则为仓库的本地 `ignore-glob` 设置），则 `commit_docs` 自动解析为 `false`，无论 config.json 如何设置。`.gitignore` 文件对此无效。跳过原因沿用 git 时代的名称 `skipped_gitignored`。wiki 存储下镜像的 `.planning` 模式使此条件总是成立。
+
+要自行忽略 `.planning/`，运行 `gsd-tools vcs ignore-local .planning`，它把该模式追加到仓库的本地 `ignore-glob` 设置。若项目对 `.fossil-settings/ignore-glob` 做了版本控制，该命令会拒绝执行（该文件优先于设置）；请把模式加到该文件中并提交。已被 Fossil 管理的文件不受 `ignore-glob` 影响：运行 `fossil forget .planning`（文件保留在磁盘上）并提交，否则 `/gsd-health` 报告 `W029`。
 
 ---
 
@@ -383,7 +394,10 @@ API 密钥字段接受字符串值（密钥本身）。也可以设置为哨兵�
 
 ### 私有规划设置
 
-当 `planning.commit_docs` 为 `false` 且 `.planning/` 在 `.gitignore` 中时，GSD 将规划产物视为仅本地存在。`planning.search_gitignored: true` 确保此配置下大范围搜索仍然包含 `.planning/` 目录。有关设置步骤，请参阅[配置私有规划](how-to/configure-model-profiles.md)。
+有两种方式让规划文档不进入 checkout 的已提交文件：
+
+- **wiki 存储（`planning.store: "wiki"`，推荐）。** 规划文档存放在仓库的 Fossil wiki 中，`.planning/` 是被 `ignore-glob` 排除的本地镜像，因此文档从不进入签入。它们仍会随仓库同步（`fossil sync` 会传输 wiki 页面），所以这只是让文档不进入代码历史，而不是不进入仓库。
+- **files 存储配合 `planning.commit_docs: false`。** `.planning/` 只保留在你的机器上：把它加入 `ignore-glob`（`gsd-tools vcs ignore-local .planning`），并对 Fossil 已管理的文件执行 `fossil forget`。
 
 ---
 
@@ -481,19 +495,19 @@ gsd-tools query config-set agent_skills.gsd-executor '["skills/my-skill"]'
 |---------|------|---------|-------------|
 | `graphify.enabled` | boolean | `false` | 启用项目知识图谱。为 `true` 时，`/gsd-graphify` 在 `.planning/graphs/` 中构建和查询图谱。v1.36 新增 |
 | `graphify.build_timeout` | number（秒） | `300` | `/gsd-graphify build` 运行中止前的最大允许秒数。v1.36 新增 |
-| `graphify.auto_update` | boolean | `false` | **选择性启用（issue #3347）。** 为 `true`（且 `graphify.enabled` 也为 `true`）时，捆绑的 PostToolUse 钩子 `hooks/gsd-graphify-update.sh` 在默认分支（`git.base_branch` 覆盖，否则为 `main`/`master`/`trunk`）上执行 `git commit/merge/pull/rebase --continue/cherry-pick` 后，在后台分离进程中自动重建项目知识图谱。钩子立即返回；重建更新 `.planning/graphs/{graph.json,graph.html,GRAPH_REPORT.md}` 并写入 `.planning/graphs/.last-build-status.json`（`{ts, status: "running"\|"ok"\|"failed", exit_code, duration_ms, head_at_build}`）。PID 锁定，CI 感知（`$CI` 环境变量抑制），若 `graphify` 不在 `PATH` 中则静默退出。默认 `false`，升级后现有行为不变。 |
+| `graphify.auto_update` | boolean | `false` | **选择性启用（issue #3347）。** 为 `true`（且 `graphify.enabled` 也为 `true`）时，捆绑的 PostToolUse 钩子 `hooks/gsd-graphify-update.sh` 在默认分支（`vcs.base_branch` 覆盖，否则为仓库的 `main-branch` 设置，再否则为 `trunk`）上执行 `git commit/merge/pull/rebase --continue/cherry-pick` 后，在后台分离进程中自动重建项目知识图谱。钩子立即返回；重建更新 `.planning/graphs/{graph.json,graph.html,GRAPH_REPORT.md}` 并写入 `.planning/graphs/.last-build-status.json`（`{ts, status: "running"\|"ok"\|"failed", exit_code, duration_ms, head_at_build}`）。PID 锁定，CI 感知（`$CI` 环境变量抑制），若 `graphify` 不在 `PATH` 中则静默退出。默认 `false`，升级后现有行为不变。 |
 
 #### 多开发者设置
 
-当多个开发者在同一仓库中重建图谱时，`graphify hook install`（每个克隆运行一次）安装一个 git 合并驱动程序，对并发的 `graph.json` 写入进行联合合并，消除冲突标记。它还注册提交后重建钩子，写入 `.gitattributes`，并将 `graphify merge-driver` 添加到 `.git/config`。单人项目可跳过此步骤。随 graphify v0.7.0 一同引入，以及 `/gsd-graphify status` 显示的 `built_at_commit` 新鲜度信号。
+上游 graphify 的 `graphify hook install`（v0.7.0）安装的是 **git** 合并驱动程序和提交后钩子（`.gitattributes`、`.git/config`），在 Fossil checkout 中均无效。多人协作时，请让 `.planning/graphs/` 不进入签入（它是本地缓存，wiki 存储下也从不上传），由每位开发者在本地重建，或使用上面的 `graphify.auto_update`。
 
 #### 基于提交的过期性
 
 `/gsd-graphify status` 报告两个正交的过期性信号：
 
 - **`stale`**（基于 mtime，24 小时窗口）——图谱文件最后写入时间。在 graphify 未自动运行时有用。
-- **`commit_stale`**（基于提交，需要 graphify v0.7+）——图谱是否针对当前 `git HEAD` 构建。存在时可信。
-  三态值：`true` / `false` / `null`。`null` 表示信号不可用（v0.7 之前的图谱、无 git 或无法访问提交）——回退到 mtime 标志。
+- **`commit_stale`**（基于提交，需要 graphify v0.7+）——图谱是否针对checkout 当前签入构建。存在时可信。
+  三态值：`true` / `false` / `null`。`null` 表示信号不可用（v0.7 之前的图谱、无 Fossil checkout 或签入无法解析）——回退到 mtime 标志。
 
 在旧检出上重建的 CI 图谱在 mtime 上显示为新鲜，但 `commit_stale: true`。回答架构问题时两者都应呈现。
 
@@ -542,21 +556,24 @@ gsd-tools query config-set features.thinking_partner false
 
 ---
 
-## Git 分支
+<a id="git-branching"></a>
+## 分支（`vcs.*`）
+
+这些设置位于 `vcs` 配置段。GSD 迁移到 Fossil 之前它们位于 `git` 段。**迁移：** GSD 首次加载配置时会自动迁移旧的 `git` 段：每个 `git.<key>` 移到 `vcs.<key>`，若 `vcs` 下已设置同名键则以其为准。`gsd-tools migrate-config` 可按需执行同样的迁移。默认分支是仓库的 Fossil `main-branch` 设置（未修改时为 `trunk`）。
 
 | 设置 | 类型 | 默认值 | 描述 |
 |---------|------|---------|-------------|
-| `git.branching_strategy` | enum | `none` | `none`、`phase` 或 `milestone` |
-| `git.base_branch` | string | `main` | 创建阶段/里程碑分支并合并回的集成分支。当仓库使用 `master` 或发布分支时可覆盖 |
-| `git.create_tag` | boolean | `true` | 在里程碑完成时创建 git 标签（`v[X.Y]`）。对于有自己发布流程的项目，设为 `false` |
-| `git.repo_tagging` | enum | `single` | 里程碑标签模式（#5706）：`single` 或 `per_repo`。`single` 为现有行为。`per_repo` 让多仓库项目为每个已配置的仓库记录一次发布（见下方“按仓库的发布映射”一节）。独立于 `git.create_tag`；`per_repo` 搭配 `git.create_tag: false` 时会记录映射但不创建任何标签。手动编辑的 `config.json` 中的无效值按 `single` 读取 |
-| `git.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | 阶段策略的分支名称模板 |
-| `git.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | 里程碑策略的分支名称模板 |
-| `git.quick_branch_template` | string 或 null | `null` | `/gsd-quick` 任务的可选分支名称模板 |
+| `vcs.branching_strategy` | enum | `none` | `none`、`phase` 或 `milestone` |
+| `vcs.base_branch` | string | （自动：`main-branch` 设置，否则 `trunk`） | 创建阶段/里程碑分支并合并回的集成分支。未设置时读取仓库的 `main-branch` 设置，回退为 `trunk`。需要合并到其他分支（如发布分支）时可覆盖 |
+| `vcs.create_tag` | boolean | `true` | 在里程碑完成时创建 Fossil 标签（`v[X.Y]`，使用 `fossil tag add`）。对于有自己发布流程的项目，设为 `false` |
+| `vcs.repo_tagging` | enum | `single` | 里程碑标签模式（#5706）：`single` 或 `per_repo`。`single` 为现有行为。`per_repo` 让多仓库项目为每个已配置的仓库记录一次发布（见下方“按仓库的发布映射”一节）。独立于 `vcs.create_tag`；`per_repo` 搭配 `vcs.create_tag: false` 时会记录映射但不创建任何标签。手动编辑的 `config.json` 中的无效值按 `single` 读取 |
+| `vcs.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | 阶段策略的分支名称模板 |
+| `vcs.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | 里程碑策略的分支名称模板 |
+| `vcs.quick_branch_template` | string 或 null | `null` | `/gsd-quick` 任务的可选分支名称模板 |
 
 ### 按仓库的发布映射
 
-多仓库项目可以为某个里程碑记录各仓库实际发布了哪个版本。该记录即发布映射（release map）：一个 JSON 数组，通过 `milestone complete <version> --release-map <file>` 提供，并按记录值归档。`git.repo_tagging` 选择标签模式；`init complete-milestone` 会把它作为 `repo_tagging` 与 `sub_repos`（已配置的仓库，可能为空）一并暴露。
+多仓库项目可以为某个里程碑记录各仓库实际发布了哪个版本。该记录即发布映射（release map）：一个 JSON 数组，通过 `milestone complete <version> --release-map <file>` 提供，并按记录值归档。`vcs.repo_tagging` 选择标签模式；`init complete-milestone` 会把它作为 `repo_tagging` 与 `sub_repos`（已配置的仓库，可能为空）一并暴露。
 
 发布映射的每个条目包含以下字段：
 
@@ -571,7 +588,7 @@ gsd-tools query config-set features.thinking_partner false
 
 每个字符串字段限制为 200 个字符，一个映射最多 256 个条目。未知字段会被拒绝。条目按记录值归档：绝不会按 `planning.sub_repos` 过滤，因此被跳过、未发布或已不再配置的仓库仍保留在映射中。归档把原始值保存在 `.planning/milestones/<version>-RELEASE-MAP.json`（`{ "version", "entries" }`）中，MILESTONES.md 条目会新增一个 **Release mapping:** 表格，其中的值已针对 markdown 转义。未带映射归档的里程碑不受影响。
 
-GSD 里程碑版本指的是 `.planning/` 中的计划工作；它可以与任一仓库的发布版本不同，各仓库也无需共用同一个版本序列。当 `git.repo_tagging: per_repo` 且 `sub_repos` 非空时，`/gsd-complete-milestone` 会收集映射，在创建任何标签之前检查每个请求的标签，创建标签（`milestone release-tags`），归档映射，并在推送标签之前针对每个仓库单独询问（指明仓库及其远程）。默认不推送任何内容。参见[如何为多仓库里程碑打标签](../how-to/tag-a-multi-repo-milestone.md)。
+GSD 里程碑版本指的是 `.planning/` 中的计划工作；它可以与任一仓库的发布版本不同，各仓库也无需共用同一个版本序列。当 `vcs.repo_tagging: per_repo` 且 `sub_repos` 非空时，`/gsd-complete-milestone` 会收集映射，在创建任何标签之前检查每个请求的标签，创建标签（`milestone release-tags`），归档映射，并在推送标签之前针对每个仓库单独询问（指明仓库及其远程）。默认不推送任何内容。参见[如何为多仓库里程碑打标签](../how-to/tag-a-multi-repo-milestone.md)。
 
 ### 策略对比
 
@@ -593,19 +610,35 @@ GSD 里程碑版本指的是 `.planning/` 中的计划工作；它可以与任�
 快速任务分支示例：
 
 ```json
-"git": {
+"vcs": {
   "quick_branch_template": "gsd/quick-{num}-{slug}"
 }
 ```
 
 ### 里程碑完成时的合并选项
 
-| 选项 | Git 命令 | 结果 |
+| 选项 | Fossil 命令 | 结果 |
 |--------|-------------|--------|
-| Squash 合并（推荐） | `git merge --squash` | 每个分支一个干净的提交 |
-| 带历史合并 | `git merge --no-ff` | 保留所有单独提交 |
-| 不合并直接删除 | `git branch -D` | 丢弃分支工作 |
+| 合并并关闭（推荐） | `fossil merge --integrate`，然后 `gsd-tools vcs commit-merge` | 每个分支在基础分支上产生一个合并签入；被合并的分支在同一签入中关闭 |
+| 合并，保持打开 | `fossil merge`，然后 `gsd-tools vcs commit-merge` | 每个分支一个合并签入；分支保持打开 |
+| 不合并直接关闭 | `fossil branch close` | 分支被关闭（从 `fossil branch list` 中隐藏，历史保留） |
 | 保留分支 | （无） | 稍后手动处理 |
+
+Fossil 没有 squash 合并，也从不删除分支：每次合并都记录为合并签入，分支是关闭而非删除。`commit_docs` 为 `false` 时，两种合并选项都会在提交前把 `.planning/` 从待提交的合并中还原出去。
+
+---
+
+## 工单（`tickets.*`）
+
+GSD 把阶段、计划、待办和 UAT 缺口作为遵循版本化 GSD 模式的 Fossil 工单来跟踪。工单负责状态与分配；wiki 页面负责内容。用 `/gsd-tickets`（`gsd-tools tickets check|apply|migrate`）安装或升级模式；工单规则见 [工单指南](../../gsd-core/references/ticketing.md)。
+
+| 设置 | 类型 | 默认值 | 描述 |
+|---------|------|---------|-------------|
+| `tickets.agent_assignee` | string | `clanker` | 智能体的 Fossil 登录名及工作队列。`tickets apply` 创建该用户；以 `--as-agent` 进行的工单更改记录为该用户；`/gsd-next` 和 `/gsd-progress` 读取它的队列（`gsd-tools tickets queue`） |
+| `tickets.extra_assignees` | string 数组 | `[]` | 追加到工单表单负责人列表中的名字。更改后运行 `gsd-tools tickets apply` |
+| `tickets.external_categories` | string 数组 | `["bug", "chore", "ops", "support", "research"]` | 外部工作的类别（即 `/gsd-inbox` 分拣的工单） |
+| `tickets.auto_create` | string 数组 | `["phase", "plan", "uat-gap", "todo", "backlog"]` | 工作流自动创建的工单类型：plan-phase 创建 `phase` 和 `plan`，verify-work 创建 `uat-gap`，add-todo 创建 `todo`，add-backlog 创建 `backlog` |
+| `tickets.schema_version` | integer 或 null | （未设置） | 仓库中已安装的 GSD 工单模式版本。由 `tickets apply` / `tickets migrate` 写入，请勿手动设置 |
 
 ---
 
@@ -1317,7 +1350,7 @@ GSD_AUDIT=1 gsd plan
 }
 ```
 
-**审计文件位置：** `.planning/.gsd-trace.jsonl`（已 gitignore）
+**审计文件位置：** `.planning/.gsd-trace.jsonl`（本地文件，不会被提交）
 
 每行都是一个完整的 `DispatchEvent` JSON 对象，包含 `traceId`（每次调度的唯一 UUID v4）和 `parentTraceId`（当调用者将 `req.parentTraceId` 传入 `Hub.dispatch` 时存在）。未来的初始化编排器（第 2 阶段）将自动连接 `parentTraceId`，使单个顶层调用的所有子调度共享一个公共父级；在此之前，叶子调度发出 `parentTraceId: undefined`。您可以通过在审计文件上过滤 `parentTraceId === <rootTraceId>` 来将子事件关联到父级。文件为仅追加，从不截断；需要时手动轮换或删除。`parentTraceId` 必须是规范的 UUID v4（RFC 4122，格式 `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`）；不匹配此格式的值会从发出的事件中静默删除，不会出现在审计输出中。
 

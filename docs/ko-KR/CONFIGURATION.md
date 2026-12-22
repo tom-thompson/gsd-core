@@ -1,6 +1,6 @@
 # GSD 설정 레퍼런스
 
-> 전체 설정 스키마, 워크플로우 토글, 모델 프로필, git 브랜칭 옵션입니다. 기능에 대한 맥락은 [Feature Reference](FEATURES.md)를 참조하세요.
+> 전체 설정 스키마, 워크플로우 토글, 모델 프로필, Fossil 브랜칭(`vcs.*`), 플래닝 저장소, 티켓 옵션입니다. 기능에 대한 맥락은 [Feature Reference](FEATURES.md)를 참조하세요.
 
 ---
 
@@ -48,7 +48,7 @@ GSD는 프로젝트 설정을 `.planning/config.json`에 저장합니다. `/gsd-
     "max_concurrent_agents": 3,
     "min_plans_for_parallel": 2
   },
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "create_tag": true,
     "repo_tagging": "single",
@@ -94,7 +94,7 @@ GSD는 프로젝트 설정을 `.planning/config.json`에 저장합니다. `/gsd-
 | `workflow.node_repair` | boolean | `true` | 검증 실패 시 자율적 태스크 복구 |
 | `workflow.node_repair_budget` | number | `2` | 실패한 태스크당 최대 복구 시도 횟수 |
 | `workflow.research_before_questions` | boolean | `false` | 토론 질문 후가 아닌 전에 리서치 실행 |
-| `workflow.use_worktrees` | boolean | `true` | `false`이면 git worktree 격리 비활성화 (v1.31) |
+| `workflow.use_worktrees` | boolean | `true` | `false`이면 병렬 executor의 별도 Fossil 체크아웃 격리를 비활성화하고 순차 실행 (키 이름은 역사적 이름 유지, v1.31) |
 | `workflow.discuss_mode` | string | `'discuss'` | `/gsd-discuss-phase`의 컨텍스트 수집 방식을 제어합니다. `'discuss'` (기본값)는 질문을 하나씩 합니다. `'assumptions'`는 코드베이스를 먼저 읽고 신뢰도 수준이 있는 구조화된 가정을 생성하여 틀린 부분만 수정하도록 요청합니다. v1.28에서 추가 |
 | `workflow.skip_discuss` | boolean | `false` | `true`로 설정하면 `/gsd-autonomous`가 discuss 단계를 완전히 건너뛰고 ROADMAP 단계 목표로부터 최소한의 CONTEXT.md를 작성합니다. 개발자 선호사항이 PROJECT.md/REQUIREMENTS.md에 모두 캡처된 프로젝트에 유용합니다. v1.28에서 추가 |
 | `workflow.text_mode` | boolean | `false` | AskUserQuestion TUI 메뉴를 일반 텍스트 번호 목록으로 대체합니다. TUI 메뉴가 렌더링되지 않는 Claude Code 원격 세션 (`/rc` 모드)에 필요합니다. discuss 단계에서 `--text` 플래그로 세션별 설정도 가능합니다. v1.28에서 추가 |
@@ -114,13 +114,28 @@ GSD는 프로젝트 설정을 `.planning/config.json`에 저장합니다. `/gsd-
 
 | 설정 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `planning.commit_docs` | boolean | `true` | `.planning/` 파일을 git에 커밋할지 여부 |
-| `planning.pr_strict` | boolean | `false` | `/gsd-pr-branch`의 필터 모드. `false`는 STATE.md, ROADMAP.md, MILESTONES.md, PROJECT.md, REQUIREMENTS.md, milestones/ 등 구조적 플래닝 상태를 PR 브랜치에 유지하고, `true`는 모든 `.planning/` 경로를 제거함 |
-| `planning.search_gitignored` | boolean | `false` | 광범위한 검색에 `--no-ignore`를 추가하여 `.planning/`을 포함 |
+| `planning.commit_docs` | boolean | `true` | `.planning/` 파일을 Fossil 저장소에 커밋할지 여부 (`planning.store: "files"`일 때 의미 있음) |
+| `planning.pr_strict` | boolean | `false` | 폐지됨: 폐지된 pr-branch 명령의 필터 모드였으며 Fossil 포팅과 함께 제거되었습니다. 이 키를 읽는 명령은 없습니다 |
+| `planning.search_gitignored` | boolean | `false` | 광범위한 검색에 `--no-ignore`를 추가하여 `.planning/`을 포함 (키 이름은 역사적 이름 유지) |
+| `planning.store` | string | 미설정 | `"wiki"`: 계획 문서는 Fossil 위키(`GSD/<path>` 페이지, `GSD/Index`는 생성된 목차)에 저장되고, `.planning/`은 `gsd-tools planning pull\|push`와 `gsd-planning-wiki-sync` 훅으로 동기화되는 로컬 미러(ignore-glob으로 제외, 커밋되지 않음)입니다. `"files"`: `.planning/` 파일이 원본입니다. 미설정: `planning pull` 또는 `planning import`가 미러 인덱스(`.planning/.wiki-index.json`)를 만들었으면 wiki, 아니면 files. 새 Fossil 프로젝트는 `"wiki"`로 설정되고, 기존 프로젝트는 `gsd-tools planning import`로 전환합니다. `config.json`, 머신 로컬 상태(잠금, 세션, 클레임), 캐시(graphs, intel 등)는 항상 로컬에 남습니다 |
 
 ### 자동 감지
 
-`.planning/`이 `.gitignore`에 포함되어 있으면 config.json 설정과 무관하게 `commit_docs`가 자동으로 `false`로 설정됩니다. 이는 git 오류를 방지합니다.
+`.planning/`이 체크아웃의 Fossil `ignore-glob`에 해당하면 config.json 설정과 무관하게 `commit_docs`가 자동으로 `false`로 설정됩니다(건너뛴 사유는 역사적 이름 `skipped_gitignored` 유지). 이는 커밋 오류를 방지합니다. `.gitignore`는 Fossil에서 효과가 없습니다.
+
+---
+
+## 티켓 설정
+
+Fossil 티켓은 버전이 지정된 GSD 스키마를 따릅니다(`/gsd-tickets`로 확인·적용). 티켓은 상태와 담당을, 위키 페이지는 내용을 소유합니다.
+
+| 설정 | 타입 | 기본값 | 설명 |
+|------|------|--------|------|
+| `tickets.agent_assignee` | string | `clanker` | 에이전트의 담당자/작업 큐로 쓰이는 Fossil 사용자 (`tickets apply`가 생성). 에이전트 커밋은 `--user-override clanker`로 기록됨 |
+| `tickets.extra_assignees` | string[] | `[]` | Fossil 사용자 목록 외에 담당자 목록에 추가할 이름 (스키마 적용 시 반영) |
+| `tickets.external_categories` | string[] | `["bug", "chore", "ops", "support", "research"]` | 외부 범위(`gsd_scope: external`) 티켓의 `gsd_category` 값 |
+| `tickets.auto_create` | string[] | `["phase", "plan", "uat-gap", "todo", "backlog"]` | GSD가 자동으로 티켓을 만드는 항목 종류 |
+| `tickets.schema_version` | number | 미설정 | `tickets apply`/`migrate`가 기록하는 적용된 스키마 버전 (직접 편집하지 마세요) |
 
 ---
 
@@ -135,11 +150,13 @@ GSD는 프로젝트 설정을 `.planning/config.json`에 저장합니다. `/gsd-
 
 ### 플래닝 비공개 설정
 
-플래닝 아티팩트를 git에서 제외하려면 다음과 같이 설정합니다.
+`planning.store: "wiki"`(새 Fossil 프로젝트의 기본값)이면 계획 문서는 Fossil 위키에 있고 `.planning/`은 ignore-glob으로 제외된 로컬 미러이므로, 체크아웃에 커밋되지 않습니다. 별도 설정이 필요 없습니다.
+
+`planning.store: "files"`에서 플래닝 아티팩트를 Fossil 저장소에서 제외하려면 다음과 같이 설정합니다.
 
 1. `planning.commit_docs: false` 및 `planning.search_gitignored: true` 설정
-2. `.planning/`을 `.gitignore`에 추가
-3. 이미 추적 중인 경우: `git rm -r --cached .planning/ && git commit -m "chore: stop tracking planning docs"`
+2. `.planning/`을 Fossil ignore-glob에 추가: `gsd-tools vcs ignore-local '.planning/*'` (버전 관리되지 않는 `fossil settings ignore-glob`), 또는 버전 관리되는 `.fossil-settings/ignore-glob`에 추가
+3. 이미 추적 중인 경우: `fossil forget .planning/ && fossil commit -m "chore: stop tracking planning docs"` (git의 `git rm --cached`에 해당. 파일은 디스크에 남음)
 
 ---
 
@@ -154,24 +171,30 @@ GSD는 프로젝트 설정을 `.planning/config.json`에 저장합니다. `/gsd-
 | `parallelization.max_concurrent_agents` | number | `3` | 동시 실행 가능한 최대 에이전트 수 |
 | `parallelization.min_plans_for_parallel` | number | `2` | 병렬 실행을 시작하기 위한 최소 플랜 수 |
 
-> **Pre-commit 훅과 병렬 실행:** 병렬화가 활성화되면 executor 에이전트는 빌드 잠금 경합(예: Rust 프로젝트의 cargo lock 충돌)을 피하기 위해 `--no-verify`로 커밋합니다. 오케스트레이터는 각 wave가 완료된 후 훅을 한 번 검증합니다. STATE.md 쓰기는 동시 쓰기 충돌을 방지하기 위해 파일 수준 잠금으로 보호됩니다. 커밋마다 훅을 실행해야 한다면 `parallelization.enabled: false`로 설정하세요.
+> **Before-commit 훅과 병렬 실행:** 병렬 executor 에이전트는 같은 저장소 파일의 별도 Fossil 체크아웃에서 작업하며 기본적으로 커밋마다 훅을 실행합니다. `workflow.worktree_skip_hooks: true`로 옵트아웃하면 executor는 빌드 잠금 경합(예: Rust 프로젝트의 cargo lock 충돌)을 피하기 위해 `--no-verify`로 커밋하고, 오케스트레이터가 각 wave 완료 후 메인 체크아웃에서 훅을 한 번 검증합니다. STATE.md 쓰기는 동시 쓰기 충돌을 방지하기 위해 파일 수준 잠금으로 보호됩니다.
 
 ---
 
-## Git 브랜칭
+## VCS 브랜칭 (Fossil)
+
+> **`git.*` → `vcs.*` 자동 마이그레이션:** 이전의 `git.*` 섹션은 이제 `vcs.*`입니다. 설정을 처음 불러올 때 각 `git.<key>`가 `vcs.<key>`로 자동 이동하며, `vcs` 아래에 이미 설정된 키가 우선합니다. 기본 브랜치는 Fossil의 `main-branch` 설정(보통 `trunk`)입니다.
 
 | 설정 | 타입 | 기본값 | 설명 |
 |------|------|--------|------|
-| `git.branching_strategy` | enum | `none` | `none`, `phase`, 또는 `milestone` |
-| `git.create_tag` | boolean | `true` | 마일스톤 완료 시 git 태그(`v[X.Y]`)를 생성합니다. 자체 릴리스 흐름이 있는 프로젝트에서는 `false`로 설정하세요 |
-| `git.repo_tagging` | enum | `single` | 마일스톤 태깅 모드(#5706): `single` 또는 `per_repo`. `single`은 기존 동작입니다. `per_repo`는 멀티 레포지토리 프로젝트가 설정된 레포지토리마다 하나의 릴리스를 기록하도록 합니다(아래 "레포지토리별 릴리스 매핑" 절 참조). `git.create_tag`와는 독립적이며, `per_repo`에서 `git.create_tag: false`이면 맵을 기록하되 태그는 생성하지 않습니다. 직접 편집한 `config.json`의 잘못된 값은 `single`로 읽습니다 |
-| `git.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | phase 전략의 브랜치 이름 템플릿 |
-| `git.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | milestone 전략의 브랜치 이름 템플릿 |
-| `git.quick_branch_template` | string 또는 null | `null` | `/gsd-quick` 태스크를 위한 선택적 브랜치 이름 템플릿 |
+| `vcs.branching_strategy` | enum | `none` | `none`, `phase`, 또는 `milestone` |
+| `vcs.base_branch` | string | (자동 감지) | 단계/마일스톤 브랜치가 생성되고 다시 병합되는 통합 브랜치. 미설정 시 Fossil `main-branch` 설정(보통 `trunk`) |
+| `vcs.protected_branches` | 비어 있지 않은 문자열 배열 | (없음) | 해석된 기본 브랜치와 함께 보호 브랜치 경고를 일으킬 추가 공유 브랜치 |
+| `vcs.allow_default_branch_commits` | boolean | `false` | `true`이면 실행기의 커밋 전 가드가 기본 브랜치에서의 커밋을 더 이상 거부하지 않음(#3819). `vcs.protected_branches`에 명시한 이름은 계속 보호됨 |
+| `vcs.commit_timeout_ms` | integer (ms), 1–3600000 | `30000` | 훅을 실행하는 각 `fossil commit`의 타임아웃. before-commit 훅이 30초 넘게 걸리는 경우 늘리세요. 시간 초과 시 커밋이 종료됨 |
+| `vcs.create_tag` | boolean | `true` | 마일스톤 완료 시 Fossil 태그(`v[X.Y]`, `fossil tag add`)를 생성합니다. 자체 릴리스 흐름이 있는 프로젝트에서는 `false`로 설정하세요 |
+| `vcs.repo_tagging` | enum | `single` | 마일스톤 태깅 모드(#5706): `single` 또는 `per_repo`. `single`은 기존 동작입니다. `per_repo`는 멀티 레포지토리 프로젝트가 설정된 레포지토리마다 하나의 릴리스를 기록하도록 합니다(아래 "레포지토리별 릴리스 매핑" 절 참조). `vcs.create_tag`와는 독립적이며, `per_repo`에서 `vcs.create_tag: false`이면 맵을 기록하되 태그는 생성하지 않습니다. 직접 편집한 `config.json`의 잘못된 값은 `single`로 읽습니다 |
+| `vcs.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | phase 전략의 브랜치 이름 템플릿 |
+| `vcs.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | milestone 전략의 브랜치 이름 템플릿 |
+| `vcs.quick_branch_template` | string 또는 null | `null` | `/gsd-quick` 태스크를 위한 선택적 브랜치 이름 템플릿 |
 
 ### 레포지토리별 릴리스 매핑
 
-멀티 레포지토리 프로젝트는 마일스톤마다 각 레포지토리가 실제로 어떤 릴리스를 배포했는지 기록할 수 있습니다. 이 기록이 릴리스 맵(release map)이며, `milestone complete <version> --release-map <file>`에 전달하는 JSON 배열로, 기록된 값 그대로 아카이브됩니다. `git.repo_tagging`이 태깅 모드를 선택하며, `init complete-milestone`은 이를 `repo_tagging`으로 `sub_repos`(설정된 레포지토리, 비어 있을 수 있음)와 함께 노출합니다.
+멀티 레포지토리 프로젝트는 마일스톤마다 각 레포지토리가 실제로 어떤 릴리스를 배포했는지 기록할 수 있습니다. 이 기록이 릴리스 맵(release map)이며, `milestone complete <version> --release-map <file>`에 전달하는 JSON 배열로, 기록된 값 그대로 아카이브됩니다. `vcs.repo_tagging`이 태깅 모드를 선택하며, `init complete-milestone`은 이를 `repo_tagging`으로 `sub_repos`(설정된 레포지토리, 비어 있을 수 있음)와 함께 노출합니다.
 
 릴리스 맵의 각 항목에는 다음 필드가 있습니다:
 
@@ -186,7 +209,7 @@ GSD는 프로젝트 설정을 `.planning/config.json`에 저장합니다. `/gsd-
 
 문자열 필드는 각각 200자, 맵은 256개 항목으로 제한됩니다. 알 수 없는 필드는 거부됩니다. 항목은 기록된 그대로 아카이브되며 `planning.sub_repos`로 걸러지지 않으므로, 건너뛰었거나 릴리스되지 않았거나 더 이상 설정에 없는 레포지토리도 맵에 남습니다. 아카이브는 원본 값을 `.planning/milestones/<version>-RELEASE-MAP.json`(`{ "version", "entries" }`)에 보관하고, MILESTONES.md 항목에는 값을 markdown용으로 이스케이프한 **Release mapping:** 표가 추가됩니다. 맵 없이 아카이브된 마일스톤은 영향을 받지 않습니다.
 
-GSD 마일스톤 버전은 `.planning/`의 계획된 작업을 가리키는 이름이며, 어느 레포지토리의 릴리스 버전과도 다를 수 있고, 레포지토리들이 하나의 버전 체계를 공유할 필요도 없습니다. `git.repo_tagging: per_repo`이고 `sub_repos`가 비어 있지 않으면, `/gsd-complete-milestone`은 맵을 수집하고, 요청된 모든 태그를 하나라도 생성하기 전에 검사하며, 태그를 생성(`milestone release-tags`)하고 맵을 아카이브한 뒤, 태그를 푸시하기 전에 레포지토리마다 별도의 질문(레포지토리와 해당 리모트를 명시)을 합니다. 기본적으로 아무것도 푸시되지 않습니다. [멀티 레포지토리 마일스톤에 태그 지정하기](../how-to/tag-a-multi-repo-milestone.md)를 참조하세요.
+GSD 마일스톤 버전은 `.planning/`의 계획된 작업을 가리키는 이름이며, 어느 레포지토리의 릴리스 버전과도 다를 수 있고, 레포지토리들이 하나의 버전 체계를 공유할 필요도 없습니다. `vcs.repo_tagging: per_repo`이고 `sub_repos`가 비어 있지 않으면, `/gsd-complete-milestone`은 맵을 수집하고, 요청된 모든 태그를 하나라도 생성하기 전에 검사하며, 태그를 생성(`milestone release-tags`)하고 맵을 아카이브한 뒤, 태그를 푸시하기 전에 레포지토리마다 별도의 질문(레포지토리와 해당 리모트를 명시)을 합니다. 기본적으로 아무것도 푸시되지 않습니다. [멀티 레포지토리 마일스톤에 태그 지정하기](../how-to/tag-a-multi-repo-milestone.md)를 참조하세요.
 
 ### 전략 비교
 
@@ -194,7 +217,7 @@ GSD 마일스톤 버전은 `.planning/`의 계획된 작업을 가리키는 이�
 |------|------------|------|----------|------------|
 | `none` | 없음 | 해당 없음 | 해당 없음 | 개인 개발, 단순 프로젝트 |
 | `phase` | `execute-phase` 시작 시 | 단일 단계 | 단계 완료 후 사용자가 병합 | 단계별 코드 리뷰, 세밀한 롤백 |
-| `milestone` | 첫 번째 `execute-phase` 시 | milestone 내 모든 단계 | `complete-milestone` 시 | 릴리스 브랜치, 버전별 PR |
+| `milestone` | 첫 번째 `execute-phase` 시 | milestone 내 모든 단계 | `complete-milestone` 시 | 릴리스 브랜치, 버전별 리뷰 |
 
 ### 템플릿 변수
 
@@ -208,19 +231,23 @@ GSD 마일스톤 버전은 `.planning/`의 계획된 작업을 가리키는 이�
 quick 태스크 브랜칭 예시:
 
 ```json
-"git": {
+"vcs": {
   "quick_branch_template": "gsd/quick-{num}-{slug}"
 }
 ```
 
 ### Milestone 완료 시 병합 옵션
 
-| 옵션 | Git 명령어 | 결과 |
+Fossil에는 squash 병합이 없고 브랜치를 삭제하지 않습니다. 병합은 항상 병합 체크인으로 기록되며, 브랜치는 삭제 대신 닫힙니다.
+
+| 옵션 | 동작 | 결과 |
 |------|-----------|------|
-| Squash merge (권장) | `git merge --squash` | 브랜치당 단일 클린 커밋 |
-| Merge with history | `git merge --no-ff` | 모든 개별 커밋 보존 |
-| Delete without merging | `git branch -D` | 브랜치 작업 폐기 |
+| Merge and close (권장) | `fossil merge` + 병합 체크인, 브랜치 닫기 | 병합 체크인 하나, 개별 체크인은 이력에 보존 |
+| Merge, keep open | `fossil merge` + 병합 체크인 | 브랜치는 열린 채로 유지 |
+| Close without merging | 브랜치 닫기 | 작업은 병합되지 않음(체크인은 저장소에 남음) |
 | Keep branches | (없음) | 나중에 수동으로 처리 |
+
+`commit_docs`가 `false`이면 두 병합 옵션 모두 커밋 전에 보류 중인 병합에서 `.planning/`을 되돌립니다.
 
 ---
 

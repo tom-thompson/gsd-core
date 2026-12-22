@@ -132,10 +132,10 @@ The script maps GSD's model onto Workflow primitives:
 
 - an `export const meta = { name, description, phases }` block as the first statement,
 - **waves → a `phase("Wave <id>")` group and a sequential `await parallel([...])` barrier**, split into separate stages within a wave when `files_modified` sets overlap,
-- **plans → `agent(brief, { agentType: "gsd-executor", isolation: "worktree", schema })`** — the same executor agent and worktree isolation the inline path uses. A plan with `"use_worktree": false` gets no isolation and no schema,
+- **plans → `agent(brief, { agentType: "gsd-executor", isolation: "worktree", schema })`** — the same executor agent the inline path uses. A plan with `"use_worktree": false` gets no isolation and no schema. Note that the emitter has not caught up with the Fossil port: `isolation: "worktree"` is Claude Code's git-only harness isolation, while the inline path now creates a Fossil checkout itself (`gsd-tools checkout create`) and dispatches with no `isolation` parameter. Treat emitted scripts as unusable on a Fossil project until the emitter changes,
 - the phase run id in `summary.resumeRunId`, and the intended token pool in `summary.budgetTokens`.
 
-The script returns one entry per plan: `{ plan, expects_worktree, metadata, error }`. For a worktree plan, the schema makes the executor return its worktree metadata (`agent_id`, `worktree_path`, `branch`, `expected_base`) as validated JSON; Claude Code retries an invalid reply up to five times. `metadata` is `null` when the agent was skipped, failed validation, or returned an incomplete object, and `error` holds the failure text when the agent threw. A `null` `metadata` on a worktree plan means its commits are still on a `worktree-wf_*` branch and nothing will merge them — stop and recover them before continuing.
+The script returns one entry per plan: `{ plan, expects_worktree, metadata, error }`. For an isolated plan, the schema makes the executor return the metadata the orchestrator records with `gsd-tools checkout record-agent` (`agent_id`, `checkout_path`, `branch`, `expected_base`) as validated JSON; Claude Code retries an invalid reply up to five times. `metadata` is `null` when the agent was skipped, failed validation, or returned an incomplete object, and `error` holds the failure text when the agent threw. A `null` `metadata` on an isolated plan means its commits are on a branch nothing will merge — stop and recover them before continuing.
 
 ### Limits emission enforces
 

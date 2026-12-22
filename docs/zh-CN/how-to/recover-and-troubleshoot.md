@@ -130,13 +130,20 @@ rm -rf .planning/
 
 ### 如果执行器在执行 Bash 命令时遇到"Permission denied"
 
-GSD 的 `gsd-executor` 子代理需要具有写入权限的 Bash 访问。在 `~/.claude/settings.json` 的 `permissions.allow` 下添加所需模式。至少需要：
+GSD 的 `gsd-executor` 子代理需要具有写入权限的 Bash 访问。大多数版本控制操作通过 `gsd-tools vcs …` 和 `gsd-tools checkout …`（以 `node` 运行）完成，部分步骤会直接调用 `fossil`。在 `~/.claude/settings.json` 的 `permissions.allow` 下添加所需模式。至少需要：
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git checkout:*)"
+"Bash(node:*)",
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil sync:*)"
 ```
 
 针对特定技术栈的模式（Rails、Python、Node、Rust），请参阅 `docs/USER-GUIDE.md` 中"执行器子代理遇到 Permission denied"一节的完整表格。
@@ -165,10 +172,10 @@ GSD 的 `gsd-executor` 子代理需要具有写入权限的 Bash 访问。在 `~
 
 ### 如果子代理显示失败但提交已完成
 
-在得出某些内容出错的结论之前，请检查 git 日志：
+在得出某些内容出错的结论之前，请检查 Fossil 时间线：
 
 ```bash
-git log --oneline -10
+fossil timeline -n 10
 ```
 
 Claude Code 中存在一个已知的分类错误，可能在工作实际成功时报告失败。GSD 的编排器会抽查实际输出，但如果您发现不一致，提交记录才是最终依据。
@@ -225,7 +232,7 @@ Claude Code 中存在一个已知的分类错误，可能在工作实际成功�
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-`/gsd-forensics` 执行事后调查：git 历史异常、产物完整性、STATE.md 一致性、未提交的工作以及孤立的工作树。它将报告写入 `.planning/forensics/` 并给出推荐的补救步骤。该命令为只读，不会修改您的项目文件。
+`/gsd-forensics` 执行事后调查：Fossil 时间线异常、产物完整性、STATE.md 一致性、未提交的工作以及孤立的执行器 checkout。它将报告写入 `.planning/forensics/` 并给出推荐的补救步骤。该命令为只读，不会修改您的项目文件。
 
 ### 如果您需要回滚某个阶段或计划
 

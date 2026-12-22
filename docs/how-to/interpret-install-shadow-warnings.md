@@ -89,6 +89,6 @@ If you are not sure which case applies, re-run `/gsd-health` and read the diagno
 
 - [Install on your runtime](install-on-your-runtime.md) — per-runtime install commands, including the Claude Code coexistence note
 - [Host Integration Capability Matrix](../reference/host-integration-capability-matrix.md) — trigger precedence and per-runtime axis reference
-- [Interpret scope-conformance warnings](interpret-scope-conformance-warnings.md) — the sibling advisory-warning guide for worktree-wave merges
+- [Interpret scope-conformance warnings](interpret-scope-conformance-warnings.md) — the sibling advisory-warning guide for checkout-wave merges
 - [`/gsd-health`](../COMMANDS.md#gsd-health) — command reference, including the diagnostic-code table this warning's `W028` belongs to
 - [docs index](../README.md)

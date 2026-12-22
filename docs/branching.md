@@ -6,6 +6,13 @@ you should almost never need to rebase.
 > **Audience:** maintainers and contributors. Aimed at people who can use git
 > but don't want to think about it every day. If you came up through CIS in the
 > late 90s and never quite warmed to git's mental model — this guide is for you.
+>
+> **Scope:** this is the branching model of the **gsd-core repository itself**,
+> which stays on git and GitHub. It does not describe the projects GSD manages.
+> From 2.0 on those are Fossil repositories, where executors work on `gsd/<phase>-<plan>`
+> branches in their own checkouts and merge into `trunk`. See the `vcs.*` keys in the
+> [Configuration reference](CONFIGURATION.md) and
+> [Migrating from git to Fossil](migration/git-to-fossil.md).
 
 ---
 

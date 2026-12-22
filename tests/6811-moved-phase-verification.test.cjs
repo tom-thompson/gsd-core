@@ -17,14 +17,15 @@ const path = require('node:path');
 
 const {
   runGsdTools,
-  createTempGitProject,
   createTempProject,
   createTempDir,
   cleanup,
   scrubConfigLocationEnv,
 } = require('./helpers.cjs');
 const { withHome } = require('./helpers/isolated-env.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 const fc = require('./helpers/fast-check-setup.cjs');
 const { computeCoveredDigest, parseFingerprintVersion } = require('../gsd-core/bin/lib/verification.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
@@ -60,13 +61,45 @@ function isolate(t) {
 
 const posixRel = (root, abs) => path.relative(root, abs).split(path.sep).join('/');
 
-function git(root, args) {
-  return gitOrThrow(args, { cwd: root });
+// The verification clock reads commit times from Fossil (GSD manages Fossil projects only).
+const FOSSIL_SKIP = skipUnless('fossil');
+const FIXTURES = new Map(); // project root (as created) -> fossil fixture
+
+function fixtureOf(root) {
+  const real = fs.realpathSync(root);
+  for (const [dir, fx] of FIXTURES) if (dir === root || dir === real) return fx;
+  throw new Error(`no fossil fixture for ${root}`);
 }
 
+function fossil(root, args) {
+  return fossilOrThrow(fixtureOf(root), args, root);
+}
+
+/** `git add . && git commit`: manage every new file, forget every missing one, commit the lot. */
 function commitAll(root, message) {
-  git(root, ['add', '.']);
-  git(root, ['commit', '-q', '-m', message]);
+  fossil(root, ['addremove', '--dotfiles']);
+  fossil(root, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash']);
+}
+
+/** `git rm`: stop managing the file and delete it from the checkout. */
+function vcsRemove(root, rel) {
+  fossil(root, ['rm', '--hard', rel]);
+}
+
+/**
+ * The fixture's FOSSIL_HOME / FOSSIL_USER in process.env for the rest of the
+ * test, so the in-process CLI's fossil calls see this fixture.
+ */
+function useFossilEnv(t, fx) {
+  const saved = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fx.home;
+  process.env.FOSSIL_USER = fx.user;
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
 }
 
 function writeFile(root, rel, content) {
@@ -75,14 +108,17 @@ function writeFile(root, rel, content) {
 }
 
 /**
- * A git project with one completed phase `01-foo`, flat under `.planning/` or
+ * A Fossil project with one completed phase `01-foo`, flat under `.planning/` or
  * inside workstream `ws`. The base holds the ROADMAP, REQUIREMENTS and STATE
  * the movers read.
  */
 function project(t, { ws = null } = {}) {
   isolate(t);
-  const root = createTempGitProject('gsd-6811-');
-  t.after(() => cleanup(root));
+  const fx = createFossilProject({ prefix: 'gsd-6811-' });
+  const root = fx.dir;
+  FIXTURES.set(root, fx);
+  useFossilEnv(t, fx);
+  t.after(() => { FIXTURES.delete(root); cleanupFossilProject(fx); });
   const planning = path.join(root, '.planning');
   const base = ws ? path.join(planning, 'workstreams', ws) : planning;
   const phaseDir = path.join(base, 'phases', PHASE);
@@ -263,7 +299,7 @@ function assertStatus(root, phaseDir, expected) {
 
 const assertPassed = (root, phaseDir) => assertStatus(root, phaseDir, 'passed');
 
-describe('#6811: a moved phase directory keeps its passed verification', () => {
+describe('#6811: a moved phase directory keeps its passed verification', { skip: FOSSIL_SKIP }, () => {
   test('milestone complete: the archived phase reads passed, and init verify-work reports it complete', (t) => {
     const p = verifiedProject(t);
     completeMilestone(p.root);
@@ -402,7 +438,7 @@ describe('#6811: a moved phase directory keeps its passed verification', () => {
   });
 });
 
-describe('#6811: a v2 report in an external .planning store (#4894), emitted and checked under either spelling, moved or not', () => {
+describe('#6811: a v2 report in an external .planning store (#4894), emitted and checked under either spelling, moved or not', { skip: FOSSIL_SKIP }, () => {
   // v2 took the phase's planning root from the argument's spelling alone: the
   // path under the project root names the workstream, so its ROADMAP is only
   // validated; the real path in the store sits outside the project root, so
@@ -502,17 +538,17 @@ describe('#6811: a v2 report in an external .planning store (#4894), emitted and
   });
 });
 
-describe('#6811: a planning document the complete-milestone workflow deletes is read from its archived copy', () => {
-  // The workflow runs `git rm` on REQUIREMENTS.md after `milestone complete`
+describe('#6811: a planning document the complete-milestone workflow deletes is read from its archived copy', { skip: FOSSIL_SKIP }, () => {
+  // The workflow removes on REQUIREMENTS.md after `milestone complete`
   // copies it to `milestones/<v>-REQUIREMENTS.md`.
-  test('milestone complete, then git rm REQUIREMENTS.md: passed', (t) => {
+  test('milestone complete, then fossil rm REQUIREMENTS.md: passed', (t) => {
     const p = verifiedProject(t, { declareRequirements: true });
     completeMilestone(p.root);
-    git(p.root, ['rm', '-q', p.requirementsRel]);
+    vcsRemove(p.root, p.requirementsRel);
     assertPassed(p.root, archivedPhase(p.planning));
   });
 
-  test('milestone complete --no-archive-phases, phases clear onto a .N name, then git rm REQUIREMENTS.md: passed', (t) => {
+  test('milestone complete --no-archive-phases, phases clear onto a .N name, then fossil rm REQUIREMENTS.md: passed', (t) => {
     const p = verifiedProject(t, { declareRequirements: true });
     completeMilestone(p.root, ['--no-archive-phases']);
     assert.equal(fs.existsSync(p.phaseDir), true, 'the phase stayed in .planning/phases/');
@@ -520,14 +556,14 @@ describe('#6811: a planning document the complete-milestone workflow deletes is 
     writeFile(p.root, posixRel(p.root, path.join(archiveDir, PHASE, '01-01-PLAN.md')), '# an older phase 1\n');
     const res = runGsdTools(['phases', 'clear', '--confirm', '--archive-version', 'v1.0'], p.root);
     assert.equal(res.success, true, res.error);
-    git(p.root, ['rm', '-q', p.requirementsRel]);
+    vcsRemove(p.root, p.requirementsRel);
     assertPassed(p.root, path.join(archiveDir, `${PHASE}.1`));
   });
 
-  test('milestone complete --ws, git rm of the workstream REQUIREMENTS.md, then workstream complete: passed', (t) => {
+  test('milestone complete --ws, fossil rm of the workstream REQUIREMENTS.md, then workstream complete: passed', (t) => {
     const p = verifiedProject(t, { ws: 'ws', declareRequirements: true });
     completeMilestone(p.root, ['--ws', 'ws']);
-    git(p.root, ['rm', '-q', p.requirementsRel]);
+    vcsRemove(p.root, p.requirementsRel);
     assertPassed(p.root, archivedPhase(completeWorkstream(p.root)));
   });
 
@@ -558,7 +594,7 @@ describe('#6811: a planning document the complete-milestone workflow deletes is 
   test('v1 hashes the archived copy, so its archive header reads stale', (t) => {
     const p = verifiedProject(t, { declareRoadmap: false, declareRequirements: true, version: 1 });
     completeMilestone(p.root);
-    git(p.root, ['rm', '-q', p.requirementsRel]);
+    vcsRemove(p.root, p.requirementsRel);
     assertStatus(p.root, archivedPhase(p.planning), 'stale');
   });
 
@@ -566,7 +602,7 @@ describe('#6811: a planning document the complete-milestone workflow deletes is 
     const copy = '.planning/milestones/v1.0-REQUIREMENTS.md';
     const p = verifiedProject(t, { declareRoadmap: false, declareRequirements: true, extra: [copy], version: 1 });
     completeMilestone(p.root);
-    git(p.root, ['rm', '-q', p.requirementsRel]);
+    vcsRemove(p.root, p.requirementsRel);
     commitAll(p.root, 'archive');
     editLater(path.join(p.root, copy), '# edited\n');
     const r = status(p.root, archivedPhase(p.planning));
@@ -575,7 +611,7 @@ describe('#6811: a planning document the complete-milestone workflow deletes is 
   });
 });
 
-describe('#6811: a changed byte after the move still reads stale', () => {
+describe('#6811: a changed byte after the move still reads stale', { skip: FOSSIL_SKIP }, () => {
   function archivedProject(t, options) {
     const p = verifiedProject(t, options);
     completeMilestone(p.root);
@@ -663,7 +699,7 @@ describe('#6811: a changed byte after the move still reads stale', () => {
   });
 });
 
-describe('#6811: a phase directory argument spelled through a symlinked checkout path', () => {
+describe('#6811: a phase directory argument spelled through a symlinked checkout path', { skip: FOSSIL_SKIP }, () => {
   // The project root comes from the process working directory, which the OS
   // reports with links resolved, while an absolute argument keeps the
   // caller's spelling: macOS's /var/... against /private/var/..., or any
@@ -834,7 +870,7 @@ describe('#6811: a phase directory argument spelled through a symlinked checkout
   });
 });
 
-describe('#6811: moved_files after workstream complete names files where they live now', () => {
+describe('#6811: moved_files after workstream complete names files where they live now', { skip: FOSSIL_SKIP }, () => {
   for (const version of [4, 5]) {
     test(`v${version}: the declared ROADMAP and a source file edited: only the source file is named`, (t) => {
       const p = verifiedProject(t, { ws: 'ws', version });
@@ -872,7 +908,7 @@ describe('#6811: moved_files after workstream complete names files where they li
   });
 });
 
-describe('#6811: a same-named phase created at the old spelling after the move', () => {
+describe('#6811: a same-named phase created at the old spelling after the move', { skip: FOSSIL_SKIP }, () => {
   // `new-milestone --reset-phase-numbers` archives the phases and starts again
   // at 1, so a new phase can take the archived one's directory name.
   for (const [label, plan] of [

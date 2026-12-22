@@ -4,8 +4,8 @@
  * #4799 — a sequential executor sitting in a linked phase worktree must be able to commit on the
  * configured phase branch.
  *
- * The executor's Step 0 pre-commit assertion applied the per-agent branch allow-list whenever `.git`
- * was a file, i.e. in ANY linked worktree. A deliberately sequential run
+ * The executor's Step 0 pre-commit assertion applied the per-agent branch allow-list in ANY linked
+ * worktree (Fossil port: in any checkout carrying the `.gsd-checkout.json` executor marker). A deliberately sequential run
  * (`workflow.use_worktrees: false`, phase branching) inside a linked worktree on `feature/phase-48`
  * is not an agent-isolated worktree, so the commit was refused after the work was done.
  *
@@ -33,7 +33,7 @@ const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf-8');
 /** The first ```bash block after the "Pre-commit HEAD safety assertion" heading in the executor. */
 function extractStep0Bash() {
   const lines = splitLines(read('agents/gsd-executor.md'));
-  const heading = lines.findIndex((line) => line.includes('Pre-commit HEAD safety assertion'));
+  const heading = lines.findIndex((line) => line.includes('Pre-commit branch safety assertion'));
   assert.notEqual(heading, -1, 'executor Step 0 heading not found');
   const body = [];
   let inBash = false;
@@ -54,20 +54,21 @@ function asExecutorWouldRun(sequentialBlockInPrompt) {
   return BASH.replace(/^SEQUENTIAL=false\b/m, 'SEQUENTIAL=true');
 }
 
-function runStep0(t, { branch, sequential, linkedWorktree = true, protectedBranch = false }) {
+function runStep0(t, { branch, sequential, executorCheckout = true, protectedBranch = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4799-'));
   t.after(() => cleanup(dir));
-  if (linkedWorktree) fs.writeFileSync(path.join(dir, '.git'), 'gitdir: /nonexistent\n');
-  else fs.mkdirSync(path.join(dir, '.git'));
+  if (executorCheckout) fs.writeFileSync(path.join(dir, '.gsd-checkout.json'), '{"main":"/elsewhere","branch":"' + branch + '","plan":"01-01"}\n');
   const script = path.join(dir, 'guard.sh');
   fs.writeFileSync(script, [
     '#!/usr/bin/env bash',
-    'git() {',
-    '  if [ "$1" = symbolic-ref ]; then printf "%s\\n" "refs/heads/' + branch + '"; return 0',
-    '  elif [ "$1" = rev-parse ] && [ "$2" = --abbrev-ref ]; then printf "%s\\n" "' + branch + '"; return 0',
-    '  else printf "unexpected git invocation: %s\\n" "$*" >&2; return 97; fi',
+    'gsd_run() {',
+    '  case "$1 $2" in',
+    '    "vcs branch") printf "%s\\n" "' + branch + '" ;;',
+    '    "vcs root") pwd ;;',
+    '    "vcs default-branch") printf "%s\\n" "' + (protectedBranch ? 'true' : 'false') + '" ;;',
+    '    *) printf "unexpected gsd_run invocation: %s\\n" "$*" >&2; return 97 ;;',
+    '  esac',
     '}',
-    'gsd_run() { printf "%s\\n" "' + (protectedBranch ? 'true' : 'false') + '"; }',
     asExecutorWouldRun(sequential),
     'printf "GUARD_PASSED\\n"',
   ].join('\n'), { mode: 0o755 });
@@ -93,11 +94,11 @@ describe('#4799 executor Step 0: the branch allow-list follows the dispatch, not
   test('isolated dispatch (no sequential block) on a non-agent branch is still refused', (t) => {
     const r = runStep0(t, { branch: 'feature/phase-48', sequential: false });
     assert.equal(r.status, 1);
-    assert.match(r.stderr, /not in the agent-\* \/ worktree-agent-\* \/ worktree-wf_\* namespace/);
+    assert.match(r.stderr, /is not in the gsd\/\* namespace/);
   });
 
-  test('isolated dispatch on an agent-* branch may commit', (t) => {
-    const r = runStep0(t, { branch: 'agent-42', sequential: false });
+  test('isolated dispatch on its gsd/<plan> branch may commit', (t) => {
+    const r = runStep0(t, { branch: 'gsd/01-01', sequential: false });
     assert.equal(r.status, 0, r.stderr);
     assert.match(r.stdout, /GUARD_PASSED/);
   });
@@ -107,14 +108,14 @@ describe('#4799 executor Step 0: the branch allow-list follows the dispatch, not
     assert.equal(r.status, 1);
   });
 
-  for (const [branch, expected] of [['agent-', 1], ['agent-x', 0], ['xagent-1', 1], ['worktree-agent-7', 0], ['worktree-wf_abc', 0]]) {
-    test(`allow-list boundary: isolated worktree on '${branch}' ${expected === 0 ? 'passes' : 'is refused'}`, (t) => {
+  for (const [branch, expected] of [['gsd/', 1], ['gsd/01-01', 0], ['xgsd/1', 1], ['gsd/01-01-cont', 0], ['feature/gsd/1', 1]]) {
+    test(`allow-list boundary: executor checkout on '${branch}' ${expected === 0 ? 'passes' : 'is refused'}`, (t) => {
       assert.equal(runStep0(t, { branch, sequential: false }).status, expected);
     });
   }
 
-  test('a main checkout (.git is a directory) is not subject to the allow-list in either mode', (t) => {
-    assert.equal(runStep0(t, { branch: 'feature/phase-48', sequential: false, linkedWorktree: false }).status, 0);
+  test('a checkout without the executor marker is not subject to the allow-list in either mode', (t) => {
+    assert.equal(runStep0(t, { branch: 'feature/phase-48', sequential: false, executorCheckout: false }).status, 0);
   });
 });
 
@@ -139,7 +140,7 @@ describe('#4799 the orchestrator tells each sequential executor, in its own prom
 
   test('the executor sets the literal only from that block', () => {
     const doc = read('agents/gsd-executor.md');
-    const step0 = doc.slice(doc.indexOf('Pre-commit HEAD safety assertion'));
+    const step0 = doc.slice(doc.indexOf('Pre-commit branch safety assertion'));
     assert.match(step0.slice(0, 4500), /`<sequential_execution>`/);
     assert.match(step0.slice(0, 4500), /fail(s)? closed/i);
   });

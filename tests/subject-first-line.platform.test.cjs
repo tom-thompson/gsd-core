@@ -62,7 +62,7 @@ describe('gsd-validate-commit.sh first-line extraction (#5473)', { skip: skipHer
   after(() => cleanup(project));
 
   test('the extraction enters the C locale in a command substitution and yields the first line', () => {
-    const r = run(`git commit -m "wibble wobble" ${FALLBACK}`, { trace: true });
+    const r = run(`fossil commit -m "wibble wobble" ${FALLBACK}`, { trace: true });
     assert.equal(r.status, 2, r.stderr);
     // xtrace prefixes a substitution's commands with a second `+`.
     assert.match(r.stderr, /^\+\+ LC_ALL=C$/m, 'the extraction must run in the C locale');
@@ -70,22 +70,22 @@ describe('gsd-validate-commit.sh first-line extraction (#5473)', { skip: skipHer
   });
 
   test('the C locale does not leak: nothing outside the extraction assigns LC_ALL', () => {
-    const r = run(`git commit -m "wibble wobble" ${FALLBACK}`, { trace: true });
+    const r = run(`fossil commit -m "wibble wobble" ${FALLBACK}`, { trace: true });
     const assignments = r.stderr.split('\n').filter((line) => /^\++ LC_ALL=/.test(line));
     assert.deepEqual(assignments, ['++ LC_ALL=C']);
   });
 
   test('verdicts are unchanged for single-line, multi-line and trailing-newline messages', () => {
     const cases = [
-      ['git commit -m "feat: add thing"', 0],
-      ['git commit -m "feat: add thing\nbody line one\nbody line two"', 0],
-      ['git commit -m "feat: add thing\n"', 0],
-      ['git commit -m "wibble wobble"', 2],
-      ['git commit -m "wibble wobble\nfeat: not the subject"', 2],
+      ['fossil commit -m "feat: add thing"', 0],
+      ['fossil commit -m "feat: add thing\nbody line one\nbody line two"', 0],
+      ['fossil commit -m "feat: add thing\n"', 0],
+      ['fossil commit -m "wibble wobble"', 2],
+      ['fossil commit -m "wibble wobble\nfeat: not the subject"', 2],
       // CRLF: the first line carries its \r, as before; and a leading newline
       // makes the first line EMPTY, so the later conforming line is not the subject.
-      ['git commit -m "feat: x\r\nbody"', 0],
-      ['git commit -m "\nfeat: x"', 2],
+      ['fossil commit -m "feat: x\r\nbody"', 0],
+      ['fossil commit -m "\nfeat: x"', 2],
     ];
     for (const [command, expected] of cases) {
       for (const suffix of ['', ` ${FALLBACK}`]) {
@@ -97,9 +97,9 @@ describe('gsd-validate-commit.sh first-line extraction (#5473)', { skip: skipHer
 
   test('a multibyte first line gives the same verdict as before, in a UTF-8 and in the C locale', () => {
     for (const extraEnv of [{ LC_ALL: 'en_US.UTF-8' }, { LC_ALL: 'C' }]) {
-      const ok = run(`git commit -m "feat: añadir soporte\ncuerpo 日本語" ${FALLBACK}`, { extraEnv });
+      const ok = run(`fossil commit -m "feat: añadir soporte\ncuerpo 日本語" ${FALLBACK}`, { extraEnv });
       assert.equal(ok.status, 0, `${JSON.stringify(extraEnv)}: ${ok.stderr}`);
-      const bad = run(`git commit -m "arreglo: añadir 日本語\nfeat: x" ${FALLBACK}`, { extraEnv });
+      const bad = run(`fossil commit -m "arreglo: añadir 日本語\nfeat: x" ${FALLBACK}`, { extraEnv });
       assert.equal(bad.status, 2, `${JSON.stringify(extraEnv)}: ${bad.stderr}`);
     }
   });
@@ -114,9 +114,9 @@ describe('gsd-validate-commit.sh first-line extraction (#5473)', { skip: skipHer
   test('the length gate still counts characters, not bytes, in the caller\'s UTF-8 locale', { skip: !hasUtf8Locale && 'needs an en_US.UTF-8 locale' }, () => {
     const subjectOf = (chars) => `feat: ${'日'.repeat(chars - 'feat: '.length)}`;
     const extraEnv = { LC_ALL: 'en_US.UTF-8' };
-    const at72 = run(`git commit -m "${subjectOf(72)}" ${FALLBACK}`, { extraEnv });
+    const at72 = run(`fossil commit -m "${subjectOf(72)}" ${FALLBACK}`, { extraEnv });
     assert.equal(at72.status, 0, at72.stderr);
-    const at73 = run(`git commit -m "${subjectOf(73)}" ${FALLBACK}`, { extraEnv });
+    const at73 = run(`fossil commit -m "${subjectOf(73)}" ${FALLBACK}`, { extraEnv });
     assert.equal(at73.status, 2, at73.stderr);
     assert.equal(JSON.parse(at73.stdout).code, 'COMMIT_SUBJECT_TOO_LONG');
   });
@@ -124,7 +124,7 @@ describe('gsd-validate-commit.sh first-line extraction (#5473)', { skip: skipHer
   test('boundary: a 112KB message still yields its first line (limit - 1, limit, limit + 1 bytes of padding)', () => {
     // MAX_ARG_STRLEN is 131072 on Linux; stay under it as the existing 112KB rows do.
     for (const pad of [112 * 1024 - 1, 112 * 1024, 112 * 1024 + 1]) {
-      const command = `git commit -m "feat: x\n${'y'.repeat(pad)}" ${FALLBACK}`;
+      const command = `fossil commit -m "feat: x\n${'y'.repeat(pad)}" ${FALLBACK}`;
       const r = run(command, { trace: true });
       assert.equal(r.status, 0, `pad ${pad}: ${r.stderr.slice(0, 300)}`);
       assert.match(r.stderr, /^\+ SUBJECT='feat: x'$/m, `pad ${pad}`);

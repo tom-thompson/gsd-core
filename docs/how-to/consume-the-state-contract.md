@@ -199,9 +199,12 @@ checkbox list is used instead, and a checkbox can only say complete or not — t
 in-progress phase is identified from `STATE.md`. Regenerating the progress table
 resolves most disagreements.
 
-**Should I commit `state.json`?** Your call. GSD does not add it to
-`.gitignore`. It is a derived cache — safe to delete, regenerated at the next
-boundary — so committing it mostly creates merge noise. If you keep `.planning/`
+**Should I commit `state.json`?** With `planning.store: "wiki"` the question does not
+arise: `.planning/` is a local mirror that Fossil ignores, and non-markdown files
+such as `state.json` are never pushed to the wiki. With `planning.store: "files"`
+it is your call; GSD does not add it to `ignore-glob`. It is a derived cache — safe
+to delete, regenerated at the next boundary — so committing it mostly creates
+merge noise. If you keep `.planning/`
 out of your repo entirely, see
 [Keep planning docs out of a shared repo](keep-planning-docs-private.md).
 

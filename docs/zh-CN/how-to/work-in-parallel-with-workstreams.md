@@ -8,7 +8,7 @@
 
 ## 什么是工作流
 
-工作流是单一代码库内部的隔离规划上下文。每个工作流拥有独立的 `.planning/workstreams/<name>/` 子树，其中包含独立的 `STATE.md`、`ROADMAP.md`、`REQUIREMENTS.md` 以及 `phases/` 目录。代码库本身——源代码、git 历史记录和分支——在所有工作流之间共享。
+工作流是单一代码库内部的隔离规划上下文。每个工作流拥有独立的 `.planning/workstreams/<name>/` 子树，其中包含独立的 `STATE.md`、`ROADMAP.md`、`REQUIREMENTS.md` 以及 `phases/` 目录。代码库本身——源代码、Fossil 历史记录和分支——在所有工作流之间共享。（使用 wiki 存储时，这些文件同样映射到 Fossil wiki 页面 `GSD/workstreams/<name>/…`。）
 
 ```
 .planning/
@@ -136,15 +136,15 @@ GSD 会将该工作流标记为已归档，并将其从活跃列表中移出。�
 
 在以下情况下选择工作流：
 
-- 所有工作都位于**同一仓库**并共享相同的 git 历史记录
+- 所有工作都位于**同一仓库**并共享相同的 Fossil 历史记录
 - 您希望**并发**规划或讨论不同关注领域（API、UI、基础设施），而不让一个工作流的 `STATE.md` 覆盖另一个的
 - 创建时不需要为每个工作流单独建立分支（当然，您仍可在每个工作流的执行过程中正常创建分支）
-- 创建完整 git worktree 的开销与所需隔离程度不匹配
+- 创建额外 Fossil checkout 的开销与所需隔离程度不匹配
 
 在以下情况下选择[工作区](isolate-work-with-workspaces.md)：
 
 - 您需要在**多个仓库**之间工作（例如 `hr-ui` 和 `ZeymoAPI`）
-- 每个功能需要**独立 git worktree** 或克隆的隔离——完全独立的分支、锁文件和构建产物
+- 每个功能需要**独立 Fossil checkout** 或克隆的隔离——完全独立的分支、锁文件和构建产物
 - 您希望在每个工作区中独立运行 `/gsd-new-project`，拥有完全独立的 `.planning/` 根目录，而不是主仓库 `.planning/` 的子目录
 
 ---

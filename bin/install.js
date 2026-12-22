@@ -54,7 +54,7 @@ const { getDirName, getRuntimeLabel, getGlobalConfigHomeFragment, runtimeFlags, 
 const {
   applyWorktreeBaseRef,
   readBaseRefFromSettings,
-} = require('../gsd-core/bin/lib/worktree-base-ref.cjs');
+} = require('../gsd-core/bin/lib/checkout-base-ref.cjs');
 const { resolveInstallPlan } = require('../gsd-core/bin/lib/runtime-config-adapter-registry.cjs');
 const { createImperativeAdapter } = require('../gsd-core/bin/lib/adapter-imperative.cjs');
 // #2930 (epic #1671 Phase 3): strips `<!-- gsd:section -->` markers from
@@ -412,7 +412,7 @@ const GSD_WINDSURF_PRE_COMMAND_HOOK_SCRIPT = hooksSurface.GSD_WINDSURF_PRE_COMMA
 const GSD_WINDSURF_HOOK_SCRIPTS = hooksSurface.GSD_WINDSURF_HOOK_SCRIPTS;
 
 // GSD-managed files under hooks/lib/ (helpers required by gsd-*.js hooks).
-// git-cmd.js does not start with "gsd-" (shared classifier for #3129), gsd-graphify-rebuild.sh does.
+// vcs-cmd.js does not start with "gsd-" (shared fossil command classifier, #3129), gsd-graphify-rebuild.sh does.
 // cursor-workspace.js (#2587) is required by the Cursor lifecycle hooks. Those
 // are staged individually by writeCursorHooksJson (Cursor sets
 // hostBehaviors.skipSharedHooksInstall, so it never reaches the bulk hooks/lib
@@ -422,7 +422,7 @@ const GSD_WINDSURF_HOOK_SCRIPTS = hooksSurface.GSD_WINDSURF_HOOK_SCRIPTS;
 // injection-patterns.js (#3504) is required by gsd-prompt-guard.js and
 // gsd-read-injection-scanner.js — the shared prompt-injection pattern list the
 // two guards require so their copies cannot drift.
-const GSD_HOOK_LIB_FILES = ['git-cmd.js', 'gsd-graphify-rebuild.sh', 'cursor-workspace.js', 'injection-patterns.js'];
+const GSD_HOOK_LIB_FILES = ['vcs-cmd.js', 'gsd-graphify-rebuild.sh', 'cursor-workspace.js', 'injection-patterns.js'];
 
 /**
  * Every file GSD stages under `hooks/lib/` (#5335). The install copies `hooks/dist/lib/` wholesale (and the
@@ -8734,8 +8734,8 @@ function copyWithPathReplacement(srcDir, destDir, pathPrefix, runtime, isCommand
         // and a relative value there resolves against the shell's cwd instead
         // of the project. Swapping an include that points at the wrong
         // checkout for a path that points at nothing is not a fix, and the
-        // launcher already probes `$(git rev-parse --show-toplevel)/.claude`
-        // first, so the multi-worktree case is handled before these defaults
+        // launcher already probes `<fossil local-root>/.claude` (and the
+        // .gsd-checkout.json main checkout) first, so the multi-worktree case is handled before these defaults
         // are ever reached. The shared helper is the single owner of the
         // balanced masking grammar used by this path and the rewrite engine.
         const rewriteGenericPaths = (body) => {
@@ -9814,7 +9814,7 @@ function uninstall(isGlobal, runtime = DEFAULT_RUNTIME) {
       console.log(`  ${green}✓${reset} Removed ${hookCount} GSD hooks`);
     }
 
-    // Remove only the GSD-managed files from hooks/lib/ (git-cmd.js + gsd-graphify-rebuild.sh).
+    // Remove only the GSD-managed files from hooks/lib/ (vcs-cmd.js + gsd-graphify-rebuild.sh).
     // hooks/lib/ lives inside the user's runtime hooks directory (shared space) and
     // may contain user-owned custom helpers. We must not recursively delete the dir.
     const hooksLibDir = path.join(hooksDir, 'lib');
@@ -11024,7 +11024,7 @@ function writeManifest(configDir, runtime = DEFAULT_RUNTIME, options = {}) {
         }
       }
       // Track hooks/lib/ helpers so saveLocalPatches() can back up user edits
-      // to git-cmd.js (validate-commit classifier) and gsd-graphify-rebuild.sh.
+      // to vcs-cmd.js (validate-commit classifier) and gsd-graphify-rebuild.sh.
       const hooksLibDir = path.join(hooksDir, 'lib');
       if (fs.existsSync(hooksLibDir)) {
         const hookLibNames = new Set(gsdHookLibFiles());
@@ -11868,7 +11868,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
   const _installScopeId = isGlobal ? 'global' : 'local';
   const _installScope = _resolveScopeSafe(_installScopeId, runtime);
 
-  // Reusable helper to copy hooks/lib/ (git-cmd.js + gsd-graphify-rebuild.sh).
+  // Reusable helper to copy hooks/lib/ (vcs-cmd.js + gsd-graphify-rebuild.sh).
   // Defined early so it is visible to both the main and Codex code paths.
   // `allowlist` (when non-empty) restricts copying to the named top-level entries,
   // keeping install scope aligned with GSD_HOOK_LIB_FILES (which uninstall/manifest manage).
@@ -13387,7 +13387,7 @@ function install(isGlobal, runtime = DEFAULT_RUNTIME, options = {}) {
       fs.mkdirSync(hooksLibDest, { recursive: true });
       copyLibDir(hooksLibSrc, hooksLibDest, GSD_HOOK_LIB_FILES);
       if (GSD_HOOK_LIB_FILES.some((f) => fs.existsSync(path.join(hooksLibDest, f)))) stagedHooks = true;
-      console.log(`  ${green}✓${reset} Installed ${sharedHooksDirName}/lib/ helpers (git-cmd, graphify-rebuild, ...)`);
+      console.log(`  ${green}✓${reset} Installed ${sharedHooksDirName}/lib/ helpers (vcs-cmd, graphify-rebuild, ...)`);
     }
 
     // #2544: pin the staged hook scripts to CommonJS from inside hooks/ — the
@@ -16161,6 +16161,19 @@ module.exports = {
     copyWithPathReplacement,
   };
 
+/**
+ * ADR-XXXX Phase 7: refuse to install unless `fossil` (>= MIN_FOSSIL_VERSION) is on PATH.
+ * The check itself is the pure helper in fossil-requirement.cjs (unit-tested there).
+ * GSD_SKIP_FOSSIL_CHECK=1 skips it for CI images that test installer plumbing only.
+ */
+function enforceFossilRequirement() {
+  const { checkFossilRequirement, formatFossilRequirementError } = require(path.join(_gsdLibDir, 'fossil-requirement.cjs'));
+  const result = checkFossilRequirement();
+  if (result.ok) return true;
+  console.error(`\n  ${yellow}${formatFossilRequirementError(result).split('\n').join('\n  ')}${reset}\n`);
+  return false;
+}
+
 // Main logic — only run when not loaded as a module for testing
 if (require.main === module && !process.env.GSD_TEST_MODE) {
   if (hasDryRun) {
@@ -16231,6 +16244,9 @@ if (require.main === module && !process.env.GSD_TEST_MODE) {
     for (const runtime of runtimes) {
       uninstall(hasGlobal, runtime);
     }
+  } else if (!enforceFossilRequirement()) {
+    // ADR-XXXX Phase 7: GSD manages Fossil projects only; refuse to install without a usable fossil.
+    process.exit(1);
   } else if (selectedRuntimes.length > 0) {
     if (!hasGlobal && !hasLocal) {
       promptLocation(selectedRuntimes);

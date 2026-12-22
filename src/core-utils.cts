@@ -51,6 +51,7 @@ import shellCommandProjection = require('./shell-command-projection.cjs');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import planningScopeMod = require('./planning-scope.cjs');
 import { requireProjectContext, type ProjectContext } from './project-context.cjs';
+import { CHECKOUT_DB_NAMES } from './vcs.cjs';
 const { SCOPE } = planningScopeMod;
 type Scope = planningScopeMod.Scope;
 
@@ -116,9 +117,9 @@ function toPosixPath(p: string): string {
 }
 
 /**
- * Scan immediate child directories for separate git repos.
- * Returns a sorted array of directory names that have their own `.git`.
- * Excludes hidden directories and node_modules.
+ * Scan immediate child directories for separate Fossil checkouts.
+ * Returns a sorted array of directory names that hold their own checkout
+ * database (`.fslckout` / `_FOSSIL_`). Excludes hidden directories and node_modules.
  */
 function detectSubRepos(ctx: ProjectContext): string[] {
   requireProjectContext(ctx, 'detectSubRepos');
@@ -129,9 +130,8 @@ function detectSubRepos(ctx: ProjectContext): string[] {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
-      const gitPath = path.join(cwd, entry.name, '.git');
       try {
-        if (fs.existsSync(gitPath)) {
+        if (CHECKOUT_DB_NAMES.some((db) => fs.existsSync(path.join(cwd, entry.name, db)))) {
           results.push(entry.name);
         }
       } catch { /* ignore */ }

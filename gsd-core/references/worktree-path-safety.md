@@ -1,15 +1,16 @@
-# Worktree Path Safety
+# Executor Checkout Path Safety
 
-Guards for executor agents running inside Claude Code worktrees. The
+Guards for executor agents running inside GSD-created Fossil checkouts (a separate
+`fossil open` of the project repository, marked by `.gsd-checkout.json` at its root). The
 supplied-root pin (step 0p) runs in EVERY mode; the remaining checks run before
-any staging, Edit, or Write operation in worktree mode.
+any commit, Edit, or Write operation in checkout mode.
 
 ---
 
 ## Supplied-root pin — step 0p (#4254, EVERY mode)
 
-Sequential-mode dispatch (no `isolation="worktree"`) gives the executor no
-spawn-time cwd guarantee, and the worktree-only guards below do not apply — so
+Sequential-mode dispatch (no executor checkout, no `<checkout>` block) gives the executor no
+spawn-time cwd guarantee, and the checkout-only guards below do not apply — so
 a sequential executor whose process cwd resolved to a different checkout of
 the same repo would self-derive that checkout as its root and commit there,
 silently. Step 0p closes that hole by comparing the executor's actual root
@@ -21,7 +22,7 @@ block, run its guard script verbatim before your first Edit/Write and again
 before every commit, in the same cwd as that write or commit. On FATAL, halt
 and report — recovery (moving commits between checkouts) is an
 orchestrator/human decision, never agent self-repair. If your prompt contains
-NO `<project_root_pin>` block (worktree/isolated dispatch, or a legacy
+NO `<project_root_pin>` block (checkout-isolated dispatch, or a legacy
 orchestrator), emit one warning line and continue with steps 0a/0b below — do
 not fail closed on dispatches that never carried a pin. **Never bind
 `{PINNED_ROOT}` yourself**: if this template reaches you unbound it is
@@ -34,12 +35,12 @@ step):** copy the guard below into the dispatched prompt inside a
 of `$ORCHESTRATOR_WT` captured at execute_waves entry, shell-single-quoted:
 wrap the path in `'…'` and escape any embedded `'` as `'\''`. A path that
 cannot be quoted this way must halt the phase (surface a blocker) rather than
-ship a pin that could mis-parse. The comparison is git-vs-git on BOTH sides —
-`git -C` resolves the pinned path to its repo's canonical toplevel in git's
+ship a pin that could mis-parse. The comparison is fossil-vs-fossil on BOTH sides —
+`fossil info` run in the pinned path reports its checkout's `local-root:` in fossil's
 own path representation, so symlink aliases, trailing slashes, `/var` vs
 `/private/var` spellings, and Windows drive-letter forms — forward- or
 backslash-separated, `RUNNER~1`-style short names included — compare equal by
-construction (shell `pwd -P` normalization does NOT match git's emission on
+construction (shell `pwd -P` normalization does NOT match fossil's emission on
 Windows — do not re-introduce it).
 
 Two portability rules baked into the guard below, learned from the #4254 CI
@@ -47,8 +48,8 @@ Windows legs: (1) a backslash comparator must be GENERATED at runtime
 (`printf '\134'`), because a backslash written twice in the script text does
 not survive the Windows command-line round-trip into bash — the doubled form
 arrives halved, which silently rewrites any escape pattern that relies on it;
-(2) every FATAL names its `Guard stage` and, where a git capture failed,
-git's own stderr in a `Diagnostic` line, so a platform failure self-describes
+(2) every FATAL names its `Guard stage` and, where a fossil capture failed,
+fossil's own stderr in a `Diagnostic` line, so a platform failure self-describes
 instead of surfacing as a bare `Actual root: <none>`.
 
 ```bash
@@ -63,8 +64,8 @@ gsd_pin_fail() {
   echo "  Guard stage: ${PIN_STAGE:-<unset>}" >&2
   if [ -n "$PIN_DIAG" ]; then echo "  Diagnostic: $PIN_DIAG" >&2; fi
   echo "  No writes or commits are permitted from this checkout. HALT and report; recovery is an" >&2
-  echo "  orchestrator/human decision. Only the IMMEDIATE submodule of the pinned checkout is a" >&2
-  echo "  legitimate other cwd — nested submodules must surface as a blocker, not self-route." >&2
+  echo "  orchestrator/human decision. Only a nested checkout IMMEDIATELY under the pinned checkout" >&2
+  echo "  (a sub_repos repository) is a legitimate other cwd — deeper nesting must surface as a blocker." >&2
   exit 1
 }
 # Backslash comparator, generated at runtime: a backslash written twice in this
@@ -87,27 +88,29 @@ case "$PINNED_ROOT" in
   [A-Za-z]:/*|[A-Za-z]:"$BS"*) ;;                            # Windows drive form, forward- or backslash-separated
   *) PIN_STAGE=form-gate; gsd_pin_fail ;;                    # relative pin — never trustworthy across cwds
 esac
-ACTUAL_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+ACTUAL_ROOT=$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')
 if [ -z "$ACTUAL_ROOT" ]; then
   PIN_STAGE=actual-capture
-  PIN_DIAG="git rev-parse --show-toplevel from the cwd failed: $(git rev-parse --show-toplevel 2>&1 1>/dev/null)"
+  PIN_DIAG="fossil info (local-root) from the cwd failed: $(fossil info 2>&1 1>/dev/null)"
   gsd_pin_fail
 fi
-PINNED_TL=$(git -C "$PINNED_ROOT" rev-parse --show-toplevel 2>/dev/null)
+PINNED_TL=$( (cd "$PINNED_ROOT" 2>/dev/null && fossil info 2>/dev/null) | LC_ALL=C sed -n 's/^local-root: *//p')
 if [ -z "$PINNED_TL" ]; then
   PIN_STAGE=pinned-capture
-  PIN_DIAG="git -C <pinned root> rev-parse --show-toplevel failed: $(git -C "$PINNED_ROOT" rev-parse --show-toplevel 2>&1 1>/dev/null)"
+  PIN_DIAG="fossil info (local-root) in <pinned root> failed: $( (cd "$PINNED_ROOT" && fossil info) 2>&1 1>/dev/null)"
   gsd_pin_fail
 fi
 if [ "$ACTUAL_ROOT" != "$PINNED_TL" ]; then
-  # Registered-submodule allowance: sub_repos plans legitimately commit inside an
-  # immediate submodule of the pinned checkout. The superproject working tree is
-  # git-emitted in the same representation as PINNED_TL, so the equality is
+  # Nested-repository allowance: sub_repos plans legitimately commit inside a checkout
+  # that sits IMMEDIATELY under the pinned checkout (Fossil has no submodules; a
+  # sub-repo is its own checkout). Both roots are fossil-emitted in the same
+  # representation (trailing slash included), so the parent comparison is
   # representation-safe on every platform.
-  SUPER_TL=$(git rev-parse --show-superproject-working-tree 2>/dev/null)
+  _ACT="${ACTUAL_ROOT%/}"
+  SUPER_TL="${_ACT%/*}/"
   if [ "$SUPER_TL" != "$PINNED_TL" ]; then
     PIN_STAGE=root-mismatch
-    PIN_DIAG="actual=${ACTUAL_ROOT} pinned=${PINNED_TL} superproject=${SUPER_TL:-<none>}"
+    PIN_DIAG="actual=${ACTUAL_ROOT} pinned=${PINNED_TL} parent=${SUPER_TL:-<none>}"
     gsd_pin_fail
   fi
 fi
@@ -115,40 +118,35 @@ fi
 
 ---
 
-## Worktree branch check (run once at spawn-time)
+## Executor checkout branch check (run once at spawn-time)
 
-The spawn-time HEAD/base guard now lives in the canonical fragment
+The spawn-time branch/base guard now lives in the canonical fragment
 `gsd-core/references/worktree-branch-check.md`, which the orchestrator embeds directly
-into your prompt at dispatch. Run that block FIRST, before any reset/checkout or staging.
-If your prompt contains a `<worktree_branch_check>` embed instruction rather than the block itself, complete that read-and-embed step before any reset/checkout or staging.
+into your prompt at dispatch. Run that block FIRST, before any edit or commit.
+If your prompt contains a `<worktree_branch_check>` embed instruction rather than the block itself, complete that read-and-embed step before any edit or commit.
 
 ---
 
 ## cwd-drift sentinel — step 0a (#3097)
 
-A prior Bash call may have `cd`'d out of the worktree into the main repo. When
-that happens `[ -f .git ]` is false (main repo's `.git` is a directory), silently
-skipping all worktree guards. The sentinel captures the spawn-time toplevel and
-detects drift before every commit.
+Your shell does not start inside your checkout, and a `cd` does not persist between Bash calls:
+start EVERY Bash call with `cd "<checkout path>" && ` (the `path` attribute of your prompt's
+`<checkout>` block). A call without it runs in the orchestrator's main checkout, and a commit there
+lands on the orchestrator's branch, outside the wave's merge gauntlet. Before every commit, verify
+the checkout you are in is the one your prompt names:
 
 ```bash
-if [ -f .git ]; then  # we are in a worktree
-  WT_GIT_DIR=$(git rev-parse --git-dir 2>/dev/null)
-  case "$WT_GIT_DIR" in
-    *.git/worktrees/*)
-      SENTINEL="$WT_GIT_DIR/gsd-spawn-toplevel"
-      [ ! -f "$SENTINEL" ] && git rev-parse --show-toplevel > "$SENTINEL" 2>/dev/null
-      EXPECTED_TL=$(cat "$SENTINEL" 2>/dev/null)
-      ACTUAL_TL=$(git rev-parse --show-toplevel 2>/dev/null)
-      if [ -n "$EXPECTED_TL" ] && [ "$ACTUAL_TL" != "$EXPECTED_TL" ]; then
-        echo "FATAL: cwd drifted from spawn-time worktree root (#3097)" >&2
-        echo "  Spawn-time: $EXPECTED_TL" >&2
-        echo "  Current:    $ACTUAL_TL" >&2
-        echo "RECOVERY: cd \"$EXPECTED_TL\" before staging, then re-run this commit." >&2
-        exit 1
-      fi
-      ;;
-  esac
+# CHECKOUT_PATH: the path attribute of your prompt's <checkout> block (leave empty when there is none).
+CHECKOUT_PATH="<path from your <checkout> block>"
+if [ -n "$CHECKOUT_PATH" ] && [ "$CHECKOUT_PATH" != "<path from your <checkout> block>" ]; then
+  ACTUAL_TL=$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')
+  if [ ! -f "$CHECKOUT_PATH/.gsd-checkout.json" ] || [ "$(cd "$ACTUAL_TL" 2>/dev/null && pwd -P)" != "$(cd "$CHECKOUT_PATH" 2>/dev/null && pwd -P)" ]; then
+    echo "FATAL: cwd drifted from the executor checkout (#3097)" >&2
+    echo "  Expected: $CHECKOUT_PATH" >&2
+    echo "  Current:  ${ACTUAL_TL:-not inside a Fossil checkout}" >&2
+    echo "RECOVERY: cd \"$CHECKOUT_PATH\" before committing, then re-run this commit." >&2
+    exit 1
+  fi
 fi
 ```
 
@@ -157,24 +155,23 @@ fi
 ## Absolute-path guard — step 0b (#3099)
 
 Edit/Write calls using absolute paths constructed from the **orchestrator's** `pwd`
-(main repo root) will resolve to the main repo, not the worktree. Writes land in
-the wrong directory; `git commit` from the worktree sees a clean tree and the work
+(main checkout root) will resolve to the main checkout, not yours. Writes land in
+the wrong directory; `gsd_run vcs commit` from your checkout finds nothing to commit and the work
 is silently lost.
 
 Before any Edit or Write using an absolute path:
 
 ```bash
-WT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-# Fail fast if ABS_PATH resolves outside the worktree
-if [[ "$ABS_PATH" != "$WT_ROOT"* ]]; then
-  echo "WARNING: $ABS_PATH is outside the worktree ($WT_ROOT)" >&2
-  echo "Use a relative path or recompute the absolute path from WT_ROOT." >&2
+WT_ROOT=$(cd "$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')" 2>/dev/null && pwd -P)
+# Fail fast if ABS_PATH resolves outside the checkout
+if [[ "$ABS_PATH" != "$WT_ROOT" && "$ABS_PATH" != "$WT_ROOT/"* ]]; then
+  echo "WARNING: $ABS_PATH is outside the checkout ($WT_ROOT)" >&2
+  echo "Recompute the absolute path from your <checkout> path." >&2
 fi
 ```
 
-**Prefer relative paths** for all Edit/Write operations. When an absolute path is
-unavoidable, always derive it from `git rev-parse --show-toplevel` run inside the
-worktree — never from `pwd` captured in the orchestrator context.
+Build every Edit/Write path from your `<checkout>` path (Edit/Write tools take absolute paths, and
+your tool cwd is not the checkout) — never from `pwd` captured in the orchestrator context.
 
 ---
 
@@ -182,18 +179,18 @@ worktree — never from `pwd` captured in the orchestrator context.
 
 The plan's `<automated>` text is where an orchestrator-cwd absolute path most often
 arrives: the planner saw absolute paths in its own context and wrote one into the
-command. Run as written, `cd /abs/main-checkout/… && <test>` leaves the worktree, runs
-against the main tree, and **passes on code this worktree changed and the main tree did
+command. Run as written, `cd /abs/main-checkout/… && <test>` leaves your checkout, runs
+against the main checkout, and **passes on code your checkout changed and the main checkout did
 not** — a green verify that verified nothing. Before executing any `<automated>` command,
-scan its text for absolute paths and halt if one is outside the worktree. Fail loud; never
+scan its text for absolute paths and halt if one is outside your checkout. Fail loud; never
 rewrite the prefix silently (#3050) — a rewritten command hides the defective plan, and the
 next executor meets it again.
 
 ```bash
-# WT_ROOT as in step 0b. MAIN_ROOT is the checkout this worktree was created from — the one an
-# orchestrator-cwd path points at.
-WT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." 2>/dev/null && pwd -P)
+# WT_ROOT as in step 0b. MAIN_ROOT is the main checkout this executor checkout was created from — the
+# one an orchestrator-cwd path points at; .gsd-checkout.json at the checkout root names it.
+WT_ROOT=$(cd "$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')" 2>/dev/null && pwd -P)
+MAIN_ROOT=$(cd "$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$WT_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')" 2>/dev/null && pwd -P)
 # Resolve a path the way the shell would land in it. A relative path is taken from the second
 # argument — the cwd a chained `cd` has reached so far — or the worktree root. An existing directory resolves through `cd && pwd -P`; a file through its directory (a
 # symlinked file through its link target first), so a symlink or `..` hop inside the worktree that
@@ -316,7 +313,7 @@ _scan(){ local CMD=$1 D=$2 RAW BODY BFR REST K Q T R P S PREFIX LDS LD _T _P
   # (chained `cd scripts && cd ..` lands back at the root and passes; `cd scripts && cd ../..` does
   # not): outside the worktree → halt. A target the shell would expand (`~`, `$VAR`, `$(…)`) cannot
   # be evaluated here and passes through — the plan-checker's probe already reports those as
-  # `dynamic_path`, and `$(git rev-parse --show-toplevel)` is the form step 0b itself recommends.
+  # `dynamic_path`, and `$(gsd_run vcs root --raw)` is the form step 0b itself recommends.
   REST=$CMD
   while IFS= read -r RAW; do
     [ -n "$RAW" ] || continue
@@ -434,7 +431,7 @@ The rest, in descending order of how likely a planner is to reach them:
 - **Anything the shell builds at run time.** `cd $VAR`, `cd "$(…)"`, `~`, and equally `bash -c "$CMD"` —
   the payload is not a literal token, so there is nothing to unwrap. These pass through by design;
   `check verify-command-paths` reports them as `dynamic_path` before execution, and
-  `$(git rev-parse --show-toplevel)` is the form step 0b recommends.
+  `$(gsd_run vcs root --raw)` is the form step 0b recommends.
 - **A command boundary outside `$_OPEN`'s set — and the set is matched against RAW TEXT.** `&&` `&`
   `;` `|` `(` `{` open a command. Control keywords (`if cd ../main; then …`) are deliberately NOT in
   the set: these operators have no awareness of quoting, so a keyword that is also an ordinary English

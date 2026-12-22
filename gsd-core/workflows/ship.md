@@ -6,7 +6,7 @@ produces:
 consumes: UAT.md
 -->
 <purpose>
-Create a pull request from completed phase/milestone work, generate a rich PR body from planning artifacts, optionally run code review, and prepare for merge. Closes the plan → execute → verify → ship loop.
+Ship completed phase/milestone work into the project's Fossil repository: verify, commit what is left, merge the work branch into the default branch (`trunk`), and `fossil sync` with the remote. Generate a ship note from planning artifacts (it becomes the merge check-in comment and, when tickets are in use, the phase ticket's comment), optionally run code review, and record the result. Closes the plan → execute → verify → ship loop. Fossil has no pull requests: review happens before the merge, on the branch, and the merge into `trunk` is the ship.
 </purpose>
 
 <required_reading>
@@ -28,7 +28,7 @@ IFS= read -rd '' GSD_ARGS <<'GSD_ARGS_END' || true
 $ARGUMENTS
 GSD_ARGS_END
 GSD_ARGS=${GSD_ARGS%$'\n'}
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 RESPONSE_LANGUAGE=$(gsd_run query config-get response_language --raw --default "" 2>/dev/null || echo "")
 _GSD_TXT=$(echo "$GSD_ARGS" | tr -d '\r' | sed -E 's/--ws[[:space:]]+("[^"]*"|'\''[^'\'']*'\''|[A-Za-z0-9._-]+)/ /g')
 PHASE_ARG=$(echo "$_GSD_TXT" | awk 'NF{print $1; exit}')
@@ -49,9 +49,9 @@ CONFIG=$(gsd_run query state.load ${GSD_WS:+--ws=${GSD_WS##* }})
 
 Extract: `branching_strategy`, `branch_name`.
 
-Detect base branch for PRs and merges:
+Detect the branch work is merged into (the project's default branch, normally `trunk`; `vcs.base_branch` overrides it):
 ```bash
-BASE_BRANCH=$(gsd_run query git.base-branch)
+BASE_BRANCH=$(gsd_run vcs default-branch --raw)
 ```
 </step>
 
@@ -87,36 +87,43 @@ Verify the work is ready to ship:
    ```
    Only a phase whose every ROADMAP record (checklist entry, progress-table Status) reads complete ships; a phase with no record blocks. A missing ROADMAP.md skips the check; an analyze failure stops. This reads the record to catch a missed write-back — it is not a completion verdict (ADR-3180 §7.4, Amendment 10; step 1 already holds the disk verdict). `roadmap_record` keys use `foldPhaseId`; `def n` above must fold the same way.
 
-2. **Clean working tree?**
+2. **Clean working checkout?**
    ```bash
-   git status --short
+   gsd_run vcs status
    ```
-   If uncommitted changes exist: ask user to commit or stash first.
+   The JSON lists every uncommitted path (`files[].status` / `files[].path`; `EXTRA` is an unmanaged file). If `clean` is `false`: show the list and ask the user which files belong to this phase. The `commit_work` step commits exactly those files; anything else must be committed, reverted (`gsd_run vcs revert --files ...`) or stashed (`gsd_run vcs stash --message ...`) by the user before shipping. Never commit a path the user did not name.
 
-3. **On correct branch?**
+3. **Which branch is being shipped?**
    ```bash
-   CURRENT_BRANCH=$(git branch --show-current 2>/dev/null || true)
-   IS_PROTECTED=$(gsd_run query git.base-branch --is-protected "$CURRENT_BRANCH") || IS_PROTECTED=""
-   if [ "$IS_PROTECTED" = true ]; then
-     echo "⚠ Current branch '$CURRENT_BRANCH' is a protected branch; shipping should happen from a feature branch." >&2
+   CURRENT_BRANCH=$(gsd_run vcs branch --raw) || { echo "Could not read the current branch — is this a Fossil checkout?" >&2; exit 1; }
+   if [ "$CURRENT_BRANCH" = "$BASE_BRANCH" ]; then SHIP_MODE=on-trunk; else SHIP_MODE=merge; fi
+   BRANCHING_STRATEGY=$(gsd_run query config-get vcs.branching_strategy --raw --default none 2>/dev/null || echo none)
+   # The predicate's own stderr (e.g. the fail-closed "could not verify" diagnostic, #3648) is kept.
+   IS_PROTECTED=$(gsd_run vcs default-branch --is-protected "$CURRENT_BRANCH" --raw) || IS_PROTECTED=""
+   echo "IS_PROTECTED=${IS_PROTECTED:-unknown}"
+   if [ "$IS_PROTECTED" = true ] && [ "$BRANCHING_STRATEGY" != none ]; then
+     echo "⚠ Current branch '$CURRENT_BRANCH' is a protected branch; with branching_strategy '$BRANCHING_STRATEGY' the work should be on its phase or milestone branch." >&2
    elif [ -z "$IS_PROTECTED" ]; then
      echo "⚠ Could not determine whether '$CURRENT_BRANCH' is protected — the query failed. Continuing." >&2
    fi
    ```
-   If `IS_PROTECTED` is `true`: warn — should be on a feature branch.
-   If branching_strategy is `none`: offer to create a branch now.
+   - `SHIP_MODE=merge` (the work is on a phase/feature branch, e.g. `branching_strategy: phase`): the `merge_to_trunk` step merges `CURRENT_BRANCH` into `BASE_BRANCH`.
+   - `SHIP_MODE=on-trunk` (`branching_strategy: none`): the work is already on `BASE_BRANCH`; there is nothing to merge, and shipping is commit + sync.
+   - If `IS_PROTECTED` is `true` and the strategy is not `none`: the work landed on a protected branch by mistake. Warn, and ask whether to ship it there anyway (on-trunk) or stop so the user can move it to a branch.
+   - If branching_strategy is `none`: shipping from `BASE_BRANCH` is the normal path; offer to create a branch now (`fossil branch new <name> current`, then `gsd_run vcs update <name>`) only if the user wants review before the merge.
 
 4. **Remote configured?**
    ```bash
-   git remote -v | head -2
+   REMOTE_URL=$(fossil remote 2>/dev/null || true)
+   if [ "$REMOTE_URL" = "off" ]; then REMOTE_URL=""; fi
    ```
-   Detect `origin` remote. If no remote: error — can't create PR.
+   An empty `REMOTE_URL` is not an error: the project may be local-only. The `sync` step is skipped and the report says so.
 
-5. **`gh` CLI available?**
+5. **Tickets in use?** (optional, Phase 7c schema)
    ```bash
-   which gh && gh auth status 2>&1
+   PHASE_TICKETS=$(gsd_run tickets list --kind phase --phase "${PHASE_NUMBER}" 2>/dev/null || echo "")
    ```
-   If `gh` not found or not authenticated: provide setup instructions and exit.
+   When this returns `{ "ok": true, "tickets": [...] }` with an entry, remember its `uuid` as `PHASE_TICKET`; the `record_ticket` step records the ship on it. Any failure (no ticket schema installed, no ticket for this phase) just skips ticket recording.
 
 6. **Capability ship gates and steps (generic dispatch).**
 
@@ -192,12 +199,12 @@ Verify the work is ready to ship:
      A gate carrying neither — including an `agentVerdict` check, which has no runner at `ship:pre` — cannot be evaluated here. Record a warning naming the `capId` and treat it as a check-command failure routed per step 1a, **never** as a silent pass.
 
    **Step 1a — did the CHECK COMMAND itself fail?** (non-zero `CHECK_EXIT`, empty output, or unparseable JSON). The two named branches above cannot reach this state — their failure modes are already folded into a fail-closed `block: true`.
-   - **`onError == "halt"`** → stop the ship. Do NOT push, do NOT create a PR. Surface: `⚠ Gate check command failed ({hook.capId}): command error. Resolve before shipping.`
+   - **`onError == "halt"`** → stop the ship. Do NOT commit, merge or sync. Surface: `⚠ Gate check command failed ({hook.capId}): command error. Resolve before shipping.`
    - **`onError == "skip"`** → record a warning naming the `capId`, then continue to the next gate. Do NOT read `GATE_RESULT.block`.
 
    **Step 2 — read the gate's `block` decision.** Only reached when the check produced a verdict.
 
-   - **`blocking == true` and `block == true`** → HALT the ship — do NOT push, do NOT create a PR — surfacing that gate's own message:
+   - **`blocking == true` and `block == true`** → HALT the ship — do NOT commit, merge or sync — surfacing that gate's own message:
      ```
      ⚠ Ship blocked by capability gate ({hook.capId}): {message}
      ```
@@ -205,32 +212,34 @@ Verify the work is ready to ship:
    - **`blocking == false`** (advisory) → never halts. If `block == true` or the result carries a non-empty message, print `⚠ {hook.capId} advisory: {message}`, then continue.
    - **`blocking == true` and `block == false`** → continue silently.
 
-   **Step dispatch** (unless a blocking gate halted): `kind == "step"` per @gsd-core/references/loop-hook-dispatch.md; honor `consumes` (skip the hook if a consumed artifact is absent) and treat `onError: halt` as `skip` with a warning, since steps never block ship. ⚠ Validate `ref.command` and `ref.agent` (against `^[A-Za-z0-9][A-Za-z0-9._-]*$`) in-context before any shell use or dispatch; skip a hook that fails. Then continue to the `push_branch` step.
+   **Step dispatch** (unless a blocking gate halted): `kind == "step"` per @gsd-core/references/loop-hook-dispatch.md; honor `consumes` (skip the hook if a consumed artifact is absent) and treat `onError: halt` as `skip` with a warning, since steps never block ship. ⚠ Validate `ref.command` and `ref.agent` (against `^[A-Za-z0-9][A-Za-z0-9._-]*$`) in-context before any shell use or dispatch; skip a hook that fails. Then continue to the `commit_work` step.
 </step>
 
-<step name="push_branch">
-Push the current branch to remote:
+<step name="commit_work">
+Commit the phase's remaining work, if the preflight found any and the user named the files:
 
 ```bash
-git push origin ${CURRENT_BRANCH} 2>&1
+gsd_run vcs commit --files <each path the user confirmed> --message "chore(${padded_phase}): finish phase ${PHASE_NUMBER} before ship" --add-new
 ```
 
-If push fails (e.g., no upstream): set upstream:
+Fossil has no staging index: the check-in holds exactly the files named here, and every other edit stays uncommitted. Never pass a directory or a wildcard, and never commit a path the user did not confirm. If the user named nothing, skip this step; the preflight already required a clean checkout for everything else.
+
+Count what ships (`SHIP_MODE=merge` only; in `on-trunk` mode there is no branch range, so leave `RANGE_BASE` and `COMMIT_COUNT` empty and skip the TDD audit and the external diff review below):
 ```bash
-git push --set-upstream origin ${CURRENT_BRANCH} 2>&1
+RANGE_BASE=$(gsd_run vcs merge-base "${BASE_BRANCH}" "${CURRENT_BRANCH}" --raw) || { echo "Could not find where ${CURRENT_BRANCH} left ${BASE_BRANCH}." >&2; exit 1; }
+COMMIT_COUNT=$(gsd_run vcs count "${RANGE_BASE}" "${CURRENT_BRANCH}" --raw)
 ```
-
-Report: "Pushed `{branch}` to origin ({commit_count} commits ahead of ${BASE_BRANCH})"
 </step>
 
-<step name="generate_pr_body">
-Auto-generate a rich PR body from planning artifacts:
+<step name="generate_ship_note">
+Auto-generate a ship note from planning artifacts. It is the comment of the merge check-in on `${BASE_BRANCH}` (so `fossil timeline` carries it after the branch is closed) and, when tickets are in use, the comment recorded on the phase ticket:
 
 **1. Title:**
 ```
 Phase {phase_number}: {phase_name}
 ```
 Or for milestone: `Milestone {version}: {name}`
+
 
 **2. Summary section:**
 Read ROADMAP.md for phase goal. Read VERIFICATION.md for verification status.
@@ -280,7 +289,7 @@ For each SUMMARY.md in the phase directory:
 ```
 
 **7. Configured project sections:**
-Read append-only project-specific PRD/PR body sections from config:
+Read append-only project-specific PRD sections for the ship note from config:
 
 ```bash
 CUSTOM_PR_SECTIONS=$(gsd_run query config-get ship.pr_body_sections --default '[]' 2>/dev/null || echo '[]')
@@ -288,7 +297,7 @@ CUSTOM_PR_SECTIONS=$(gsd_run query config-get ship.pr_body_sections --default '[
 
 `ship.pr_body_sections` is an onboarding-time extension point for teams that need extra PRD-style sections such as `User Stories & Acceptance Criteria`, `Risks & Dependencies`, `Success Metrics`, `Release Criteria`, or `Stakeholder Review & Approval`.
 
-Use these sections for lean/agile PRD material that should travel with the PR without making the core `/gsd:ship` body configurable:
+Use these sections for lean/agile PRD material that should travel with the ship note without making the core `/gsd:ship` body configurable:
 
 - User stories and acceptance criteria that explain the functional increment from the user's point of view.
 - Definition of Done or release criteria that make the completion standard explicit.
@@ -330,28 +339,25 @@ Example configured sections:
 
 **8. TDD Audit section:**
 
-Reconstruct the per-commit TDD gate trail before squash-merge discards it. Walk the PR branch's own commits (merges excluded) and read each commit's `gate-status:` trailer with Git's native trailer machinery — never a raw `%B` grep, which would also match the string written in prose:
+Reconstruct the per-check-in TDD gate trail from the branch's own check-ins before the merge folds them into `${BASE_BRANCH}`. List them with the range verb (it includes `RANGE_BASE` itself and returns whole multi-line comments as JSON):
 
 ```bash
-# Anchor on the merge-base so a stale local ${BASE_BRANCH} ref cannot over-count.
-RANGE_BASE=$(git merge-base "${BASE_BRANCH}" HEAD)
-git log "${RANGE_BASE}..HEAD" --no-merges --reverse \
-  --format='%H%x1f%s%x1f%(trailers:key=gate-status,valueonly,separator=%x2c)%x1e'
+gsd_run vcs range --from "${RANGE_BASE}" --to "${CURRENT_BRANCH}"
 ```
 
-Records are separated by `\x1e`; the fields inside each are `\x1f`-separated — `<sha>`, `<subject>`, `<gate-status value>`.
+Read `entries` in-context (each has `id`, `branch`, `user`, `date`, `comment`): drop the entry whose `id` is `RANGE_BASE` (it is the fork point, not branch work) and every merge check-in (a comment that begins with `Merge` or `chore: merge`), then walk the rest oldest first. Each entry's `gate-status:` value comes from the comment's **trailer block** only — the final paragraph of the comment, read as `Key: value` lines — never from a match anywhere in the comment, which would also catch the string written in prose.
 
-Pair commits by their conventional-commit type (the `type:` prefix of the subject):
+Pair check-ins by their conventional-commit type (the `type:` prefix of the first comment line):
 
-- A `test:` commit is the RED row. Pair it with the next following **implementation** commit — a `feat:` or `fix:` — as its **Impl commit** (the GREEN step), skipping over any intervening `refactor:`, `docs:`, or `chore:` commits so they are never mistaken for the GREEN step.
-- A `refactor:`, `docs:`, or `chore:` commit that is not consumed as an Impl pairing is a standalone row with Impl commit `—`.
-- A `feat:`/`fix:` commit with no preceding unpaired `test:` is a standalone row.
+- A `test:` check-in is the RED row. Pair it with the next following **implementation** check-in — a `feat:` or `fix:` — as its **Impl commit** (the GREEN step), skipping over any intervening `refactor:`, `docs:`, or `chore:` check-ins so they are never mistaken for the GREEN step.
+- A `refactor:`, `docs:`, or `chore:` check-in that is not consumed as an Impl pairing is a standalone row with Impl commit `—`.
+- A `feat:`/`fix:` check-in with no preceding unpaired `test:` is a standalone row.
 
-Surface each commit's `gate-status:` value, normalized to exactly one of `skill`, `fallback`, `exempt`, or `missing` — never the raw trailer text. A commit whose trailer is absent, whose value is none of the first three, or which carries more than one `gate-status:` trailer (ambiguous) is counted as **missing** and still listed. This section is informational; it never blocks the ship.
+Surface each check-in's `gate-status:` value, normalized to exactly one of `skill`, `fallback`, `exempt`, or `missing` — never the raw trailer text. A check-in whose trailer is absent, whose value is none of the first three, or which carries more than one `gate-status:` trailer (ambiguous) is counted as **missing** and still listed. This section is informational; it never blocks the ship.
 
-**Self-suppress when every commit is missing (#2431):** the execute pipeline only writes `gate-status:` trailers when TDD mode is active. If every commit in the scan normalizes to `missing`, skip this section and the aggregate trailer (step 9) entirely — a 100%-missing table is pure noise. Only emit when at least one commit carries a real value (`skill`, `fallback`, or `exempt`).
+**Self-suppress when every commit is missing (#2431):** the execute pipeline only writes `gate-status:` trailers when TDD mode is active. If every check-in in the scan normalizes to `missing`, skip this section and the aggregate trailer (step 9) entirely — a 100%-missing table is pure noise. Only emit when at least one check-in carries a real value (`skill`, `fallback`, or `exempt`).
 
-Harden every table cell against injection, not just subjects: escape `|` as `\|` and strip `\r`/`\n` from both commit subjects and the rendered `gate-status` value. Prefer NUL (`-z` / `%x00`) record separation, and reject any record whose fields contain the `\x1f`/`\x1e` delimiters, so an adversarial commit message cannot corrupt record or field boundaries.
+Harden every table cell against injection, not just subjects: escape `|` as `\|` and strip `\r`/`\n` from both comment subjects and the rendered `gate-status` value. The JSON from `vcs range` already separates the records, so an adversarial comment cannot corrupt record boundaries; never re-split it with a shell parser.
 
 ```markdown
 ## TDD Audit
@@ -365,160 +371,92 @@ Harden every table cell against injection, not just subjects: escape `|` as `\|`
 Aggregate: 2 skill, 1 fallback, 1 exempt — 0 missing.
 ```
 
+Show each check-in by its first 10 hash characters (Fossil hashes are SHA1 or SHA3; never assume a length).
+
 This `## TDD Audit` section is the final body section — it renders after the configured `pr_body_sections`, immediately before the aggregate trailer — so the frozen core sections and the append-only configured sections both keep their existing order.
 
 **9. Aggregate gate-status trailer (final line)** (only when step 8 was emitted — i.e., at least one real `gate-status` value exists):
 
-After every other section — including any configured `pr_body_sections` — emit the audit aggregate as a single Git trailer on the **final line** of the PR body, preceded by a blank line so it parses as a valid trailer:
+After every other section — including any configured `pr_body_sections` — emit the audit aggregate as a single trailer on the **final line** of the ship note, preceded by a blank line so it parses as a trailer block:
 
 ```
 gate-status: skill=2, fallback=1, exempt=1, missing=0
 ```
 
-Use the exact key order `skill=`, `fallback=`, `exempt=`, `missing=` so downstream tooling parses it stably. Keeping it last means a GitHub squash-merge that defaults its commit message to the PR description carries the aggregate into `${BASE_BRANCH}`, preserving the audit footprint in `git log` after the PR branch is deleted. (Best-effort: it depends on the repo's squash-message default; the in-body `## TDD Audit` section is the source of truth regardless.)
-</step>
-
-<step name="create_pr">
-Create the PR using the generated body. Write the body to a temp file first so large generated PRD sections do not hit shell argument limits:
-
-```bash
-# BSD/macOS mktemp only randomizes XXXXXX when it is the final path component, so make a
-# suffixless temp then append the extension — portable across BSD + GNU (#1520).
-PR_BODY_FILE=$(mktemp "${TMPDIR:-/tmp}/gsd-pr-body-XXXXXX") && mv "$PR_BODY_FILE" "${PR_BODY_FILE}.md" && PR_BODY_FILE="${PR_BODY_FILE}.md" || exit 1
-trap 'rm -f "${PR_BODY_FILE:-}"' EXIT
-printf '%s\n' "${PR_BODY}" > "${PR_BODY_FILE}"
-
-gh pr create \
-  --title "Phase ${PHASE_NUMBER}: ${PHASE_NAME}" \
-  --body-file "${PR_BODY_FILE}" \
-  --base "${BASE_BRANCH}"
-```
-
-If `--draft` flag was passed: add `--draft`.
-
-Report: "PR #{number} created: {url}"
+Use the exact key order `skill=`, `fallback=`, `exempt=`, `missing=` so downstream tooling parses it stably. Keeping it last means the merge check-in on `${BASE_BRANCH}` carries the aggregate, preserving the audit footprint in `fossil timeline` after the branch is closed.
 </step>
 
 <step name="optional_review">
 
-**External code review command (automated sub-step):**
-
-Before prompting the user, check if an external review command is configured:
+**External code review command (automated sub-step):** read `workflow.code_review_command`:
 
 ```bash
 REVIEW_CMD=$(gsd_run query config-get workflow.code_review_command --raw 2>/dev/null || echo "")
 ```
 
-If `REVIEW_CMD` is non-empty and not `"null"`, run the external review:
-
-1. **Generate diff and stats:**
-   ```bash
-   DIFF=$(git diff ${BASE_BRANCH}...HEAD)
-   DIFF_STATS=$(git diff --stat ${BASE_BRANCH}...HEAD)
-   ```
-
-2. **Load phase context from STATE.md:**
-   ```bash
-   STATE_STATUS=$(gsd_run query state.load ${GSD_WS:+--ws=${GSD_WS##* }} 2>/dev/null | head -20)
-   ```
-
-3. **Build review prompt and pipe to command via stdin:**
-   Construct a review prompt containing the diff, diff stats, and phase context, then pipe it to the configured command:
-   ```bash
-   REVIEW_PROMPT="You are reviewing a pull request.\n\nDiff stats:\n${DIFF_STATS}\n\nPhase context:\n${STATE_STATUS}\n\nFull diff:\n${DIFF}\n\nRespond with JSON: { \"verdict\": \"APPROVED\" or \"REVISE\", \"confidence\": 0-100, \"summary\": \"...\", \"issues\": [{\"severity\": \"...\", \"file\": \"...\", \"line_range\": \"...\", \"description\": \"...\", \"suggestion\": \"...\"}] }"
-   # #2358: a per-run temp file (not a shared, unqualified path) so concurrent
-   # ship runs — same or different phase, same or different project — never
-   # clobber or read each other's stderr. Portable via ${TMPDIR:-/tmp}.
-   REVIEW_STDERR_FILE=$(mktemp "${TMPDIR:-/tmp}/gsd-review-stderr-XXXXXX")
-   REVIEW_OUTPUT=$(echo "${REVIEW_PROMPT}" | gsd_run run-with-timeout 120 -- ${REVIEW_CMD} 2>"${REVIEW_STDERR_FILE}")
-   REVIEW_EXIT=$?
-   ```
-
-4. **Handle timeout (120s) and failure:**
-   If `REVIEW_EXIT` is non-zero or the command times out:
-   ```bash
-   if [ $REVIEW_EXIT -ne 0 ]; then
-     REVIEW_STDERR=$(cat "${REVIEW_STDERR_FILE}" 2>/dev/null)
-     echo "WARNING: External review command failed (exit ${REVIEW_EXIT}). stderr: ${REVIEW_STDERR}"
-     echo "Continuing with manual review flow..."
-   fi
-   rm -f "${REVIEW_STDERR_FILE}"
-   ```
-   On failure, warn with stderr output and fall through to the manual review flow below.
-
-5. **Parse JSON result:**
-   If the command succeeded, parse the JSON output and report the verdict:
-   ```bash
-   # Parse verdict and summary from REVIEW_OUTPUT JSON
-   VERDICT=$(echo "${REVIEW_OUTPUT}" | node -e "
-     let d=''; process.stdin.on('data',c=>d+=c); process.stdin.on('end',()=>{
-       try { const r=JSON.parse(d); console.log(r.verdict); }
-       catch(e) { console.log('INVALID_JSON'); }
-     });
-   ")
-   ```
-   - If `verdict` is `"APPROVED"`: report approval with confidence and summary.
-   - If `verdict` is `"REVISE"`: report issues found, list each issue with severity, file, line_range, description, and suggestion.
-   - If JSON is invalid (`INVALID_JSON`): warn "External review returned invalid JSON" with stderr and continue.
-
-   Regardless of the external review result, fall through to the manual review options below.
+If `REVIEW_CMD` is non-empty and not `"null"` (and `SHIP_MODE=merge`), read and execute `ship/steps/external-review.md`: it pipes the branch diff (`gsd_run vcs diff --from "${RANGE_BASE}"`), the changed files and the phase context to the command over stdin with a 120s timeout, and reports its `APPROVED`/`REVISE` verdict. A failure only warns. Either way, continue with the manual review options below.
 
 ---
 
 **Manual review options:**
 
-Ask if user wants to trigger a code review:
+Ask if user wants a review before the merge. Fossil has no pull requests, so review happens here, before `merge_to_trunk`:
 
 **Text mode (`workflow.text_mode: true` in config or `--text` flag):** Set `TEXT_MODE=true` if `--text` is present in `$ARGUMENTS` OR `text_mode` from init JSON is `true`. When TEXT_MODE is active, replace every `AskUserQuestion` call with a plain-text numbered list and ask the user to type their choice number. This is required for non-Claude runtimes (OpenAI Codex, Antigravity, etc.) where `AskUserQuestion` is not available.
 
 ```
 AskUserQuestion:
-  question: "PR created. Run a code review before merge?"
+  question: "Ready to merge {CURRENT_BRANCH} into {BASE_BRANCH}. Run a review first?"
   options:
-    - label: "Skip review"
-      description: "PR is ready — merge when CI passes"
-    - label: "Self-review"
-      description: "I'll review the diff in the PR myself"
-    - label: "Request review"
-      description: "Request review from a teammate"
+    - label: "Merge now"
+      description: "Verification passed — merge and sync"
+    - label: "Self-review first"
+      description: "I'll read the diff, then come back"
+    - label: "Stop for a teammate's review"
+      description: "Sync the branch so a teammate can review it, then re-run /gsd:ship"
 ```
 
-**If "Request review":**
-```bash
-gh pr edit ${PR_NUMBER} --add-reviewer "${REVIEWER}"
-```
+**If "Self-review first":** show the changed files (`gsd_run vcs diff --from "${RANGE_BASE}" --to "${CURRENT_BRANCH}" --name-only --raw`) and suggest `fossil ui` (timeline and diffs in the browser); wait for the user's go-ahead before `merge_to_trunk`.
 
-**If "Self-review":**
-Report the PR URL and suggest: "Review the diff at {url}/files"
+**If "Stop for a teammate's review":** run the `sync` step only (the branch reaches the remote with its check-ins), report the branch name for the reviewer, and stop without merging. Re-running `/gsd:ship` after the review continues from the merge.
+
+In `SHIP_MODE=on-trunk` the work is already on `${BASE_BRANCH}`; the options are "Sync now" and "Stop".
+</step>
+
+<step name="merge_to_trunk">
+Only in `SHIP_MODE=merge`. Read and execute `ship/steps/merge-and-sync.md` § merge_to_trunk: merge `CURRENT_BRANCH` into `BASE_BRANCH` with the ship note as the merge check-in comment (`gsd_run checkout merge` for `gsd/*` branches, `fossil merge` + `gsd_run vcs commit-merge` otherwise). On a conflict, show it and STOP; never resolve conflicts silently. Sets `MERGE_CHECKIN` and `SHIP_NOTE_FILE`.
+</step>
+
+<step name="sync">
+Read and execute `ship/steps/merge-and-sync.md` § sync: `gsd_run vcs sync` when `REMOTE_URL` is set; a sync failure never undoes the local merge.
+</step>
+
+<step name="record_ticket">
+Only when the preflight found `PHASE_TICKET`. Read and execute `ship/steps/merge-and-sync.md` § record_ticket (`gsd_run tickets set` with the merge check-in and the ship note, `--as-agent`, best-effort).
 </step>
 
 <step name="track_shipping">
 Update STATE.md to reflect the shipping action. Write the activity line only, with its description; do not write `Status`. At ship time the Current Position block already describes the next phase, and `Status` feeds the frontmatter `status` field, so a free-text value such as "Phase N shipped" does not belong there (#5165).
 
 ```bash
-gsd_run query state.update ${GSD_WS:+--ws=${GSD_WS##* }} "Last Activity" "$(date +%Y-%m-%d) -- Phase ${PHASE_NUMBER} shipped as PR #${PR_NUMBER}"
+gsd_run query state.update ${GSD_WS:+--ws=${GSD_WS##* }} "Last Activity" "$(date +%Y-%m-%d) -- Phase ${PHASE_NUMBER} shipped to ${BASE_BRANCH}${MERGE_CHECKIN:+ as ${MERGE_CHECKIN}}"
 ```
 
-If `commit_docs` is true, commit the ship-note AND push it onto the PR branch so
-it reaches the default branch when the PR merges. Without this push the ship-note
-commit stays local-only and is silently discarded when the branch is deleted on
-merge (#2138). The commit message carries NO CI skip token: GitHub honors those
-tokens anywhere in a commit message, and a squash or rebase merge copies the branch
-commit messages onto the default branch, where the token would suppress the merge
-push's workflow runs (#6173). The push triggers one docs-only pipeline on the PR
-branch; that is accepted.
+If `commit_docs` is true, commit the ship note to STATE.md on `${BASE_BRANCH}` (the checkout is on it after the merge) and sync it, so the remote's history carries the ship record. The commit message carries no CI skip token (#6173): a token in a check-in comment would suppress the runs that the merge should trigger.
 
 ```bash
 PLANNING_ROOT=$(gsd_run query planning.inspect ${GSD_WS:+--ws=${GSD_WS##* }} --pick generated_from.planning_root)
 : "${PLANNING_ROOT:?}"
-gsd_run query commit "docs(${padded_phase}): ship phase ${PHASE_NUMBER} — PR #${PR_NUMBER}" --files "${PLANNING_ROOT}/STATE.md"
-git push origin ${CURRENT_BRANCH} 2>&1 || echo "⚠ track_shipping: ship-note push failed — it is local-only; rerun: git push origin ${CURRENT_BRANCH}"
+gsd_run query commit "docs(${padded_phase}): ship phase ${PHASE_NUMBER} to ${BASE_BRANCH}" --files "${PLANNING_ROOT}/STATE.md"
+if [ -n "${REMOTE_URL:-}" ]; then
+  gsd_run vcs sync || echo "⚠ track_shipping: ship-note sync failed — it is local-only; rerun: gsd_run vcs sync"
+fi
 ```
 </step>
 
 <step name="ship_post_capability_dispatch">
 
-> Capability-driven dispatch. Resolves active `ship:post` hooks via the capability registry; each hook's `when` is evaluated by the registry — no inline `config-get`. All `ship:post` hooks are post-ship and additive (`onError: skip`); a failure here never affects the already-created PR.
+> Capability-driven dispatch. Resolves active `ship:post` hooks via the capability registry; each hook's `when` is evaluated by the registry — no inline `config-get`. All `ship:post` hooks are post-ship and additive (`onError: skip`); a failure here never affects the already-merged work.
 
 ```bash
 SHIP_POST_HOOKS_JSON=$(gsd_run loop render-hooks ship:post ${GSD_WS:+--ws=${GSD_WS##* }} --raw)
@@ -572,15 +510,14 @@ Each dispatch is best-effort: if it errors, record a warning and continue — ne
 
 ## ✓ Phase {X}: {Name} — Shipped
 
-PR: #{number} ({url})
-Branch: {branch} → ${BASE_BRANCH}
-Commits: {count}
+Merged: {CURRENT_BRANCH} → ${BASE_BRANCH} as {MERGE_CHECKIN}   (or "committed on ${BASE_BRANCH}" in on-trunk mode)
+Check-ins: {COMMIT_COUNT}
+Sync: {synced with REMOTE_URL | local only — no remote}
+Ticket: {PHASE_TICKET updated | none}
 Verification: ✓ Passed
 Requirements: {N} REQ-IDs addressed
 
 Next steps:
-- Review/approve PR
-- Merge when CI passes
 - /gsd:complete-milestone (if last phase in milestone)
 - /gsd:progress (to see what's next)
 
@@ -599,9 +536,11 @@ After shipping:
 </offer_next>
 
 <success_criteria>
-- [ ] Preflight checks passed (verification, clean tree, branch, remote, gh)
-- [ ] Branch pushed to remote
-- [ ] PR created with rich auto-generated body
+- [ ] Preflight checks passed (verification, phase complete, clean checkout, branch, capability gates)
+- [ ] Remaining work committed with an explicit file list (`gsd_run vcs commit --files`)
+- [ ] Work branch merged into the default branch (`gsd_run checkout merge` / `fossil merge` + `gsd_run vcs commit-merge`), conflicts never resolved silently
+- [ ] `fossil sync` run when a remote is configured
+- [ ] Phase ticket updated when tickets are in use
 - [ ] STATE.md updated with shipping status
-- [ ] User knows PR number and next steps
+- [ ] User knows the merge check-in and next steps
 </success_criteria>

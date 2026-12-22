@@ -1,7 +1,7 @@
 /**
  * Smart Entry — state-aware situation classifier for the /gsd front door.
  *
- * Reads project + workflow state (`.planning/STATE.md`, ROADMAP.md, git) and
+ * Reads project + workflow state (`.planning/STATE.md`, ROADMAP.md, fossil) and
  * classifies the user's situation into one of a small set of enumerated values,
  * each carrying a recommended next action and a menu of alternatives. Pure
  * detection → classification; no side effects, no writes.
@@ -31,10 +31,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
 import type { PhaseDirectoryContext } from './phase-id.cjs';
 import { collectSection } from './markdown-sectionizer.cjs';
-import { readOnlyGitEnv } from './read-only-git-env.cjs';
+import { isClean as vcsIsClean, hasUnpushed as vcsHasUnpushed } from './vcs.cjs';
 import { formatGsdSlash, resolveRuntime, runtimeCommand } from './runtime-slash.cjs';
 // #6797 (ADR-4962): the pause is per session; the store owns the handoff grammar, identity and ownership.
 import { hasOwnHandoff, resolveIdentity } from './session-store.cjs';
@@ -137,7 +136,7 @@ export interface SmartEntrySignals {
   milestone_phases: string[];
   /**
    * Commits between STATE.md's recorded `state_head` and HEAD (#2573). Null
-   * when unknown — no stamp, no git, or an unresolvable commit.
+   * when unknown — no stamp, no checkout, or an unresolvable check-in.
    */
   state_commits_behind: number | null;
   /**
@@ -294,51 +293,26 @@ function parseActivityTimestamp(raw: string | null): number | null {
   return Number.isNaN(direct) ? null : direct;
 }
 
-interface GitSignals {
+/**
+ * VCS signals. The field names (`has_git`, and `git_dirty`/`git_unpushed` in the
+ * output) are the shipped JSON contract read by the workflows; they describe the
+ * project's Fossil checkout.
+ */
+interface VcsSignals {
   has_git: boolean;
   dirty: boolean;
   unpushed: boolean;
 }
 
-/** Read-only git signals. Any git error is swallowed → "no git signal". */
-function readGitSignals(ctx: ProjectContext): GitSignals {
+/** Read-only Fossil signals. Any fossil failure is swallowed → "no VCS signal". */
+function readVcsSignals(ctx: ProjectContext): VcsSignals {
   const cwd = ctx.projectRoot;
-  const run = (args: string[]): string => {
-    try {
-      return execFileSync('git', args, {
-        cwd,
-        encoding: 'utf-8',
-        maxBuffer: 4 * 1024 * 1024,
-        windowsHide: true,
-        stdio: ['pipe', 'pipe', 'pipe'],
-        timeout: 10_000,
-        // #5048: readGitSignals runs `git status`, which by default refreshes
-        // the index and takes an *optional* `.git/index.lock` to write the
-        // refreshed copy back. That lock is the one a real `git add` / `git
-        // commit` needs, so a routine "which phase am I in" probe can fail
-        // someone else's commit with `Unable to create '.git/index.lock': File
-        // exists`. GIT_OPTIONAL_LOCKS=0 turns off exactly that optional write.
-        // The `rev-parse` / `log` calls sharing this helper never open the
-        // index, so the variable is inert for them. The block itself is owned by
-        // src/read-only-git-env.cts and shared with every other read-only seam;
-        // parity across every read-only surface is asserted in
-        // tests/git-optional-locks-parity.test.cjs.
-        env: readOnlyGitEnv(),
-      });
-    } catch {
-      return '';
-    }
-  };
-  // Cheap "is this a git repo" probe that also doubles as the dirty check.
-  const status = run(['status', '--porcelain']);
-  if (status === '' && !run(['rev-parse', '--is-inside-work-tree']).trim()) {
-    return { has_git: false, dirty: false, unpushed: false };
-  }
-  const dirty = status.trim().length > 0;
-  // `git log @{u}..HEAD` lists commits on this branch not on its upstream.
-  // Non-empty ⇒ unpushed. Errors (no upstream, detached HEAD) ⇒ not unpushed.
-  const unpushed = run(['log', '@{u}..HEAD', '--oneline']).trim().length > 0;
-  return { has_git: true, dirty, unpushed };
+  // `fossil changes` is the "is this a checkout" probe and the dirty check in one.
+  const clean = vcsIsClean(cwd);
+  if (!clean.ok) return { has_git: false, dirty: false, unpushed: false };
+  // Artifacts the remote has not received yet; no remote (or an error) ⇒ not unpushed.
+  const unpushed = vcsHasUnpushed(cwd);
+  return { has_git: true, dirty: !clean.value, unpushed: unpushed.ok && unpushed.value };
 }
 
 /** Phase identity from a STATE.md scalar or body `Phase:` value, honoring custom naming when a context is supplied. */
@@ -450,7 +424,7 @@ export function detectSignals(ctx: ProjectContext, now: () => number = Date.now)
   const paths = planningPaths(ctx);
   const hasPlanning = fs.existsSync(paths.planning);
   const hasRoadmap = fs.existsSync(paths.roadmap);
-  const git = readGitSignals(ctx);
+  const git = readVcsSignals(ctx);
   // #6431: `/gsd-pause-work` never writes `paused_at`; what it writes is a handoff file in the ROOT `.planning/` (whatever scope
   // the human-readable `.continue-here.md` lands in, and under a workstream too), and `/gsd-resume-work` consumes it. A handoff
   // IS the recorded pause, so it classifies as paused alongside the STATE.md field, and a resume routes forward again.

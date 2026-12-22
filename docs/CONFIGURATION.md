@@ -2,7 +2,7 @@
 
 Complete schema reference for `.planning/config.json`. For setup walkthroughs and task-oriented guides see the [docs index](README.md).
 
-> Full configuration schema, workflow toggles, model profiles, and git branching options. For feature context, see [Feature Reference](FEATURES.md).
+> Full configuration schema, workflow toggles, model profiles, Fossil branching (`vcs.*`), planning store and ticket options. For feature context, see [Feature Reference](FEATURES.md).
 
 ---
 
@@ -12,7 +12,7 @@ GSD stores project settings in `.planning/config.json`. Created during `/gsd-new
 
 ### Full Schema
 
-The block below is a reference sample with default values. It is not the file `/gsd-new-project` writes: for example it shows `git.commit_timeout_ms`, which that command leaves out, so the default `30000` applies until you set the key.
+The block below is a reference sample with default values. It is not the file `/gsd-new-project` writes: for example it shows `vcs.commit_timeout_ms`, which that command leaves out, so the default `30000` applies until you set the key. It leaves out `planning.store`, which has no default value: `/gsd-new-project` writes `"wiki"` in a Fossil checkout (see [Planning Settings](#planning-settings)).
 
 ```json
 {
@@ -104,7 +104,7 @@ The block below is a reference sample with default values. It is not the file `/
     "max_concurrent_agents": 3,
     "min_plans_for_parallel": 2
   },
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "create_tag": true,
     "commit_timeout_ms": 30000,
@@ -112,6 +112,12 @@ The block below is a reference sample with default values. It is not the file `/
     "phase_branch_template": "gsd/phase-{phase}-{slug}",
     "milestone_branch_template": "gsd/{milestone}-{slug}",
     "quick_branch_template": null
+  },
+  "tickets": {
+    "agent_assignee": "clanker",
+    "extra_assignees": [],
+    "external_categories": ["bug", "chore", "ops", "support", "research"],
+    "auto_create": ["phase", "plan", "uat-gap", "todo", "backlog"]
   },
   "gates": {
     "execute_next_plan": true,
@@ -162,7 +168,7 @@ replaced your entire configuration with built-in defaults, and nothing said so (
 
 The warning is printed once per file per run, so a repeated command will not spam it.
 
-A section that is present but is not an object (for example, `"git": null`) is an explicit inheritance barrier, not a silent fall back to defaults; the full rules are in [Config section null semantics](reference/config-null-semantics.md).
+A section that is present but is not an object (for example, `"vcs": null`) is an explicit inheritance barrier, not a silent fall back to defaults; the full rules are in [Config section null semantics](reference/config-null-semantics.md).
 
 **If you see this warning:** your config was not applied. Validate the file, for example with
 `node -e "JSON.parse(require('fs').readFileSync('.planning/config.json','utf8'))"`, then re-run.
@@ -214,7 +220,7 @@ A section that is present but is not an object (for example, `"git": null`) is a
 | `serply_search` | boolean | `true`/`false` | auto-detected | Override auto-detection of Serply search availability. When unset, GSD checks for `SERPLY_API_KEY` env var or `$GSD_HOME/.gsd/serply_api_key` file. Off unless a key is present or you set it to `true`, so nothing is sent to Serply by default. Research calls go through the Serply MCP server registered as `serply` (`mcp__serply__google_search`; [setup](https://github.com/serply-inc/mcp)) |
 | `keenable_search` | boolean | `true`/`false` | auto-detected | Override auto-detection of Keenable search availability. When unset, GSD checks for `KEENABLE_API_KEY` env var or `$GSD_HOME/.gsd/keenable_api_key` file. Off by default otherwise, so nothing is sent to Keenable unless a key is present or you set it to `true`. Research calls go through the Keenable MCP server registered as `keenable` ([setup](https://docs.keenable.ai/mcp-server.md)). Keyed and keyless requests are both logged under Keenable's default policy; only Enterprise zero data retention differs ([data privacy](https://docs.keenable.ai/data-privacy)) |
 | `webrouter_search` | boolean | `true`/`false` | `false` | Turn on WebRouter as a web-discovery provider. WebRouter needs no API key, so there is nothing to auto-detect: it stays off, and nothing is sent to it, until you set it to `true`. Research calls go through the WebRouter MCP server registered as `webrouter` (`mcp__webrouter__search`; [setup](https://docs.webrouter.net/mcp-server)). Once on, research query text goes to the server and on to a search backend: with no keys, its keyless backends (Nimble's keyless tier, or the keyless You.com, Exa and Parallel MCP endpoints); with provider keys in the server's own environment, those providers, which bill the calls |
-| `commit_docs` | boolean | `true`/`false` | `true` | Whether `.planning/` files are committed to git. The flat form of `planning.commit_docs`: an explicit flat `commit_docs` in the effective config applies even when `planning` is `null`. Treated as `false` when `.planning/` is in `.gitignore`. |
+| `commit_docs` | boolean | `true`/`false` | `true` | Whether `.planning/` files are committed to the Fossil repository. The flat form of `planning.commit_docs`: an explicit flat `commit_docs` in the effective config applies even when `planning` is `null`. Treated as `false` when `.planning/` matches the checkout's Fossil `ignore-glob` (see [Auto-Detection](#auto-detection)). |
 | `resolve_model_ids` | string | `omit` | (unset) | `omit` keeps GSD from resolving Claude-tier model IDs, so a Claude session sharing a machine with a defaults file written for another runtime does not pick up that runtime's models. The installer sets it to `omit` in `~/.gsd/defaults.json` when GSD is installed for a non-Claude runtime; see [Non-Claude runtimes](#non-claude-runtimes-codex-opencode-antigravity-cli-kilo). |
 | `search_gitignored` | boolean | `true`/`false` | `false` | Legacy top-level alias for `planning.search_gitignored`. Prefer the namespaced form; this alias is accepted for backward compatibility |
 
@@ -463,16 +469,16 @@ All workflow toggles follow the **absent = enabled** pattern. If a key is missin
 | `workflow.max_discuss_passes` | number | `3` | Maximum number of question rounds in discuss-phase before the workflow stops asking. Useful in headless/auto mode to prevent infinite discussion loops. |
 | `workflow.skip_discuss` | boolean | `false` | When `true`, `/gsd-autonomous` bypasses the discuss-phase entirely, writing minimal CONTEXT.md from the ROADMAP phase goal. Useful for projects where developer preferences are fully captured in PROJECT.md/REQUIREMENTS.md. Added in v1.28 |
 | `workflow.text_mode` | boolean | `false` | Replaces AskUserQuestion TUI menus with plain-text numbered lists. Required for Claude Code remote sessions (`/rc` mode) where TUI menus don't render. Can also be set per-session with `--text` flag on discuss-phase. Added in v1.28 |
-| `workflow.use_worktrees` | boolean | `true` | When `false`, disables git worktree isolation for parallel execution. Users who prefer sequential execution or whose environment does not support worktrees can disable this. Added in v1.31. **Branch-divergence note:** when your branch has diverged from `origin/HEAD`, GSD auto-degrades to sequential and prints a warning. See [`worktree.baseRef`](#worktree-settings) to restore parallel execution on a diverged branch. **Per-runtime note:** whether this key can be honored depends on the runtime's declared `dispatch.isolation` capability, not on its name (#2584). Runtimes whose own harness isolates each executor (**Claude Code**, **Cursor**) run parallel worktrees natively; runtimes exposing a headless exec with an explicit working directory (**Codex**, **OpenCode**, **Kimi**, **Kimi Code**) get worktrees GSD itself creates and merges — where a dispatch site can only drive the harness model, those hosts degrade to sequential with a warning rather than aborting. Every other runtime declares no isolation primitive, and forcing `use_worktrees: true` there still fails closed before any executor dispatch. `/gsd-health` reports such a value as warning `W025` (#2486). **Default on a non-Claude install:** if a worktree-capable non-Claude host is not isolating as described above, check whether the install stamped this key's default to `false` and set an explicit `use_worktrees: true`. See [Executor isolation per runtime](#executor-isolation-per-runtime). |
-| `workflow.agent_hint_routing` | boolean | `true` | Per-plan specialist executor routing (#1689). When `true`, a plan whose `agent_hint:` frontmatter names a subagent that resolves on the active runtime is dispatched to that specialist instead of `gsd-executor`. Default `true` — a no-op for plans without `agent_hint:`, so existing dispatch is unchanged. Set `false` to disable. A routed specialist is recorded as the plan's executor and its dispatch is guarded for worktree isolation exactly like `gsd-executor`; its model is `model_overrides["<hint>"]` or else `gsd-executor`'s; GSD role names other than `gsd-executor` are refused. Asked as the **Executor** question by `/gsd-new-project` (after the AI Models questions, interactive and `--auto`; `config-new-project` writes the answer, else the saved `~/.gsd/defaults.json` value, else `true`) and `/gsd-settings` (Execution section). See [How to choose which executors run your plans](how-to/choose-the-executor-policy.md), [PLAN.md `agent_hint`](reference/plan-md.md#per-plan-executor-routing) and [How to route a plan to a specialist executor](how-to/route-a-plan-to-a-specialist-executor.md). |
+| `workflow.use_worktrees` | boolean | `true` | When `true`, parallel executors each run in their own Fossil checkout that GSD creates (`gsd-tools checkout create`: a `gsd/<phase>-<plan>` branch plus a `fossil open` of the same repository file). When `false`, no checkouts are created and plans run sequentially in the main checkout. The key keeps its git-era name. Added in v1.31. **Base note:** before a wave GSD runs `gsd-tools checkout base-check`; when the main checkout is not on the tip of the branch the wave merges into, or the base cannot be resolved, the wave runs sequentially and GSD prints a warning. **Per-runtime note:** whether this key can be honored depends on the runtime's declared `dispatch.isolation` capability, not on its name (#2584). On **Claude Code** and **Cursor** (`harness-worktree`) GSD creates the checkout and dispatches the subagent into it without the harness's own `isolation` parameter, which only works for git; on **Codex**, **OpenCode**, **Kimi** and **Kimi Code** (`orchestrator-worktree`) GSD creates the checkout and process-spawns the executor into it. Every other runtime declares no isolation primitive, and forcing `use_worktrees: true` there still fails closed before any executor dispatch. `/gsd-health` reports such a value as warning `W025` (#2486). **Default on a non-Claude install:** if a checkout-capable non-Claude host is not isolating as described above, check whether the install stamped this key's default to `false` and set an explicit `use_worktrees: true`. See [Executor isolation per runtime](#executor-isolation-per-runtime). |
+| `workflow.agent_hint_routing` | boolean | `true` | Per-plan specialist executor routing (#1689). When `true`, a plan whose `agent_hint:` frontmatter names a subagent that resolves on the active runtime is dispatched to that specialist instead of `gsd-executor`. Default `true` — a no-op for plans without `agent_hint:`, so existing dispatch is unchanged. Set `false` to disable. A routed specialist is recorded as the plan's executor and its dispatch is guarded for checkout isolation exactly like `gsd-executor`; its model is `model_overrides["<hint>"]` or else `gsd-executor`'s; GSD role names other than `gsd-executor` are refused. Asked as the **Executor** question by `/gsd-new-project` (after the AI Models questions, interactive and `--auto`; `config-new-project` writes the answer, else the saved `~/.gsd/defaults.json` value, else `true`) and `/gsd-settings` (Execution section). See [How to choose which executors run your plans](how-to/choose-the-executor-policy.md), [PLAN.md `agent_hint`](reference/plan-md.md#per-plan-executor-routing) and [How to route a plan to a specialist executor](how-to/route-a-plan-to-a-specialist-executor.md). |
 | `workflow.cross_runtime_execution` | boolean | `false` | Opt-in gate for dispatching a plan that declares `executor_runtime:` to a foreign runtime's CLI ([ADR-3711](adr/3711-cross-runtime-plan-execution.md), #3711). Off by default because it spends a second vendor's subscription and runs outside the host's hook layer. Read by `dispatch-isolation` (see [Run a plan on another runtime](how-to/run-a-plan-on-another-runtime.md)); only the boolean `true` enables it. Plan validation (`verify plan-structure`) does not depend on it. |
 | `execute.models.<runtime>` | string | (target default) | Model id passed to a foreign executor of `<runtime>` (a segment of letters, digits, `_` and `-`). Resolved from the target runtime's own entry, never from the host's model configuration. Read by `dispatch-isolation` for a plan that declares `executor_runtime`; passed only when the target descriptor declares a model flag. |
 | `workflow.compact_content` | boolean | `false` | Compact content mode (#4139, [ADR-4139](adr/4139-compact-content-seam.md)). Per-project boolean selecting the terser form of GSD's own shipped prompt content (workflows, templates, agent-skill payloads). Mechanisms, the six branching workflows, the measured benchmarks and discovery are in [Compact content mode](reference/compact-content-mode.md); the stream rules are in [`compact-content-gate.md`](../gsd-core/references/compact-content-gate.md). |
-| `workflow.worktree_skip_hooks` | boolean | `false` | When `true`, executor agents in worktree mode pass `--no-verify` (skipping pre-commit hooks) and post-wave hook validation runs against the merged result instead. Opt-in escape hatch for projects whose hooks cannot run in agent worktrees. Default `false` runs hooks on every commit (#2924). |
+| `workflow.worktree_skip_hooks` | boolean | `false` | When `true`, executor agents in their own checkouts pass `--no-verify` to `gsd-tools vcs commit` (skipping the repository's before-commit hooks) and post-wave hook validation runs once in the main checkout against the merged result instead. Opt-in escape hatch for projects whose hooks cannot run in executor checkouts. Default `false` runs the hooks on every commit (#2924). The key keeps its git-era name. |
 | `workflow.code_review` | boolean | `true` | Enable `/gsd-code-review` and `/gsd-code-review --fix` commands. When `false`, the commands exit with a configuration gate message. Added in v1.34 |
 | `workflow.code_review_point` | string | `execute:post` | Loop point at which the code-review capability's step registers: `execute:post` reviews once, after every wave in a phase has landed (default — unchanged behavior); `execute:wave:post` reviews once per completed wave instead, scoped to what changed since the phase's prior review (the whole phase's diff on the first wave, each subsequent wave's own diff thereafter). Manual `/gsd-code-review <phase>` invocation is unaffected by this key — it is gated by `workflow.code_review` alone and runs regardless of which point is configured. `/gsd-autonomous` and `/gsd-quick` have no wave granularity of their own, so setting this to `execute:wave:post` means code review does not run automatically inside those two flows (consistent with how every other `execute:wave:post`-only capability already behaves for them). Added in #3661 |
 | `workflow.code_review_depth` | string | `standard` | Default review depth for `/gsd-code-review`: `quick` (pattern-matching only), `standard` (per-file analysis), or `deep` (cross-file with import graphs). Can be overridden per-run with `--depth=`. Added in v1.34 |
-| `workflow.code_review_depth_overrides` | array | `[]` | Ordered list of `{ paths: string[], depth }` rules that escalate `/gsd-code-review` depth for specific directories, e.g. `[{ "paths": ["src/auth"], "depth": "deep" }]`. Each rule's `paths` are matched against the review's changed-file set by whole-segment directory-path prefix (`src/auth` matches `src/auth/token.ts`, never `src/authfoo/x.ts` or `docs/src/auth/x.ts`); matching is case-sensitive, following git. Glob syntax (`*`, `?`) is a configuration error, not sugar for a prefix. One matched file escalates the entire review — depth is not applied per file. Resolution order: `--depth=` flag → strongest matching rule → `workflow.code_review_depth` → `standard`; a matching rule wins even when its tier is weaker than the global default. A malformed rule (bad `depth`, glob syntax, absolute path, `..` segment, empty path, non-array `overrides`, non-object rule, malformed `paths`) is a configuration error and the review halts rather than falling back silently. The resolved depth and the matching rule are printed in the review output. Added in #2554 |
+| `workflow.code_review_depth_overrides` | array | `[]` | Ordered list of `{ paths: string[], depth }` rules that escalate `/gsd-code-review` depth for specific directories, e.g. `[{ "paths": ["src/auth"], "depth": "deep" }]`. Each rule's `paths` are matched against the review's changed-file set by whole-segment directory-path prefix (`src/auth` matches `src/auth/token.ts`, never `src/authfoo/x.ts` or `docs/src/auth/x.ts`); matching is case-sensitive. Glob syntax (`*`, `?`) is a configuration error, not sugar for a prefix. One matched file escalates the entire review — depth is not applied per file. Resolution order: `--depth=` flag → strongest matching rule → `workflow.code_review_depth` → `standard`; a matching rule wins even when its tier is weaker than the global default. A malformed rule (bad `depth`, glob syntax, absolute path, `..` segment, empty path, non-array `overrides`, non-object rule, malformed `paths`) is a configuration error and the review halts rather than falling back silently. The resolved depth and the matching rule are printed in the review output. Added in #2554 |
 | `workflow.plan_bounce` | boolean | `false` | Run external validation script against generated plans. When enabled, the plan-phase orchestrator pipes each PLAN.md through the script specified by `plan_bounce_script` and blocks on non-zero exit. Added in v1.36 |
 | `workflow.plan_bounce_script` | string | (none) | Path to the external script invoked for plan bounce validation. Receives the PLAN.md path as its first argument. Required when `plan_bounce` is `true`. Added in v1.36 |
 | `workflow.plan_bounce_passes` | number | `2` | Number of sequential bounce passes to run. Each pass feeds the previous pass's output back into the validator. Higher values increase rigor at the cost of latency. Added in v1.36 |
@@ -489,7 +495,7 @@ All workflow toggles follow the **absent = enabled** pattern. If a key is missin
 | `workflow.cross_ai_command` | string | (none) | Shell command template for cross-AI execution. Receives the phase prompt via stdin. Must produce SUMMARY.md-compatible output. Required when `cross_ai_execution` is `true`. Added in v1.36 |
 | `workflow.cross_ai_timeout` | number | `300` | Timeout in seconds for cross-AI execution commands. Prevents runaway external processes. Added in v1.36 |
 | `workflow.test_gate_timeout` | number | `600` | Wall-clock timeout (seconds) for a verification test gate; a watch-mode runner (vitest/jest) that never exits is aborted after this budget instead of hanging the orchestrator (#1857) |
-| `workflow.post_merge_gate` | enum | `always` | When `/gsd-execute-phase` runs the post-merge build and test gate (#5822): `always` or `on_merge`. `always` runs it after every wave. `on_merge` skips it, together with the dependency install that runs before its build (#6511), when `workflow.use_worktrees` reads `false` (serial mode, where a wave merges no worktree branch) and `HEAD^2` does not resolve, and prints a line naming the reason. The check reads `workflow.use_worktrees` the way `/gsd-execute-phase` does, so on a runtime installed without worktree isolation an absent key reads `false`. It does not read `ISOLATION`, the isolation mode `/gsd-execute-phase` resolves for a run: with `workflow.use_worktrees` on, `on_merge` runs the gate as `always` does, including a run whose isolation falls back to `none`. Both keys are read when the gate runs, so change `workflow.use_worktrees` between phases, not during one |
+| `workflow.post_merge_gate` | enum | `always` | When `/gsd-execute-phase` runs the post-merge build and test gate (#5822): `always` or `on_merge`. `always` runs it after every wave. `on_merge` skips it, together with the dependency install that runs before its build (#6511), when `workflow.use_worktrees` reads `false` (serial mode, where a wave merges no executor branch) and the current check-in is not a merge (`fossil info current` shows no `merged-from:` line), and prints a line naming the reason. The check reads `workflow.use_worktrees` the way `/gsd-execute-phase` does, so on a runtime installed without worktree isolation an absent key reads `false`. It does not read `ISOLATION`, the isolation mode `/gsd-execute-phase` resolves for a run: with `workflow.use_worktrees` on, `on_merge` runs the gate as `always` does, including a run whose isolation falls back to `none`. Both keys are read when the gate runs, so change `workflow.use_worktrees` between phases, not during one |
 | `workflow.ai_integration_phase` | boolean | `true` | Enable the `/gsd-ai-integration-phase` command. When `false`, the command exits with a configuration gate message |
 | `workflow.api_coverage_gate` | boolean | `true` | Require an explicit API-coverage decision before a phase that integrates an external API/SDK/service can seal. At `plan:pre` the planner is prompted to produce a `COVERAGE.md` matrix (full coverage by default, every opt-out reasoned); at `verify:pre` a blocking gate fails the seal unless the matrix is complete. Independent of `ai_integration_phase` (#1562). A phase whose scope cannot be established at all (no plan body and no roadmap section) is held rather than passed, reporting `scope_unavailable` — see [Resolve a skipped capability probe](how-to/resolve-a-skipped-capability-probe.md) (#3909) |
 | `workflow.auto_prune_state` | boolean | `false` | When `true`, automatically prune stale entries from STATE.md at phase boundaries instead of prompting |
@@ -504,30 +510,35 @@ All workflow toggles follow the **absent = enabled** pattern. If a key is missin
 | `workflow.drift_threshold` | number | `3` | Minimum number of drift elements before the codebase-drift gate takes action: new structural elements (new directories, barrel exports, migrations, route modules) plus modified and deleted files inside directories the codebase map already describes. The gate runs at two points: `plan:pre` (before `/gsd-plan-phase` plans — **non-blocking, warn-only**, so plans are authored against a fresh STRUCTURE.md) and `execute:wave:post` (after `/gsd-execute-phase` — honors `workflow.drift_action`). See [#2003](https://github.com/open-gsd/gsd-core/issues/2003). Added in v1.39 |
 | `workflow.drift_action` | string | `warn` | What to do when `workflow.drift_threshold` is exceeded **at `execute:wave:post`** (after `/gsd-execute-phase`). `warn` prints a message suggesting `/gsd-map-codebase --paths …`; `auto-remap` spawns `gsd-codebase-mapper` scoped to the affected paths. The `plan:pre` pre-check is always warn-only regardless of this setting — it never auto-spawns the mapper at plan entry. Added in v1.39 |
 | `workflow.plan_drift_precheck` | boolean | `true` | Enable the non-blocking codebase-drift pre-check at `plan:pre`, before `/gsd-plan-phase` spawns the planner. Surfaces a stale STRUCTURE.md (drift over `workflow.drift_threshold`) as a warn-only advisory pointing to `/gsd-map-codebase`; never blocks planning, never spawns the mapper. Separate from the `execute:wave:post` gates so autonomous/CI runs can silence the plan-time advisory while keeping execute-time drift detection on. Added in v1.6.0. See [#1592](https://github.com/open-gsd/gsd-core/issues/1592). |
-| `workflow.context_drift_precheck` | boolean | `true` | Enable the non-blocking context-drift pre-check at `plan:pre`, before `/gsd-plan-phase` reuses an existing RESEARCH.md/PATTERNS.md/VALIDATION.md/SPEC.md. Compares each artifact's effective last-changed time (git commit time, falling back to mtime for uncommitted edits) against CONTEXT.md's own; an artifact that predates CONTEXT.md's newest decision was derived from a premise that has since changed. Warn-only by default (see `workflow.context_drift_action`); never blocks planning on its own. See [#3348](https://github.com/open-gsd/gsd-core/issues/3348). |
+| `workflow.context_drift_precheck` | boolean | `true` | Enable the non-blocking context-drift pre-check at `plan:pre`, before `/gsd-plan-phase` reuses an existing RESEARCH.md/PATTERNS.md/VALIDATION.md/SPEC.md. Compares each artifact's effective last-changed time (Fossil check-in time, falling back to mtime for uncommitted edits) against CONTEXT.md's own; an artifact that predates CONTEXT.md's newest decision was derived from a premise that has since changed. Warn-only by default (see `workflow.context_drift_action`); never blocks planning on its own. See [#3348](https://github.com/open-gsd/gsd-core/issues/3348). |
 | `workflow.context_drift_action` | string | `warn` | What to do when the context-drift gate finds a stale upstream artifact. `warn` prints an advisory naming the stale artifacts and how to regenerate them; `block` halts `/gsd-plan-phase` until the artifacts are regenerated or the check is disabled. See [#3348](https://github.com/open-gsd/gsd-core/issues/3348). |
 | `workflow.build_command` | string | (none) | Shell command to build the project in the post-merge build gate (Step A of step 5.6 in execute-phase). When unset, the gate auto-detects: Xcode (`.xcodeproj` present) → `xcodebuild build`, `Makefile` with `build:` target → `make build`, Justfile → `just build`, `Cargo.toml` → `cargo build`, `go.mod` → `go build ./...`, Python → `python -m py_compile`, `package.json` with `build` script → `npm run build`. Runs with a 5-minute timeout; failure increments `WAVE_FAILURE_COUNT`. Added in v1.39 |
 | `workflow.test_command` | string | (none) | Shell command to run the project's test suite in the post-merge test gate (Step B of step 5.6 in execute-phase) and the regression gate. When unset, the gate auto-detects: Xcode (`.xcodeproj` present) → `xcodebuild test`, `Makefile` with `test:` target → `make test`, Justfile → `just test`, `package.json` → `npm test`, `Cargo.toml` → `cargo test`, `go.mod` → `go test ./...`, Python → `python -m pytest`. Runs with a 5-minute timeout; failure increments `WAVE_FAILURE_COUNT`. Added in v1.39 |
 
-## Worktree Settings
+<a id="worktree-settings"></a>
+## Executor Checkout Settings
 
-> **File:** `.claude/settings.local.json` — not `.planning/config.json`. Unlike all other keys in this reference, `worktree.*` settings live in the Claude Code runtime settings file. Fresh installs and upgrades auto-set `worktree.baseRef: "head"` there (no-clobber) when `workflow.use_worktrees` is enabled. The key can also be set via `gsd-tools worktree set-baseref`.
+GSD isolates parallel executors in separate Fossil checkouts of the one repository file. There is nothing to configure beyond `workflow.use_worktrees`: GSD creates each checkout itself with `gsd-tools checkout create` (a `gsd/<phase>-<plan>` branch, opened at `<main-parent>/.gsd-checkouts/<main-basename>/<plan>` with a `.gsd-checkout.json` marker naming the main checkout), merges it back with `gsd-tools checkout merge` under the planning lock, and removes it with `gsd-tools checkout remove` (`fossil close`, then the directory is deleted).
+
+Each checkout is forked from the main checkout's current check-in. Before a wave, `gsd-tools checkout base-check` confirms that check-in is the tip of the branch the wave merges into (the phase or milestone branch under `vcs.branching_strategy`, otherwise the default branch); when it is not, or the answer is indeterminate, the wave runs sequentially with a one-line warning. See [Fix the checkout base-drift warning and the base-mismatch (exit 42) halt](how-to/fix-worktree-base-mismatch.md).
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `worktree.baseRef` | string | (unset) | Controls which ref the worktree-based parallel executor uses as the base when creating new phase/wave worktrees. When unset, the executor bases new worktrees on the repository default branch (`origin/HEAD`); if the current branch has diverged, execute-phase auto-degrades to sequential execution rather than halting (as of v1.4.0). Set to `"head"` to base new worktrees on the local `HEAD` instead — this restores wave-based parallel execution on diverged branches. **Where it applies (#3659/#4588):** honored on runtimes where GSD itself creates the worktrees (Codex, OpenCode, Kimi, Kimi Code) by construction, and on Claude Code by its harness — measured from the project-local, project-shared and user/global layers on macOS, Windows and Linux (#4588). Cursor also declares harness-created worktrees but has not been measured; there the check trusts the setting the same way and the exit-42 guard is the backstop. (#48 had found the harness did not read the setting; that was fixed upstream in claude-code#54940, and until #4588 the base check still assumed it, degrading every wave on an unmerged branch regardless of the setting.) With `"head"` set the pre-dispatch base check trusts it and does not compare, with two exceptions: a supplied `--observed-fork-base` is compared against HEAD instead, and on a harness-created run with no observation a Claude Code `WorktreeCreate` hook in one of those three settings files — or one that does not parse — withholds the trust and the check compares against `origin/HEAD` (#4588). The #4868 prior-worktree observation does not lift that: nothing on a worktree records which creator made it, so one the plain harness left at `HEAD` before the hook was configured would read as evidence for the hook — pass `--observed-fork-base` for a trusted verdict there (#4881). The spawn-time exit-42 guard in each executor remains the observation-based backstop on a host that does not honor the setting. See [Fix the worktree base-mismatch (exit 42) error](how-to/fix-worktree-base-mismatch.md). |
+| `worktree.baseRef` | string | (unset) | **Legacy, no effect.** A Claude Code runtime setting (in `.claude/settings.local.json`, not `.planning/config.json`) that steered the base of git worktrees. GSD now creates every executor checkout itself from the main checkout's current check-in, so the value is not read when checkouts are created or checked. The installer may still write `"head"` there (no-clobber); it is harmless. |
 
 ### Executor isolation per runtime
 
-When `/gsd-execute-phase` runs a wave containing several independent plans, it can execute them concurrently — but only if the runtime can keep each executor isolated. Two executors sharing one checkout race on files, git state, hooks, and `.planning/`. Which runtimes can do this is a **declared capability** (`dispatch.isolation`), not a hardcoded list, so the scheduler behaves the same way for every host that declares the same value.
+When `/gsd-execute-phase` runs a wave containing several independent plans, it can execute them concurrently — but only if the runtime can keep each executor isolated. Two executors sharing one checkout race on files, Fossil state, hooks, and `.planning/`. Which runtimes can do this is a **declared capability** (`dispatch.isolation`), not a hardcoded list, so the scheduler behaves the same way for every host that declares the same value. The capability names predate the Fossil port and were kept.
 
 | Isolation | Runtimes | What happens |
 |---|---|---|
-| `harness-worktree` | `claude`, `cursor` | The runtime's own harness creates and binds a git worktree per executor. GSD passes the host's isolation flag and runs no git itself. |
-| `orchestrator-worktree` | `codex`, `opencode`, `kimi`, `kimi-code` | The runtime has no harness-native isolation, but exposes a headless exec that accepts a working directory. **GSD** creates the worktree, spawns each executor into it, then validates and merges the result. All git operations are performed by GSD, never by the sandboxed executor. |
+| `harness-worktree` | `claude`, `cursor` | GSD creates a Fossil checkout per plan, then dispatches the executor with the host's subagent tool, its working directory pinned to the checkout. The host's own `isolation` parameter is **not** passed: harness isolation only works for git repositories. |
+| `orchestrator-worktree` | `codex`, `opencode`, `kimi`, `kimi-code` | The runtime exposes a headless exec that accepts a working directory. **GSD** creates the checkout, spawns each executor into it, then validates and merges the result. All Fossil operations other than the executor's own task commits are performed by GSD. |
 | `none` | every other runtime | No isolation primitive — plans in a wave run sequentially. Setting `workflow.use_worktrees: true` here fails closed before any executor is dispatched. |
 
 You do not configure this directly: set `workflow.use_worktrees` and GSD negotiates the rest. `use_worktrees: false` forces sequential execution on **every** runtime, including the ones that support isolation. An unknown or undeclared isolation value always degrades to sequential — GSD never guesses its way into an unisolated parallel run.
+
+Inside an executor checkout that has no `.planning/` of its own, `gsd-tools` resolves the main checkout's `.planning/` through the `.gsd-checkout.json` marker, so executors read the same planning tree whichever [planning store](#planning-settings) the project uses.
 
 To see what your current runtime negotiated:
 
@@ -556,7 +567,7 @@ The `code_quality.*` namespace gates optional structural-analysis tooling that a
 |---------|------|---------|-------------|
 | `ship.pr_body_sections` | array of objects | (none) | Extra PR body sections for `/gsd-ship`, appended after the core sections. Each entry's fields are listed below. |
 
-`ship.pr_body_sections` adds additional PR body sections for project-specific PRD/PR body content in `/gsd-ship` without editing `gsd-core/workflows/ship.md`.
+`ship.pr_body_sections` adds additional PR body sections for project-specific PRD/PR body content in `/gsd-ship` without editing `gsd-core/workflows/ship.md`. Fossil has no pull requests: the "PR body" is the ship note, which `/gsd-ship` uses as the comment of the merge check-in into the base branch. The key keeps its git-era name.
 
 For a user guide with onboarding examples and troubleshooting, see [Custom PR Body Sections](ship-pr-body-sections.md).
 
@@ -594,11 +605,20 @@ The following combinations of `mode`, `granularity`, `model_profile`, and workfl
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `planning.commit_docs` | boolean | `true` | Whether `.planning/` files are committed to git |
-| `planning.pr_strict` | boolean | `false` | Filter mode for [`/gsd-pr-branch`](COMMANDS.md#gsd-pr-branch). `false` — the generated PR branch keeps structural planning state (`STATE.md`, `ROADMAP.md`, `MILESTONES.md`, `PROJECT.md`, `REQUIREMENTS.md`, `milestones/**`) and drops the transient subdirectories. `true` — every `.planning/` path is dropped, structural files included, and a commit is carried over only when it touches at least one file outside `.planning/`. Applies to the root repository's PR branch only; `planning.sub_repos` companion branches are unaffected |
-| `planning.search_gitignored` | boolean | `false` | Add `--no-ignore` to broad searches to include `.planning/` |
-| `planning.sub_repos` | array of strings | `[]` | Paths of nested sub-repos relative to the project root. When set, GSD-aware tooling scopes phase-lookup, path-resolution, and commit operations per sub-repo instead of treating the outer repo as a monorepo |
+| `planning.commit_docs` | boolean | `true` | Whether GSD commits `.planning/` files to the Fossil repository. Resolves to `false` when `.planning/` matches the checkout's `ignore-glob` (see [Auto-Detection](#auto-detection)), which is always the case under the wiki store |
+| `planning.pr_strict` | boolean | `false` | Retired: it selected the filter mode of the retired pr-branch command, which was removed with the Fossil port (ADR-XXXX). No command reads it; the key stays in the schema until it is removed. |
+| `planning.search_gitignored` | boolean | `false` | Add `--no-ignore` to broad `rg` searches so they include `.planning/`. `rg` honors `.gitignore` and `.ignore` files, not Fossil's `ignore-glob`, so this only matters when such a file lists `.planning/` |
+| `planning.store` | string | unset | Where planning docs live: `"wiki"` or `"files"`. See [Planning store](#planning-store-planningstore) below. New Fossil projects get `"wiki"`; existing projects switch with `gsd-tools planning import` |
+| `planning.sub_repos` | array of strings | `[]` | Paths of nested Fossil checkouts relative to the project root. When set, GSD-aware tooling scopes phase-lookup, path-resolution, and commit operations per sub-repo instead of treating the outer checkout as a monorepo |
 | `planning.chunked_parallel` | boolean | `false` | Opt-in concurrent per-plan planners in chunked mode. See [Concurrent per-plan planners in chunked mode](#concurrent-per-plan-planners-in-chunked-mode-3777) below. |
+
+### Planning store (`planning.store`)
+
+- **`"wiki"`**: the Fossil wiki is the source of truth. `.planning/<path>.md` maps to the page `GSD/<path>` (mimetype `text/x-markdown`), and `GSD/Index` is a generated table of contents. `.planning/` is a local mirror that the store activation adds to the repository's local `ignore-glob` (glob `.planning`), so planning docs are not in the checkout's managed files and are never committed. `gsd-tools planning pull` fills the mirror (at session start and resume, and when a workflow starts); the PostToolUse hook `gsd-planning-wiki-sync` pushes each Write or Edit under `.planning/` to its page; `gsd-tools planning push --check` at workflow gates fails when the mirror and the wiki differ; a push is refused (`stale_page`) when the page changed since the last pull. `gsd-tools planning attach --branch <name>` or `--tag <name>` writes a generated `branch/<name>` or `tag/<name>` page that Fossil shows beside the branch or tag. `gsd-tools planning status` reports the state.
+- **`"files"`**: `.planning/` files in the checkout are the source of truth, and `planning.commit_docs` decides whether GSD commits them.
+- **Unset**: `"wiki"` once `planning pull` or `planning import` has written the mirror index (`.planning/.wiki-index.json`), otherwise `"files"`.
+
+`/gsd-new-project` writes `"wiki"` when it runs in a Fossil checkout. An existing project stays on files until `gsd-tools planning import` uploads its `.planning/` tree once and turns the store on (config, mirror index and `ignore-glob`). Import does not stop Fossil managing files that were already committed: run `fossil forget .planning` and commit, or `/gsd-health` reports `W029`. In either store these stay local and are never uploaded: `config.json`, machine-local state (locks, sessions, claims, the active-workstream pointer), dot-files, and the caches under `graphs/`, `intel/`, `sessions/`, `locks/`, `cache/`, `tmp/`, `autopause/`, `checkouts/`, `worktrees/` and `metrics/`. Moving a git project: [Migrating from git to Fossil](migration/git-to-fossil.md).
 
 ### Concurrent per-plan planners in chunked mode (#3777)
 
@@ -610,11 +630,13 @@ When `sub_repos` is set and a CLI is invoked from inside a listed child repo, bo
 
 ### Auto-Detection
 
-If `.planning/` is in `.gitignore`, `commit_docs` is automatically `false` regardless of config.json. This prevents git errors.
+If `.planning/` matches the checkout's Fossil `ignore-glob` (the versioned `.fossil-settings/ignore-glob` file when the project has one, otherwise the repository's local `ignore-glob` setting), `commit_docs` resolves to `false` regardless of config.json. A `.gitignore` file has no effect. The skip reason keeps its git-era name, `skipped_gitignored`. Under the wiki store the mirror's `.planning` glob makes this always true.
 
-#### Caveat: `.gitignore` does not affect files git already tracks
+To ignore `.planning/` yourself, run `gsd-tools vcs ignore-local .planning`, which appends the glob to the repository's local `ignore-glob` setting. It refuses when the project versions `.fossil-settings/ignore-glob`, because that file overrides the setting; add the glob there instead and commit it.
 
-Adding `.planning/` to `.gitignore` does not untrack files already committed, so `/gsd-health` reports the contradiction as `W029`; GSD never untracks files for you. The fix and the force-add exception are in [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md#3-untrack-what-git-is-already-tracking).
+#### Caveat: `ignore-glob` does not affect files Fossil already manages
+
+Adding `.planning` to the `ignore-glob` does not stop Fossil managing files already committed, so `/gsd-health` reports the contradiction as `W029`; GSD never forgets files for you. Run `fossil forget .planning` (the files stay on disk) and commit. The details and the force-add exception are in [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md#3-stop-fossil-managing-files-it-already-tracks).
 
 ### Per-Phase Override (`phase_commit_docs`)
 
@@ -646,7 +668,7 @@ the committed `--files` and `--files-removed` paths:
 
 1. `phase_commit_docs.<phase-id>` for the phase being committed
 2. explicit `commit_docs` / `planning.commit_docs` in config.json
-3. `.gitignore` auto-detect (see [Auto-Detection](#auto-detection) above)
+3. Fossil `ignore-glob` auto-detect (see [Auto-Detection](#auto-detection) above)
 4. the manifest default (`true`)
 
 A per-phase value must be a real boolean — `"true"` (string), `1`, or `null` are never coerced and
@@ -675,37 +697,44 @@ for a worked example.
 | `hooks.context_warnings` | boolean | `true` | Show context window usage warnings via context monitor hook |
 | `hooks.context_warning_threshold` | number | `35` | Percent of context window REMAINING at or below which the monitor emits CONTEXT WARNING. Must be greater than 0 and at most 100, and strictly greater than `hooks.context_critical_threshold` — `config-set` refuses 0, which no critical value can pair with. An out-of-domain value falls back **per key**; both keys revert to their defaults only when the RESOLVED pair violates `critical < warning`. Read from the root project config — a workstream-scoped `config-set` does not reach this hook. Inert on a runtime with no context-monitor hook installed, Codex among them (#2586); see [How to tune the context monitor's fire-points](how-to/tune-the-context-monitor.md) (#4285) |
 | `hooks.context_critical_threshold` | number | `25` | Percent of context window REMAINING at or below which the monitor escalates to CONTEXT CRITICAL. Must be at least 0 and less than 100, and strictly less than `hooks.context_warning_threshold` — `config-set` refuses 100, which no warning value can pair with. Setting only one of the pair is checked against the other's default, so tune both when moving either past the other. Same root-config scope, and the same installed-monitor prerequisite, as the key above (#4285) |
-| `hooks.workflow_guard` | boolean | `false` | Warn when file edits happen outside GSD workflow context (advises using `/gsd-quick` or `/gsd-fast`). When enabled, the hook's one hard block — `git add -f` on `agent-*`/`worktree-agent-*` branches — also fails closed on internal error (see `docs/explanation/security-model.md`, #3504) |
-| `hooks.community` | boolean | `false` | Enable the opt-in community hooks: `gsd-session-state.sh` (injects the head of `STATE.md` at session start), `gsd-validate-commit.sh` (blocks a `git commit` whose message is not a Conventional Commit) and `gsd-phase-boundary.sh` (reminds the agent when a `.planning/` file is written outside the normal workflow). Each is a no-op unless this key is `true` in `.planning/config.json` |
+| `hooks.workflow_guard` | boolean | `false` | Warn when file edits happen outside GSD workflow context (advises using `/gsd-quick` or `/gsd-fast`). When enabled, the hook's one hard block — `fossil add --force` (or `--ignore`, which overrides the `ignore-glob`) inside a GSD executor checkout, recognized by its `.gsd-checkout.json` marker — also fails closed on internal error (see `docs/explanation/security-model.md`, #3504) |
+| `hooks.community` | boolean | `false` | Enable the opt-in community hooks: `gsd-session-state.sh` (injects the head of `STATE.md` at session start), `gsd-validate-commit.sh` (blocks a `fossil commit`, or `fossil ci` or another unique prefix, whose `-m` message is not a Conventional Commit) and `gsd-phase-boundary.sh` (reminds the agent when a `.planning/` file is written outside the normal workflow). Each is a no-op unless this key is `true` in `.planning/config.json` |
 | `hooks.commit_types` | array of strings | `[]` | Extra commit types accepted by `gsd-validate-commit.sh` (active when `hooks.community` is `true`), added to the ten built-in types `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, never replacing them. An entry must match `^[a-z][a-z0-9-]*$`; a non-string or non-conforming entry is dropped, and a value that is not an array is ignored |
-| `hooks.secret_read_exempt` | array of strings | `[]` | Repo-relative paths of files the secret-read guard (`gsd-secret-read-guard.js`) lets agents read even though their names match a protected pattern — for example a committed placeholder template named `.env.production`. An exemption takes effect only while the file is committed in `HEAD` as a regular file and is a regular file (not a symlink) in the working tree; an untracked, staged-only or symlinked file stays blocked. Paths are exact: no globs, no absolute paths, no `..`; backslashes are read as `/` and a leading `./` is dropped. `config-set` refuses any other value. Read and Grep (`path`) resolve a relative path against the session directory; in Bash the file must be named by its absolute path, because a relative name can mean a different file after `cd` or inside `find -name`, and only when every command in the line is one of `cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `wc`, `diff`, `cmp`, `sort`, `uniq`, `cut`, `nl` or `od` (any other command, or a `$( )` / backtick body, withdraws the exemption for the whole line). A file inside a submodule cannot be exempted. A Grep `glob` is not widened. Read from the root project `.planning/config.json`. An unconfigured project blocks exactly as before. See [Let agents read a committed env template](how-to/let-agents-read-a-committed-env-template.md) (#4432) |
+| `hooks.secret_read_exempt` | array of strings | `[]` | Repo-relative paths of files the secret-read guard (`gsd-secret-read-guard.js`) lets agents read even though their names match a protected pattern — for example a committed placeholder template named `.env.production`. An exemption takes effect only while the file is committed, as a regular file, in the version the Fossil checkout is on (read from the checkout database, no process started) and is a regular file (not a symlink) in the working tree; an unmanaged, added-but-not-committed or symlinked file stays blocked. Paths are exact: no globs, no absolute paths, no `..`; backslashes are read as `/` and a leading `./` is dropped. `config-set` refuses any other value. Read and Grep (`path`) resolve a relative path against the session directory; in Bash the file must be named by its absolute path, because a relative name can mean a different file after `cd` or inside `find -name`, and only when every command in the line is one of `cat`, `head`, `tail`, `grep`, `egrep`, `fgrep`, `rg`, `wc`, `diff`, `cmp`, `sort`, `uniq`, `cut`, `nl` or `od` (any other command, or a `$( )` / backtick body, withdraws the exemption for the whole line). A file inside a nested Fossil checkout cannot be exempted. A Grep `glob` is not widened. Read from the root project `.planning/config.json`. An unconfigured project blocks exactly as before. See [Let agents read a committed env template](how-to/let-agents-read-a-committed-env-template.md) (#4432) |
 | `statusline.show_last_command` | boolean | `false` | Append `last: /<cmd>` suffix to the statusline showing the most recently invoked slash command. Opt-in; reads the active session transcript to extract the latest `<command-name>` tag (closes #2538) |
 | `statusline.context_position` | string | `"end"` | Position of the context-window meter. `"end"` (default) renders at line tail; `"front"` renders immediately after the model name so the meter stays visible in narrow terminals. Closes #2937 |
 | `statusline.show_context_tokens` | boolean | `false` | Append the absolute token count (e.g. `(156k)`) after the context meter's percentage. Sums input, cache-creation, cache-read, and output tokens from the hook payload — a broader basis than the meter's percentage (which excludes output tokens), so the two figures can diverge slightly. Opt-in; the meter is unchanged when the flag is absent |
 | `statusline.state_format` | string | `"full"` | Format of the GSD-state segment. `"full"` (default) is the existing rendering with milestone name and progress bar. `"compact"` renders `<version> · P<phase>/<total> · <status>` (e.g. `v1.12 · P7/12 · executing`) — drops the milestone name and bar, and collapses narrative statuses to the canonical keyword set from `normalizeStateStatus()` (`paused` — the canonical stuck state — renders uppercase as `PAUSED`) |
-| `statusline.show_git` | boolean | `false` | Append a git segment after the directory: current branch plus compact work-state markers (`+staged` `~unstaged` `?untracked` `↑ahead` `↓behind`, or `✓` when clean and in sync). One `git status --porcelain=v2` call per render; the segment is absent outside a git repo or when git is unavailable |
-| `statusline.show_state_freshness` | boolean | `false` | Append `state ~N commits back` to the GSD-state segment when STATE.md carries a `state_head` stamp and the codebase has moved at least 20 commits past it (the same advisory threshold `/gsd-health`'s W024 uses). Exactly one `git rev-list` call per render, and only when enabled and a stamp is present; the marker is absent below the threshold, outside a git repo, when the project root does not own its `.git`, and in `planning.sub_repos` workspaces |
+| `statusline.show_git` | boolean | `false` | Append a checkout segment after the directory: the Fossil branch plus compact work-state markers (`+N` changes scheduled with `fossil add`/`rm`/`mv`, `~N` edited or otherwise changed managed files, `?N` unmanaged files, or `✓` when clean). Fossil has no staging area and no upstream-tracking branch, so there are no staged or ahead/behind markers. The branch is read from the checkout and repository databases with no process started, and the changes come from one `fossil changes --differ` call per render, bounded at 1.5 s; the segment is absent outside a checkout, without `fossil`, or on timeout. The key keeps its git-era name |
+| `statusline.show_state_freshness` | boolean | `false` | Append `state ~N commits back` to the GSD-state segment when STATE.md carries a `state_head` stamp and the checkout has moved at least 20 check-ins past it (the same advisory threshold `/gsd-health`'s W024 uses). Exactly one bounded `fossil sql` call per render, and only when enabled and a stamp is present; the marker is absent below the threshold, outside a checkout, when the project root does not hold its own checkout database (`.fslckout`, or `_FOSSIL_` on Windows), when the stamp is not an ancestor of the current check-in, and in `planning.sub_repos` workspaces |
 
 The prompt injection guard hook (`gsd-prompt-guard.js`) is always active and cannot be disabled — it's a security feature, not a workflow toggle.
 
 ### Private Planning Setup
 
-When `planning.commit_docs` is `false` and `.planning/` is listed in `.gitignore`, GSD treats planning artifacts as local-only. `planning.search_gitignored: true` ensures broad searches still include the `.planning/` directory in this configuration. See [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md) for the full setup, including untracking files git is already tracking.
+There are two ways to keep planning docs out of the checkout's committed files:
 
-#### Two ways to keep planning private, and what each costs
+- **The wiki store (`planning.store: "wiki"`, recommended).** Planning docs live in the repository's Fossil wiki and `.planning/` is a local mirror excluded by the `ignore-glob`, so the docs never enter a check-in. They still sync with the repository (`fossil sync` carries wiki pages), so this keeps them out of the code history, not out of the repository.
+- **The files store with `planning.commit_docs: false`.** `.planning/` stays on your machine only: add it to the `ignore-glob` (`gsd-tools vcs ignore-local .planning`), and `fossil forget` anything Fossil already manages. `planning.search_gitignored: true` matters only when a `.gitignore` or `.ignore` file hides `.planning/` from `rg`.
 
-`planning.commit_docs: false` keeps `.planning/` out of git entirely, at the cost of parallel executor worktrees and planning history; `planning.pr_strict: true` keeps planning committed locally and filters it at the publication boundary, and is inert when `commit_docs` is `false`. The comparison and setup are in [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md#if-you-need-parallel-executors-use-the-other-posture-instead) and [Publish PRs without planning artifacts](how-to/publish-prs-without-planning-artifacts.md).
+See [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md) for both setups.
 
-### `commit_docs` Pre-Commit Guard (opt-in)
+<a id="two-ways-to-keep-planning-private-and-what-each-costs"></a>
+#### What each costs
 
-`planning.commit_docs: false` only stops GSD's own commit path from committing `.planning/`; a plain `git add -A` and `git commit` still can. `gsd-tools commit-docs-guard enable` writes a `.git/hooks/pre-commit` hook into the current repository that refuses a commit staging `.planning/` files while `commit_docs` resolves to `false` (honoring [`phase_commit_docs`](#per-phase-override-phase_commit_docs)). It is opt-in; no install path wires it.
+The wiki store keeps planning history (every page edit is a wiki version) but shares the docs with anyone who syncs the repository. `commit_docs: false` on the files store keeps the docs private to one machine and gives up their history: `/gsd-undo` and revert paths have nothing to restore. Neither stops parallel executors: an executor checkout with no `.planning/` of its own resolves the main checkout's. (`planning.pr_strict` filtered planning out of PR branches and is retired with the pr-branch command.) The comparison is in [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md#if-you-need-parallel-executors-use-the-other-posture-instead).
+
+<a id="commit_docs-pre-commit-guard-opt-in"></a>
+### `commit_docs` Before-Commit Guard (opt-in)
+
+`planning.commit_docs: false` only stops GSD's own commit path from committing `.planning/`; a plain `fossil commit` with no file list, or one that names `.planning/` files, still can. `gsd-tools commit-docs-guard enable` writes a guard script beside the repository file (`<repository>.gsd-commit-docs-guard.sh`) and registers it as a Fossil `before-commit` hook (`fossil hook`) that refuses a check-in containing `.planning/` files while `commit_docs` resolves to `false` (honoring [`phase_commit_docs`](#per-phase-override-phase_commit_docs)). Hooks belong to the repository, so every checkout of it is covered. It is opt-in; no install path wires it.
 
 ```bash
-gsd-tools commit-docs-guard enable   # write the hook
-gsd-tools commit-docs-guard disable  # remove it
+gsd-tools commit-docs-guard enable   # write the script and register the hook
+gsd-tools commit-docs-guard disable  # unregister the hook and remove the script
 ```
 
-The three refusals (an existing hook you did not get from GSD, `core.hooksPath` set, not a git repository), the marker line and the linked-worktree case are in [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md#pre-commit-guard-hook-optional).
+The two refusals (a script at that path you did not get from GSD, not a Fossil checkout) and the marker line are in [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md#pre-commit-guard-hook-optional).
 
 ---
 
@@ -965,12 +994,12 @@ The modes differ in which source answers knowledge-graph queries and recall: `au
 |---------|------|---------|-------------|
 | `graphify.enabled` | boolean | `false` | Enable the project knowledge graph. When `true`, `/gsd-graphify` builds and queries a graph in `.planning/graphs/`. Added in v1.36. Graphify commands (`graphify status`, `build`, `query`, `diff`) run only when all three conditions hold: the `gsd-graphify-*` skills are installed in the active install profile, they are surfaced on the current runtime (for example in `~/.claude/commands/gsd/`), and this key is `true`. Setting the key alone is not enough; if the commands return `{ disabled: true }`, check `gsd-tools capability state` and re-run the installer |
 | `graphify.build_timeout` | number (seconds) | `300` | Maximum seconds allowed for a `/gsd-graphify build` run before it aborts. Added in v1.36 |
-| `graphify.auto_update` | boolean | `false` | **Opt-in (issue #3347).** When `true` (and `graphify.enabled` is also `true`), the bundled PostToolUse hook `hooks/gsd-graphify-update.sh` auto-rebuilds the project knowledge graph in a detached background process after `git commit/merge/pull/rebase --continue/cherry-pick` or an unflagged `query commit` through `gsd_run`, `gsd-tools`, or `gsd-tools.cjs` on the default branch (`git.base_branch` override, else `main`/`master`/`trunk`). Global-flag forms such as `gsd_run --cwd <path> query commit` are intentionally excluded because the hook cannot resolve their target checkout (#5935). The hook returns instantly; the rebuild updates `.planning/graphs/{graph.json,graph.html,GRAPH_REPORT.md}` and writes `.planning/graphs/.last-build-status.json` (`{ts, status: "running"\|"ok"\|"failed", exit_code, duration_ms, head_at_build}`). PID-locked, CI-aware (`$CI` env suppresses), bails silently if `graphify` is not on `PATH`. Default `false` so existing behaviour is unchanged after upgrade. |
+| `graphify.auto_update` | boolean | `false` | **Opt-in (issue #3347).** When `true` (and `graphify.enabled` is also `true`), the bundled PostToolUse hook `hooks/gsd-graphify-update.sh` auto-rebuilds the project knowledge graph in a detached background process after a Fossil command that moves the checkout (`fossil commit`/`ci` or `fossil update`/`up`/`checkout`/`co`; `merge` and `pull` change nothing until the commit or update that follows) or an unflagged `query commit` through `gsd_run`, `gsd-tools`, or `gsd-tools.cjs`, when the checkout is on the default branch (`vcs.base_branch` override, else the repository's `main-branch` setting, else `trunk`). Global-flag forms such as `gsd_run --cwd <path> query commit` or `fossil --chdir <dir> commit` are intentionally excluded because the hook cannot resolve their target checkout (#5935). The hook returns instantly; the rebuild updates `.planning/graphs/{graph.json,graph.html,GRAPH_REPORT.md}` and writes `.planning/graphs/.last-build-status.json` (`{ts, status: "running"\|"ok"\|"failed", exit_code, duration_ms, head_at_build}`). PID-locked, CI-aware (`$CI` env suppresses), bails silently if `graphify` or `fossil` is not on `PATH`. Default `false` so existing behaviour is unchanged after upgrade. |
 | `graphify.graph_path` | string (path) | _unset_ | **Umbrella/multi-repo support (issue #1825).** Overrides where `/gsd-graphify query\|status\|diff` read the knowledge graph from. Set to a path (relative to the project root, or absolute) pointing at a shared umbrella-level `graph.json` so a single curated cross-repo graph serves every sub-project without N drifting mirror copies. The diff snapshot (`.last-build-snapshot.json`) travels with the configured graph (same directory); the auto-update status sidecar stays project-local. Build stays project-scoped (`.planning/graphs/`) — build the umbrella graph in the umbrella project, then point sub-projects at it. When unset, behaviour is byte-identical to the historical `.planning/graphs/graph.json`. A clear, actionable error is returned when the configured file is missing. |
 
 #### Multi-developer setup
 
-When multiple developers rebuild the graph in the same repository, `graphify hook install` (run once per clone) installs a git merge driver that union-merges concurrent `graph.json` writes, eliminating conflict markers. It also registers the post-commit rebuild hook, writes `.gitattributes`, and adds `graphify merge-driver` to `.git/config`. Solo projects may skip this step. Introduced upstream in graphify v0.7.0 alongside the `built_at_commit` freshness signal surfaced by `/gsd-graphify status`.
+Upstream graphify's `graphify hook install` (v0.7.0) installs a **git** merge driver and post-commit hook (`.gitattributes`, `.git/config`); neither has an effect in a Fossil checkout. With several developers, keep `.planning/graphs/` out of check-ins (it is a local cache, and under the wiki store it is never uploaded) and let each developer rebuild locally, or use `graphify.auto_update` above.
 
 #### Commit-based staleness
 
@@ -979,9 +1008,9 @@ When multiple developers rebuild the graph in the same repository, `graphify hoo
 - **`stale`** (mtime-based, 24-hour window) — when the graph file was last
   written. Useful when graphify isn't run automatically.
 - **`commit_stale`** (commit-based, requires graphify v0.7+) — whether the
-  graph was built against the current `git HEAD`. Trustworthy when present.
+  graph was built against the checkout's current check-in. Trustworthy when present.
   Tri-state: `true` / `false` / `null`. `null` means the signal is
-  unavailable (pre-v0.7 graph, no git, or unreachable commit) — fall back
+  unavailable (pre-v0.7 graph, no Fossil checkout, or a check-in that does not resolve) — fall back
   to the mtime flag.
 
 A CI-built graph rebuilt minutes ago against an old checkout will read as
@@ -1069,26 +1098,35 @@ All four fields are **optional and additive** — STATE.md files without them ke
 
 ---
 
-## Git Branching
+<a id="git-branching"></a>
+## Branching (`vcs.*`)
+
+These settings live in the `vcs` section. Before GSD moved to Fossil they lived in a `git`
+section. **Migration:** GSD migrates an old `git` section the first time it loads the config: each
+`git.<key>` moves to `vcs.<key>`, and a key already set under `vcs` wins.
+`gsd-tools migrate-config` does the same on demand. Moving a whole project from git is covered in
+[Migrating from git to Fossil](migration/git-to-fossil.md).
+
+The default branch is the repository's Fossil `main-branch` setting, `trunk` unless changed.
 
 | Setting | Type | Default | Description |
 |---------|------|---------|-------------|
-| `git.branching_strategy` | enum | `none` | `none`, `phase`, or `milestone` |
-| `git.base_branch` | string | `main` | The integration branch that phase/milestone branches are created from and merged back into. Override when your repo uses `master` or a release branch |
-| `git.protected_branches` | array of non-empty strings | (none) | Optional additional shared branches that should trigger protected-branch warnings alongside the resolved base branch |
-| `git.allow_default_branch_commits` | boolean | `false` | Escape hatch (#3819): when `true`, the executor's pre-commit guard no longer refuses to commit on the resolved default branch. Explicitly configured `git.protected_branches` names are still enforced. |
-| `git.create_tag` | boolean | `true` | Create a git tag (`v[X.Y]`) on milestone completion. Set to `false` for projects with their own release flow |
-| `git.commit_timeout_ms` | integer (ms), 1–3600000 | `30000` | Timeout for each SDK `git commit` that runs hooks (commit, commit-to-subrepo, pr-subrepo). Raise it when a pre-commit hook legitimately takes longer than 30 s (see [how-to](how-to/raise-the-commit-timeout-for-slow-hooks.md)); on timeout the commit is killed. `config-set` rejects values outside the range; a hand-edited value that is non-numeric (a quoted number such as `"60000"` counts), fractional, `0`, negative, or above `3600000` (one hour) falls back to `30000` and writes one warning to stderr per value; `config-get` still prints the stored value as written. A workstream's own config wins over the root config, and an invalid workstream value shadows a valid root value: root `60000` with workstream `0` gives `30000`. `config-set git.commit_timeout_ms null` deletes the key from the config file `config-set` targets (the active workstream's file when a workstream is active); the root value then applies, else `30000` |
-| `git.repo_tagging` | enum | `single` | Milestone tagging mode (#5706): `single` or `per_repo`. `single` is the existing behavior. `per_repo` opts a multi-repo project into recording one release per configured repository (see [Per-repository release mapping](#per-repository-release-mapping)). Independent of `git.create_tag`; `git.create_tag: false` with `per_repo` records the map and creates no tags. An invalid value in a hand-edited `config.json` reads as `single` |
-| `git.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | Branch name template for phase strategy |
-| `git.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | Branch name template for milestone strategy |
-| `git.quick_branch_template` | string or null | `null` | Optional branch name template for `/gsd-quick` tasks |
+| `vcs.branching_strategy` | enum | `none` | `none`, `phase`, or `milestone` |
+| `vcs.base_branch` | string | (auto: `main-branch` setting, else `trunk`) | The integration branch that phase/milestone branches are created from and merged back into. When unset, GSD reads the repository's `main-branch` setting and falls back to `trunk`. Override when work should merge into another branch, such as a release branch |
+| `vcs.protected_branches` | array of non-empty strings | (none) | Optional additional shared branches that should trigger protected-branch warnings alongside the resolved base branch |
+| `vcs.allow_default_branch_commits` | boolean | `false` | Escape hatch (#3819): when `true`, the executor's pre-commit guard no longer refuses to commit on the resolved default branch. Explicitly configured `vcs.protected_branches` names are still enforced. |
+| `vcs.create_tag` | boolean | `true` | Create a Fossil tag (`v[X.Y]`, with `fossil tag add`) on milestone completion. Set to `false` for projects with their own release flow |
+| `vcs.commit_timeout_ms` | integer (ms), 1–3600000 | `30000` | Timeout for each SDK `fossil commit` that runs the repository's before-commit hooks (commit, commit-to-subrepo, pr-subrepo). Raise it when a before-commit hook legitimately takes longer than 30 s (see [how-to](how-to/raise-the-commit-timeout-for-slow-hooks.md)); on timeout the commit is killed. `config-set` rejects values outside the range; a hand-edited value that is non-numeric (a quoted number such as `"60000"` counts), fractional, `0`, negative, or above `3600000` (one hour) falls back to `30000` and writes one warning to stderr per value; `config-get` still prints the stored value as written. A workstream's own config wins over the root config, and an invalid workstream value shadows a valid root value: root `60000` with workstream `0` gives `30000`. `config-set vcs.commit_timeout_ms null` deletes the key from the config file `config-set` targets (the active workstream's file when a workstream is active); the root value then applies, else `30000` |
+| `vcs.repo_tagging` | enum | `single` | Milestone tagging mode (#5706): `single` or `per_repo`. `single` is the existing behavior. `per_repo` opts a multi-repo project into recording one release per configured repository (see [Per-repository release mapping](#per-repository-release-mapping)). Independent of `vcs.create_tag`; `vcs.create_tag: false` with `per_repo` records the map and creates no tags. An invalid value in a hand-edited `config.json` reads as `single` |
+| `vcs.phase_branch_template` | string | `gsd/phase-{phase}-{slug}` | Branch name template for phase strategy |
+| `vcs.milestone_branch_template` | string | `gsd/{milestone}-{slug}` | Branch name template for milestone strategy |
+| `vcs.quick_branch_template` | string or null | `null` | Optional branch name template for `/gsd-quick` tasks |
 
 ### Per-repository release mapping
 
 A multi-repository project can record which release each repository shipped for a milestone. The
 record is a release map: a JSON array supplied to `milestone complete <version> --release-map <file>`
-and archived by value. `git.repo_tagging` selects the tagging mode; `init complete-milestone` exposes
+and archived by value. `vcs.repo_tagging` selects the tagging mode; `init complete-milestone` exposes
 it as `repo_tagging` next to `sub_repos` (the configured repositories, possibly empty).
 
 Each release map entry has these fields:
@@ -1097,7 +1135,7 @@ Each release map entry has these fields:
 |-------|------|-------------|
 | `repo` | string | Repository name. Required, non-blank, unique within the map. Treated as data, never as a path |
 | `release` | string or null | The repository's release version or tag |
-| `reference` | string or null | A commit SHA or pull request reference |
+| `reference` | string or null | A check-in hash, or a commit SHA or pull request reference for a repository hosted elsewhere |
 | `environment` | string or null | Target environment, free text (for example `production`, `development`, `npm`) |
 | `status` | enum | Required. Release map statuses: `released`, `deployed`, `unreleased` |
 | `tag` | enum | Required. Release map tag states: `created`, `already_tagged`, `skipped`, `none` |
@@ -1109,17 +1147,17 @@ values in `.planning/milestones/<version>-RELEASE-MAP.json` (`{ "version", "entr
 MILESTONES.md entry gains a **Release mapping:** table with the values escaped for markdown. A
 milestone archived without a map is unaffected.
 
-With `git.repo_tagging: per_repo` and a non-empty `sub_repos`, `/gsd-complete-milestone` checks every requested tag before creating any and asks a separate question per repository before pushing a tag; nothing is pushed by default. A milestone version names planned work in `.planning/` and may differ from every repository's release version. See [How to tag a multi-repository milestone](how-to/tag-a-multi-repo-milestone.md).
+With `vcs.repo_tagging: per_repo` and a non-empty `sub_repos`, `/gsd-complete-milestone` checks every requested tag before creating any and asks a separate question per repository before pushing a tag; nothing is pushed by default. A milestone version names planned work in `.planning/` and may differ from every repository's release version. See [How to tag a multi-repository milestone](how-to/tag-a-multi-repo-milestone.md).
 
 ### Protected Branch Warnings
 
-`git.protected_branches` is optional and has no persisted default. When the field is absent,
+`vcs.protected_branches` is optional and has no persisted default. When the field is absent,
 GSD protects only the resolved base branch, preserving existing project behavior. Every configured
 item must be a non-empty string. The configured list extends the resolved base branch; it never
 replaces that branch or changes base-branch detection.
 
 A match produces an advisory warning at execute-phase and ship and does not change
-`git.branching_strategy: "none"`: GSD still continues on the current branch and ship still offers
+`vcs.branching_strategy: "none"`: GSD still continues on the current branch and ship still offers
 to create a feature branch.
 
 Matching is by exact branch name — there is no glob or prefix support, so a git-flow
@@ -1129,7 +1167,7 @@ still apply.
 
 ```json
 {
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "protected_branches": ["develop", "staging"]
   }
@@ -1139,14 +1177,14 @@ still apply.
 ### Escape Hatch: Committing on the Default Branch
 
 Some projects intentionally run GSD directly on their default branch (no branch-per-phase
-workflow). For those, `git.allow_default_branch_commits: true` tells the executor's pre-commit
+workflow). For those, `vcs.allow_default_branch_commits: true` tells the executor's pre-commit
 guard (see `agents/gsd-executor.md`) to stop refusing commits on the resolved default branch.
 It narrows only the *automatic* default-branch protection — any branch name explicitly listed
-in `git.protected_branches` stays protected regardless of this flag.
+in `vcs.protected_branches` stays protected regardless of this flag.
 
 ```json
 {
-  "git": {
+  "vcs": {
     "allow_default_branch_commits": true
   }
 }
@@ -1161,7 +1199,7 @@ non-default branch — see issue #3819.
 |----------|---------------|-------|-------------|----------|
 | `none` | Never | N/A | N/A | Solo development, simple projects |
 | `phase` | At `execute-phase` start | One phase | User merges after phase | Code review per phase, granular rollback |
-| `milestone` | At first `execute-phase` | All phases in milestone | At `complete-milestone` | Release branches, PR per version |
+| `milestone` | At first `execute-phase` | All phases in milestone | At `complete-milestone` | Release branches, one review per version |
 
 ### Template Variables
 
@@ -1177,19 +1215,37 @@ non-default branch — see issue #3819.
 Example quick-task branching:
 
 ```json
-"git": {
+"vcs": {
   "quick_branch_template": "gsd/quick-{num}-{slug}"
 }
 ```
 
 ### Merge Options at Milestone Completion
 
-| Option | Git Command | Result |
-|--------|-------------|--------|
-| Squash merge (recommended) | `git merge --squash` | Single clean commit per branch |
-| Merge with history | `git merge --no-ff` | Preserves all individual commits |
-| Delete without merging | `git branch -D` | Discard branch work |
+`/gsd-complete-milestone` offers four choices for the open phase branches (phase strategy) or the milestone branch:
+
+| Option | Fossil command | Result |
+|--------|----------------|--------|
+| Merge and close (recommended) | `fossil merge --integrate`, then `gsd-tools vcs commit-merge` | One merge check-in per branch on the base branch; the merged branch is closed in the same check-in |
+| Merge, keep open | `fossil merge`, then `gsd-tools vcs commit-merge` | One merge check-in per branch; the branch stays open |
+| Close without merging | `fossil branch close` | The branch is closed (hidden from `fossil branch list`, its history kept) |
 | Keep branches | (none) | Manual handling later |
+
+Fossil has no squash merge and never deletes a branch: every merge is recorded as a merge check-in whose parents are the base branch and the merged branch, and a branch is closed rather than deleted. The checkout must be clean before a merge; a merge that reports conflicts is reverted and the workflow stops naming the branch. When `commit_docs` is `false`, both merge options revert `.planning/` out of the pending merge before committing it.
+
+---
+
+## Tickets (`tickets.*`)
+
+GSD tracks phases, plans, todos and UAT gaps as Fossil tickets that follow a versioned GSD schema. Tickets own status and assignment; wiki pages own content. Install or upgrade the schema with `/gsd-tickets` (`gsd-tools tickets check|apply|migrate`); the ticket rules are in [Ticketing guidelines](../gsd-core/references/ticketing.md). These keys are read by `gsd-tools tickets`; a value of the wrong type falls back to its default.
+
+| Setting | Type | Default | Description |
+|---------|------|---------|-------------|
+| `tickets.agent_assignee` | string | `clanker` | The agent's Fossil login and work queue. `tickets apply` creates this user; ticket changes made with `--as-agent` are recorded as this user, and `/gsd-next` and `/gsd-progress` read its queue (`gsd-tools tickets queue`). The executors' code commits use `--user clanker` regardless of this key. Must start with a letter or digit and contain only letters, digits and `_ . @ + -`; any other value reads as `clanker` |
+| `tickets.extra_assignees` | array of strings | `[]` | Names added to the ticket form's assignee list after `unassigned`, the agent and the repository's own logins. Fossil's ticket scripts cannot read the user table, so the list is generated when the schema is applied: run `gsd-tools tickets apply` after changing it |
+| `tickets.external_categories` | array of strings | `["bug", "chore", "ops", "support", "research"]` | Categories (`gsd_category`) for external work, the tickets `/gsd-inbox` triages; `tickets new` and `tickets set` refuse any other `--category`. The applied schema offers them in the ticket form. Defaults to the schema manifest's `default_categories` |
+| `tickets.auto_create` | array of strings | `["phase", "plan", "uat-gap", "todo", "backlog"]` | Ticket kinds the workflows create automatically: plan-phase for `phase` and `plan`, verify-work for `uat-gap`, add-todo for `todo`, add-backlog for `backlog`. Add `seed` to have plant-seed create seed tickets |
+| `tickets.schema_version` | integer or null | (unset) | The GSD ticket schema version installed in the repository. Written by `gsd-tools tickets apply` and `tickets migrate`; do not set it by hand. `tickets check` reports drift when it differs from the repository's installed version |
 
 ---
 
@@ -1441,7 +1497,7 @@ A `type: tdd` plan normally runs RED, GREEN and REFACTOR in one executor dispatc
 - the two gate models resolve to different models (`inherit` and an empty model count as the same)
 - the plan declares no `executor_runtime`, and the phase does not use the `orchestrator-worktree` backend
 
-With neither key set the two models are equal and dispatch is unchanged. A split plan runs in the orchestrator's own working tree in sequential mode, one dispatch after the other, instead of in a worktree, so that GREEN starts from the RED commit. Like any sequential-mode plan it is serialized against the other plans of its wave. Reasoning effort is not switched per gate: effort still comes from the agent's own configuration. See [How to run the TDD RED gate on a stronger model](how-to/run-the-tdd-red-gate-on-a-stronger-model.md).
+With neither key set the two models are equal and dispatch is unchanged. A split plan runs in the orchestrator's own working tree in sequential mode, one dispatch after the other, instead of in an executor checkout, so that GREEN starts from the RED commit. Like any sequential-mode plan it is serialized against the other plans of its wave. Reasoning effort is not switched per gate: effort still comes from the agent's own configuration. See [How to run the TDD RED gate on a stronger model](how-to/run-the-tdd-red-gate-on-a-stronger-model.md).
 
 ### Per-Phase-Type Models (`models`) — added in v1.41
 
@@ -2170,12 +2226,12 @@ The global file is the lowest file layer of the precedence ladder, and it merges
   install and never fills in under a project.
 - **The install-time effort, model and tool channels** (`effort sync`, the agent installers) merge the
   global defaults store with the project config in the same way, per key.
-- **The whole `git.*` namespace is project-scoped and never resolves from the global file**,
-  in either directory shape — not `git.base_branch`, not `git.protected_branches`, not
-  `git.allow_default_branch_commits`, not
-  `git.branching_strategy` or the branch templates. Branch policy is a property of the
+- **The whole `vcs.*` namespace is project-scoped and never resolves from the global file**,
+  in either directory shape — not `vcs.base_branch`, not `vcs.protected_branches`, not
+  `vcs.allow_default_branch_commits`, not
+  `vcs.branching_strategy` or the branch templates. Branch policy is a property of the
   repository, not of the machine, so it is read only from that project's
-  `.planning/config.json`. A `git` block in `$GSD_HOME/.gsd/defaults.json` still seeds new projects
+  `.planning/config.json`. A `vcs` block in `$GSD_HOME/.gsd/defaults.json` (or a legacy `git` block, whose keys a `vcs` block overrides) still seeds new projects
   (`/gsd-new-project` copies globals into the new `config.json`), but it never takes effect
   at runtime on its own. It is outside the model-resolution set above.
 
@@ -2221,7 +2277,7 @@ Or set it with `gsd config-set audit.enabled true` — the value must be a boole
 |---|---|---|---|
 | `audit.enabled` | boolean | `false` | Opt in to the dispatch audit trail. Strict boolean: only `true` enables it; any other value (including the string `"true"`) leaves it off. Resolved like `config-get audit.enabled` — the scoped config wins, the root key is inherited under `GSD_WORKSTREAM`. `GSD_AUDIT=1` enables the trail independently. |
 
-**Audit file location:** `.planning/.gsd-trace.jsonl` (gitignored)
+**Audit file location:** `.planning/.gsd-trace.jsonl` (a local dot-file; the wiki store never uploads it)
 
 Each line is a full `DispatchEvent` JSON object containing both `traceId` (a unique UUID v4 per dispatch) and `parentTraceId` (present when a caller passes `req.parentTraceId` into `Hub.dispatch`). A future init-composer (Phase 2) will wire `parentTraceId` automatically so that all child dispatches of a single top-level invocation share a common parent; until then, leaf dispatches emit `parentTraceId: undefined`. You can correlate child events to a parent by filtering the audit file on `parentTraceId === <rootTraceId>`. The file is append-only and never truncated; rotate or remove it manually when desired. `parentTraceId` must be a canonical UUID v4 (RFC 4122, format `xxxxxxxx-xxxx-4xxx-[89ab]xxx-xxxxxxxxxxxx`); values that do not match this format are silently dropped from the emitted event and will not appear in audit output.
 

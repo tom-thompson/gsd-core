@@ -57,13 +57,13 @@ which case it is in-contract and blocks unconditionally, evidence or not:
    unreliable; file-level modification is a single, robust command:
 
    ```bash
-   git log --since="$PREV_VERIFIED_TS" --oneline -- "$file"
+   fossil timeline after "$PREV_VERIFIED_TS" -t ci -p "$file" -F "%h %c" | grep -v "^+++ no more data"
    ```
 
    A non-empty result means the file changed since the prior pass — the
    gap-closure round could plausibly have introduced this finding, so it's
-   self-evidencing as a regression and blocks. **Fail closed**: if git
-   history is unavailable, ambiguous, or the timestamp can't be parsed,
+   self-evidencing as a regression and blocks. **Fail closed**: if the Fossil
+   timeline is unavailable, ambiguous, or the timestamp can't be parsed,
    treat the file as modified (blocks). The imprecision this trades away
    (a big file with one unrelated hunk touched treats every pattern in it as
    "new") only ever makes *more* things block, never fewer — consistent with

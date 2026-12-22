@@ -1349,17 +1349,17 @@
     {
       "id": "SEAM.git-commit-timeout.enforced-by",
       "klass": "SEAM",
-      "value": "test:tests/git-commit-timeout.property.test.cjs"
+      "value": "test:tests/vcs-commit-timeout.property.test.cjs"
     },
     {
       "id": "SEAM.git-commit-timeout.owns",
       "klass": "SEAM",
-      "value": "commitTimeoutMs / isValidCommitTimeoutMs (src/git-commit-timeout.cts) own the rule and default for git.commit_timeout_ms (#5231) at the module boundary only; the pointer below enforces that boundary, and tests/commands.platform.test.cjs and tests/commit-files-pathspec.test.cjs exercise the commit sites without enforcing the SEAM"
+      "value": "commitTimeoutMs / isValidCommitTimeoutMs (src/vcs-commit-timeout.cts) own the rule and default for vcs.commit_timeout_ms (#5231) at the module boundary only; the pointer below enforces that boundary, and tests/commands.platform.test.cjs exercises the commit sites without enforcing the SEAM"
     },
     {
       "id": "SEAM.git-query-readonly-seam.enforced-by",
       "klass": "SEAM",
-      "value": "test:tests/git-base-branch.test.cjs"
+      "value": "test:tests/vcs-default-branch.test.cjs"
     },
     {
       "id": "SEAM.git-query-readonly-seam.owns",
@@ -1529,12 +1529,12 @@
     {
       "id": "SEAM.worktree-safety-policy.enforced-by",
       "klass": "SEAM",
-      "value": "test:tests/worktree-safety.test.cjs"
+      "value": "test:tests/checkout-safety.test.cjs"
     },
     {
       "id": "SEAM.worktree-safety-policy.owns",
       "klass": "SEAM",
-      "value": "Worktree Safety Policy Module — parseWorktreePorcelain, planWorktreePrune, executeWorktreePrunePlan, W017 classification (see WORKTREE.SEAM.* above for full interface/invariant detail)"
+      "value": "Checkout Safety Policy Module (src/checkout-safety.cts, successor of the deleted Worktree Safety Policy Module, ADR-XXXX §2) — executor checkout create/merge/remove/prune, stale ckout: rows, W017 classification; the WORKTREE.SEAM.* predicates above describe the retired git implementation"
     },
     {
       "id": "SESSION.2026-05-05",
@@ -1679,7 +1679,7 @@
     {
       "id": "WORKTREE.SEAM.test-anchor-w017",
       "klass": "WORKTREE",
-      "value": "tests/orphan-worktree-detection.test.cjs + tests/worktree-safety.test.cjs"
+      "value": "tests/orphan-worktree-detection.test.cjs + tests/checkout-safety.test.cjs"
     },
     {
       "id": "WORKTREE.SEAM.test-anchors",

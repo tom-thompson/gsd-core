@@ -237,7 +237,7 @@ fields described below, with \`source\` = \`third-party\`.
 
 Whether GSD operates or advertises a central community registry of third-party
 capabilities is **TBD/TBA** (PRD). The matrix mechanic and all manifest fields
-ship regardless of that decision; URL/git/npm/tarball import does not depend on
+ship regardless of that decision; URL/npm/tarball import does not depend on
 a central registry.
 
 ---
@@ -253,7 +253,7 @@ and the [capability manifest reference](capability-manifest.md).
 |---|---|---|---|
 | \`version\` | **Yes** | semver string | Capability version. The registry rejects manifests without it. |
 | \`engines.gsd\` | Recommended | semver range | Host-version compatibility gate. Enforced at install and load. |
-| \`compatVersions\` | No | object: cap-version → gsd-range | Graceful-downgrade table for sources that enumerate versions (git tags, registry, npm). |
+| \`compatVersions\` | No | object: cap-version → gsd-range | Graceful-downgrade table for sources that enumerate versions (registry, npm). |
 | \`integrity\` | No | \`sha512-<base64>\` | SHA-512 digest of the fetched bundle. Verified before extraction when present; mismatch aborts. |
 | \`provenance\` | No | \`{ sourceRepo, commit }\` | Source provenance; populated in CI for first-party/curated capabilities. |
 

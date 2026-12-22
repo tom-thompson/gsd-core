@@ -5,8 +5,8 @@
  * under Windows Git Bash (MSYS2) every argument that looks like a POSIX path is
  * rewritten to a Windows path when a native executable such as `node.exe` is
  * started, so a command line handed to the classifier as an argument arrived as
- * `D:/Program Files/Git/usr/bin/git commit -m "WIP"`; the tokenizer split it at the
- * space, `isGitSubcommand` said "not a commit", and the validator let a
+ * `D:/Program Files/Git/usr/bin/fossil commit -m "WIP"`; the tokenizer split it at the
+ * space, the classifier said "not a commit", and the validator let a
  * non-conforming commit through. The hook now delivers the command on stdin, which
  * MSYS never converts.
  *
@@ -93,24 +93,24 @@ function assertAllows(command, label) {
   assert.equal(r.stdout.trim(), '', label);
 }
 
-describe('regressions: #6818 — a path-valued git or env-prefix survives argument path conversion', () => {
+describe('regressions: #6818 — a path-valued fossil or env-prefix survives argument path conversion', () => {
   test('the shim models the conversion: an argument that starts with a path is rewritten', () => {
     const r = runHook(
       path.join(msysShimDir, 'node'),
-      ['-e', 'process.stdout.write(process.argv[1])', '/usr/bin/git commit'],
+      ['-e', 'process.stdout.write(process.argv[1])', '/usr/bin/fossil commit'],
       { interpreter: 'bash', env: { ...process.env, ...TEST_ENV_BASE }, timeoutMs: HOOK_FANOUT_TIMEOUT_MS },
     );
-    assert.equal(r.stdout, 'D:/Program Files/Git/usr/bin/git commit');
+    assert.equal(r.stdout, 'D:/Program Files/Git/usr/bin/fossil commit');
   });
 
   const blocked = [
-    ['an absolute git path', '/usr/bin/git commit -m "WIP"'],
-    ['an env prefix whose value is a path', 'GIT_EDITOR=/usr/bin/true git commit -m "WIP"'],
-    ['two env prefixes, the first a path', 'GIT_EDITOR=/usr/bin/true GIT_AUTHOR_NAME=x git commit -m "WIP"'],
-    ['an absolute git path with -C', '/usr/bin/git -C /tmp/x commit -m "WIP"'],
-    ['a heredoc message with newlines and quotes', '/usr/bin/git commit -m "$(cat <<\'EOF\'\nWIP\nEOF\n)"'],
+    ['an absolute fossil path', '/usr/bin/fossil commit -m "WIP"'],
+    ['an env prefix whose value is a path', 'VISUAL=/usr/bin/true fossil commit -m "WIP"'],
+    ['two env prefixes, the first a path', 'VISUAL=/usr/bin/true FOSSIL_USER=x fossil commit -m "WIP"'],
+    ['an absolute fossil path with --chdir', '/usr/bin/fossil --chdir /tmp/x commit -m "WIP"'],
+    ['a heredoc message with newlines and quotes', '/usr/bin/fossil commit -m "$(cat <<\'EOF\'\nWIP\nEOF\n)"'],
     // 70000 characters: more than a 64 KiB pipe buffer, so the stdin write must complete before the verdict.
-    ['a command larger than the pipe buffer', `/usr/bin/git commit -m "WIP" && echo ${'x'.repeat(70000)}`],
+    ['a command larger than the pipe buffer', `/usr/bin/fossil commit -m "WIP" && echo ${'x'.repeat(70000)}`],
   ];
   for (const [label, cmd] of blocked) {
     test(`blocks a non-conforming commit: ${label}`, () => {
@@ -119,11 +119,11 @@ describe('regressions: #6818 — a path-valued git or env-prefix survives argume
   }
 
   const controls = [
-    ['a bare git commit', 'git commit -m "WIP"', 'block'],
-    ['-C with a path after git', 'git -C /tmp/x commit -m "WIP"', 'block'],
-    ['an absolute git path with a conforming message', '/usr/bin/git commit -m "fix: ok"', 'allow'],
-    ['an absolute git path that is not a commit', '/usr/bin/git status', 'allow'],
-    ['a command that is not git', '/usr/bin/echo hi', 'allow'],
+    ['a bare fossil commit', 'fossil commit -m "WIP"', 'block'],
+    ['--chdir with a path after fossil', 'fossil --chdir /tmp/x commit -m "WIP"', 'block'],
+    ['an absolute fossil path with a conforming message', '/usr/bin/fossil commit -m "fix: ok"', 'allow'],
+    ['an absolute fossil path that is not a commit', '/usr/bin/fossil status', 'allow'],
+    ['a command that is not fossil', '/usr/bin/echo hi', 'allow'],
   ];
   for (const [label, cmd, verdict] of controls) {
     test(`keeps the verdict: ${label}`, () => {
@@ -133,7 +133,7 @@ describe('regressions: #6818 — a path-valued git or env-prefix survives argume
   }
 
   test('without the conversion the same commands get the same verdicts', () => {
-    for (const cmd of ['/usr/bin/git commit -m "WIP"', 'GIT_EDITOR=/usr/bin/true git commit -m "WIP"']) {
+    for (const cmd of ['/usr/bin/fossil commit -m "WIP"', 'VISUAL=/usr/bin/true fossil commit -m "WIP"']) {
       const r = run(cmd, { converted: false });
       assert.equal(r.exitCode, 2, `${cmd}: stderr=${r.stderr}`);
     }

@@ -47,9 +47,18 @@ process.stdin.on('end', () => {
   clearTimeout(stdinTimeout);
   try {
     const statePath = resolveStatePath(raw);
+    // Phase 7b: refresh the .planning/ mirror from the Fossil wiki first (staged companion
+    // gsd-planning-wiki-sync.js; a no-op on the "files" store or outside a checkout).
+    const notes = [];
+    try {
+      const sync = require('./gsd-planning-wiki-sync.js');
+      const out = sync.decide({ hook_event_name: 'SessionStart', cwd: require('path').dirname(require('path').dirname(statePath)) });
+      const text = out && out.hookSpecificOutput && out.hookSpecificOutput.additionalContext;
+      if (typeof text === 'string' && text) notes.push(text);
+    } catch { /* companion absent or failed: advisory only */ }
     const statePresent = fs.existsSync(statePath);
     const msg = statePresent ? MSG_PRESENT : MSG_ABSENT;
-    process.stdout.write(JSON.stringify({ additional_context: msg }));
+    process.stdout.write(JSON.stringify({ additional_context: [msg, ...notes].join('\n') }));
   } catch {
     // Fail open — never block a Cursor session because of a GSD hook error.
     process.stdout.write(JSON.stringify({}));

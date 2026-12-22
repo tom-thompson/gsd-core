@@ -130,16 +130,27 @@ rm -rf .planning/
 
 ### 실행자가 Bash 명령에서 "Permission denied"를 받는 경우
 
-GSD의 `gsd-executor` 서브에이전트는 쓰기 가능한 Bash 접근이 필요합니다. `~/.claude/settings.json`의 `permissions.allow` 아래에 필요한 패턴을 추가합니다. 최소한:
+GSD의 `gsd-executor` 서브에이전트는 쓰기 가능한 Bash 접근이 필요합니다. 대부분의 VCS 작업은 `gsd-tools vcs …`와 `gsd-tools checkout …`(`node`로 실행)을 거치며, 일부 단계는 `fossil`을 직접 호출합니다. `~/.claude/settings.json`의 `permissions.allow` 아래에 필요한 패턴을 추가합니다. 모든 스택에 필요한 핵심 패턴:
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git checkout:*)"
+"Bash(node:*)",
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil update:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil stash:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil rm:*)",
+"Bash(fossil mv:*)",
+"Bash(fossil info:*)",
+"Bash(fossil changes:*)",
+"Bash(fossil extras:*)",
+"Bash(fossil sync:*)"
 ```
-
-스택별 패턴(Rails, Python, Node, Rust)은 `docs/USER-GUIDE.md`의 "Executor Subagent Gets Permission denied" 섹션의 전체 표를 참조하세요.
 
 프로젝트별 대안: 프로젝트 루트의 `.claude/settings.local.json`에 동일한 블록을 추가합니다.
 
@@ -153,9 +164,19 @@ GSD의 `gsd-executor` 서브에이전트는 쓰기 가능한 Bash 접근이 필�
 
 무엇이 잘못되었는지에 대한 체계적인 진단은 [실패한 실행 디버그](debug-a-failed-execution.md)를 참조하세요.
 
+### "⚠ Checkout base drift" 경고 또는 exit-42 중단이 보이는 경우
+
+GSD는 모든 실행기 체크아웃을 메인 체크아웃의 현재 체크인에서 분기하고, 페이즈의 병합 대상(기본 브랜치 `trunk`, 또는 브랜칭 전략이 지정한 phase/milestone 브랜치)으로 다시 병합합니다. 메인 체크아웃이 그 대상의 끝에 있지 않으면(`trunk`보다 뒤처졌거나 관련 없는 브랜치에 있음) 디스패치 전 베이스 확인이 실행을 메인 체크아웃에서의 순차 실행으로 낮추고 한 줄 경고를 출력합니다. 페이즈는 별도 조치 없이 완료됩니다. 병렬 실행을 복원하려면 메인 체크아웃을 대상의 끝으로 업데이트한 후 다시 실행합니다:
+
+```bash
+gsd-tools vcs update trunk
+```
+
+`FATAL: … base mismatch`와 exit 42로 중단된 실행기는 잘못된 체크아웃, 브랜치 또는 베이스에 있었던 것입니다. 오케스트레이터는 해당 플랜을 차단하고 검사를 위해 체크아웃을 보존합니다. 자세한 설명과 모든 옵션은 [체크아웃 베이스 드리프트 경고와 exit-42 중단 해결](../../how-to/fix-worktree-base-mismatch.md)(영문)을 참조하세요.
+
 ### 병렬 실행이 빌드 잠금 오류 또는 사전 커밋 훅 실패를 일으키는 경우
 
-이것은 여러 에이전트가 동시에 빌드 도구를 트리거하여 발생합니다. GSD는 v1.26 이후 이를 자동으로 처리합니다. 오래된 버전이거나 여전히 경합이 보이면 병렬 실행을 비활성화합니다:
+이것은 여러 에이전트가 동시에 빌드 도구를 트리거하여 발생합니다. 병렬 실행기는 각자 별도의 Fossil 체크아웃에서 작업하지만 빌드 도구의 공유 잠금은 여전히 경합할 수 있습니다. `workflow.worktree_skip_hooks: true`로 실행기의 커밋별 before-commit 훅을 건너뛰고 웨이브마다 한 번 메인 체크아웃에서 실행하게 하거나, 여전히 경합이 보이면 병렬 실행을 비활성화합니다:
 
 ```bash
 /gsd-settings
@@ -165,10 +186,10 @@ GSD의 `gsd-executor` 서브에이전트는 쓰기 가능한 Bash 접근이 필�
 
 ### 서브에이전트가 실패한 것처럼 보이지만 커밋이 만들어진 경우
 
-무언가가 고장났다고 결론 내리기 전에 git 로그를 확인합니다:
+무언가가 고장났다고 결론 내리기 전에 Fossil 타임라인을 확인합니다:
 
 ```bash
-git log --oneline -10
+fossil timeline -n 10
 ```
 
 알려진 Claude Code 분류 버그로 인해 작업이 성공했는데도 실패를 보고할 수 있습니다. GSD의 오케스트레이터는 실제 출력을 점검하지만 불일치가 보이면 커밋이 실제 근거입니다.
@@ -225,7 +246,7 @@ git log --oneline -10
 /gsd-forensics "Phase 3 execution stalled after wave 1"
 ```
 
-`/gsd-forensics`는 사후 분석 조사를 실행합니다: git 히스토리 이상 감지, 아티팩트 무결성, STATE.md 일관성, 커밋되지 않은 작업, 고아 워크트리. `.planning/forensics/`에 보고서를 작성하고 권장 복구 단계를 제시합니다. 읽기 전용이며 프로젝트 파일을 절대 수정하지 않습니다.
+`/gsd-forensics`는 사후 분석 조사를 실행합니다: Fossil 히스토리 이상 감지, 아티팩트 무결성, STATE.md 일관성, 커밋되지 않은 작업, 고아 실행기 체크아웃. `.planning/forensics/`에 보고서를 작성하고 권장 복구 단계를 제시합니다. 읽기 전용이며 프로젝트 파일을 절대 수정하지 않습니다.
 
 ### 페이즈 또는 플랜을 롤백해야 하는 경우
 

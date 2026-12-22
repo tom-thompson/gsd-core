@@ -45,9 +45,60 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 
-const { cleanup, createTempGitProject } = require('./helpers.cjs');
-const { runGit: seamRunGit, OUTCOME } = require('./helpers/process-seam.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
+const { cleanup: cleanupDir } = require('./helpers.cjs');
+const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+const { createFossilProject, headOf } = require('./helpers/fossil-project.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+
+// ─── Fossil project fixtures ─────────────────────────────────────────────────
+//
+// GSD manages Fossil projects only: a project fixture is the main checkout of a
+// real Fossil repository (tests/helpers/fossil-project.cjs). Suites that build
+// one gate on NO_FOSSIL.
+//
+// The code under test spawns fossil in this process (resolveProjectContext, the
+// history clock, in-process runGsdTools). Rather than wrap each of those calls
+// in withFossilEnv, the file points FOSSIL_HOME at one throwaway home for its
+// whole run (never the developer's), with FOSSIL_USER the fixtures' admin user.
+const NO_FOSSIL = skipUnless('fossil');
+{
+  const savedFossilEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  const fileFossilHome = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-verification-fossil-home-'));
+  process.env.FOSSIL_HOME = fileFossilHome;
+  process.env.FOSSIL_USER = 'gsd-test';
+  process.on('exit', () => {
+    for (const [k, v] of Object.entries(savedFossilEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    cleanupDir(fileFossilHome);
+  });
+}
+
+/** Fossil fixtures by the checkout path handed to the test. */
+const FOSSIL_FIXTURES = new Map();
+
+/** A GSD project (`.planning/phases/`, committed `.planning/PROJECT.md`) in a Fossil checkout; returns its path. */
+function createTempFossilProject(prefix = 'gsd-test-') {
+  const fx = createFossilProject({ prefix });
+  FOSSIL_FIXTURES.set(fx.dir, fx);
+  return fx.dir;
+}
+
+/** A bare Fossil checkout (one initial check-in, no `.planning/`); returns its path. */
+function createTempFossilCheckout(prefix) {
+  const fx = createFossilRepo({ prefix });
+  FOSSIL_FIXTURES.set(fx.main, fx);
+  return fx.main;
+}
+
+/** Remove a path; a Fossil checkout made above goes with its repository. */
+function cleanup(p) {
+  const fx = FOSSIL_FIXTURES.get(p);
+  if (!fx) return cleanupDir(p);
+  FOSSIL_FIXTURES.delete(p);
+  return cleanupFossilRepo(fx);
+}
 const { scanFencedBlocks } = require('../gsd-core/bin/lib/markdown-sectionizer.cjs');
 
 const {
@@ -74,9 +125,6 @@ const readVerificationStatus = (phaseDir, opts = {}) =>
   readVerificationStatusWithCtx(phaseDir, { ctx: resolveProjectContext(phaseDir), ...opts });
 const isPhaseComplete = (phaseDir, deps = {}) =>
   isPhaseCompleteWithCtx(phaseDir, { ctx: resolveProjectContext(phaseDir), ...deps });
-
-// #3145: class-norm timeout, not a per-suite value — see helpers/timeouts.cjs.
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -484,14 +532,6 @@ describe('verification-status', () => {
     return m;
   };
 
-  // git availability for the real-subprocess integration test below.
-  const GIT_AVAILABLE = (() => {
-    // Soft probe — a missing/broken git binary must resolve to `false`, not
-    // throw, so seamRunGit is used directly rather than gitOrThrow.
-    const r = seamRunGit(['--version'], { timeoutMs: GIT_TIMEOUT_MS });
-    return r.outcome === OUTCOME.EXITED && r.exitCode === 0;
-  })();
-
   test('committed passed verification is NOT stale from mtime skew alone when the summary was not committed later (#2348)', () => {
     const baseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2348-parent-'));
     const dir = path.join(baseDir, '02-clone-skew');
@@ -678,185 +718,139 @@ describe('verification-status', () => {
     }
   });
 
-  test(
-    'real git: a summary committed after the verification reads stale via the real git clock, even for a dash-named file (#2348 end-to-end + `--` argv guard)',
-    { skip: GIT_AVAILABLE ? false : 'git binary not available' },
-    () => {
-      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2348-realgit-'));
-      const runGit = (args, extraEnv) =>
-        gitOrThrow(args, {
-          cwd: repo,
-          timeoutMs: GIT_TIMEOUT_MS,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(extraEnv || {}) },
-        });
-      const commitEnvAt = (iso) => ({ GIT_AUTHOR_DATE: iso + '+00:00', GIT_COMMITTER_DATE: iso + '+00:00' });
-      try {
-        runGit(['init', '-q']);
-        runGit(['config', 'user.email', 'test@example.com']);
-        runGit(['config', 'user.name', 'Test']);
-        runGit(['config', 'commit.gpgsign', 'false']);
+  // ── #2348 end-to-end on a real Fossil checkout (ADR-XXXX) ──────────────────
+  // fossil commit --date-override sets the check-in time, so the history clock
+  // can be made to disagree with the mtimes.
+  const fossilFixtures = require('./helpers/fossil-repo.cjs');
+  const { skipUnless: skipUnlessTool } = require('./helpers/bash-probe.cjs');
+  const commitAt = (repo, files, message, iso) => {
+    fossilFixtures.fossilOrThrow(repo, ['add', '--', ...files]);
+    fossilFixtures.fossilOrThrow(repo, ['commit', '-m', message, '--no-warnings', '--nosync', '--hash', '--allow-older', '--date-override', iso, '--', ...files]);
+  };
 
-        const dir = path.join(repo, '.planning', 'phases', '01-real');
+  test(
+    'real fossil: a summary committed after the verification reads stale via the history clock, even for a dash-named file (#2348 end-to-end)',
+    { skip: skipUnlessTool('fossil') },
+    () => {
+      const repo = fossilFixtures.createFossilRepo({ prefix: 'gsd-2348-realfossil-' });
+      try {
+        const dir = path.join(repo.main, '.planning', 'phases', '01-real');
         fs.mkdirSync(dir, { recursive: true });
         const verificationPath = path.join(dir, '01-VERIFICATION.md');
-        // A leading-dash filename exercises the `--` pathspec guard in the real
-        // `git log` argv: if `--` were dropped git would read it as a flag.
+        // A leading-dash filename must not be read as an option anywhere on the path.
         const summaryName = '-danger-SUMMARY.md';
         const summaryPath = path.join(dir, summaryName);
 
         fs.writeFileSync(verificationPath, '---\nstatus: passed\n---\n');
-        runGit(['add', '--', verificationPath]);
-        runGit(['commit', '-q', '-m', 'add verification'], commitEnvAt('2026-07-16T22:50:00'));
-
+        commitAt(repo, ['.planning/phases/01-real/01-VERIFICATION.md'], 'add verification', '2026-07-16T22:50:00');
         fs.writeFileSync(summaryPath, '# Summary');
-        runGit(['add', '--', summaryPath]);
-        runGit(['commit', '-q', '-m', 'add summary later'], commitEnvAt('2026-07-16T22:55:00'));
+        commitAt(repo, [`.planning/phases/01-real/${summaryName}`], 'add summary later', '2026-07-16T22:55:00');
 
-        // Make mtimes claim the OPPOSITE order so only the git clock can stale it.
+        // Make mtimes claim the OPPOSITE order so only the history clock can stale it.
         setMtime(summaryPath, '2000-01-01T00:00:00.000Z');
         setMtime(verificationPath, '2030-01-01T00:00:00.000Z');
 
-        // No seam injected → the real defaultPhaseCleanCommitTimesMs / execGit path.
-        const result = readVerificationStatus(dir);
-        assert.equal(
-          result.status,
-          'stale',
-          'summary committed after the verification must read stale on the real git clock, and the dash-named file must resolve through the `--` pathspec guard',
-        );
+        // No seam injected → the real defaultPhaseCleanCommitTimesMs / vcs path.
+        const result = fossilFixtures.withFossilEnv(repo, () => readVerificationStatus(dir));
+        assert.equal(result.status, 'stale', 'summary committed after the verification must read stale on the history clock');
         assert.equal(result.next_command, '/gsd-execute-phase 01');
       } finally {
-        cleanup(repo);
+        fossilFixtures.cleanupFossilRepo(repo);
       }
     },
   );
 
   test(
-    'real git: a committed summary edited on disk (dirty) reads stale via mtime, not shadowed by its commit time (#2348 dirty regression, end-to-end)',
-    { skip: GIT_AVAILABLE ? false : 'git binary not available' },
+    'real fossil: a committed summary edited on disk reads stale via mtime, not shadowed by its commit time (#2348 dirty regression, end-to-end)',
+    { skip: skipUnlessTool('fossil') },
     () => {
-      const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2348-realgit-dirty-'));
-      const runGit = (args, extraEnv) =>
-        gitOrThrow(args, {
-          cwd: repo,
-          timeoutMs: GIT_TIMEOUT_MS,
-          env: { ...process.env, GIT_TERMINAL_PROMPT: '0', ...(extraEnv || {}) },
-        });
-      const commitEnvAt = (iso) => ({ GIT_AUTHOR_DATE: iso + '+00:00', GIT_COMMITTER_DATE: iso + '+00:00' });
+      const repo = fossilFixtures.createFossilRepo({ prefix: 'gsd-2348-realfossil-dirty-' });
       try {
-        runGit(['init', '-q']);
-        runGit(['config', 'user.email', 'test@example.com']);
-        runGit(['config', 'user.name', 'Test']);
-        runGit(['config', 'commit.gpgsign', 'false']);
-
-        const dir = path.join(repo, '.planning', 'phases', '01-real');
+        const dir = path.join(repo.main, '.planning', 'phases', '01-real');
         fs.mkdirSync(dir, { recursive: true });
         const verificationPath = path.join(dir, '01-VERIFICATION.md');
         const summaryPath = path.join(dir, '01-01-SUMMARY.md');
 
         fs.writeFileSync(verificationPath, '---\nstatus: passed\n---\n');
         fs.writeFileSync(summaryPath, '# Summary');
-        // Commit BOTH together — identical commit time, so commit time alone
-        // would read "not stale".
-        runGit(['add', '--', verificationPath, summaryPath]);
-        runGit(['commit', '-q', '-m', 'add phase'], commitEnvAt('2026-07-16T22:50:00'));
+        // Commit BOTH together — identical commit time, so commit time alone would read "not stale".
+        commitAt(repo, ['.planning/phases/01-real/01-VERIFICATION.md', '.planning/phases/01-real/01-01-SUMMARY.md'], 'add phase', '2026-07-16T22:50:00');
 
-        // Edit the summary again WITHOUT committing → working tree diverges from HEAD.
+        // Edit the summary again WITHOUT committing → the checkout differs from the check-in.
         fs.writeFileSync(summaryPath, '# Summary edited');
         setMtime(verificationPath, '2026-07-16T22:50:00.000Z'); // clean → commit time used
-        setMtime(summaryPath, '2026-07-16T22:54:00.000Z'); // dirty → this later mtime is used
+        setMtime(summaryPath, '2026-07-16T22:54:00.000Z'); // edited → this later mtime is used
 
-        const result = readVerificationStatus(dir);
-        assert.equal(
-          result.status,
-          'stale',
-          'a committed-then-edited (dirty) summary must read stale via mtime, not be shadowed by its now-stale commit time',
-        );
+        const result = fossilFixtures.withFossilEnv(repo, () => readVerificationStatus(dir));
+        assert.equal(result.status, 'stale', 'an edited summary must read stale via mtime, not its now-stale commit time');
         assert.equal(result.next_command, '/gsd-execute-phase 01');
       } finally {
-        cleanup(repo);
+        fossilFixtures.cleanupFossilRepo(repo);
       }
     },
   );
 
-  // ── #2348: default resolver two-call error handling (hermetic, injected execGit) ──
+  // ── #2348: default resolver error handling (hermetic, injected fossil exec) ──
 
-  const okResult = (stdout) => ({ exitCode: 0, stdout, stderr: '', signal: null, error: null });
-  const errResult = () => ({
-    exitCode: 127,
-    stdout: '',
-    stderr: 'git: not found',
-    signal: null,
-    error: new Error('ENOENT'),
-  });
-  const nonzeroResult = () => ({ exitCode: 128, stdout: '', stderr: 'fatal', signal: null, error: null });
-  // Fake execGit dispatching on the git subcommand (args[0]).
-  const fakeExecGit = ({ log, diff }) => (args) => {
-    if (args[0] === 'log') return log;
-    if (args[0] === 'diff') return diff;
-    throw new Error(`unexpected git ${args.join(' ')}`);
-  };
-  // Reverse-chronological `git log --name-only` fixture: summary newer than verification.
-  const LOG_OUT = [
-    '2000',
-    '',
-    '.planning/phases/01-x/01-01-SUMMARY.md',
-    '',
-    '1000',
-    '',
-    '.planning/phases/01-x/01-VERIFICATION.md',
-  ].join('\n');
+  const okResult = (stdout) => ({ exitCode: 0, stdout, stderr: '', signal: null, error: null, timedOut: false });
+  const errResult = () => ({ exitCode: 127, stdout: '', stderr: 'fossil: not found', signal: null, error: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }), timedOut: false });
+  const nonzeroResult = () => ({ exitCode: 1, stdout: '', stderr: 'fatal', signal: null, error: null, timedOut: false });
   const FILES = ['01-VERIFICATION.md', '01-01-SUMMARY.md'];
+  const HISTORY = okResult(JSON.stringify({
+    '.planning/phases/01-x/01-VERIFICATION.md': 1000 * 1000,
+    '.planning/phases/01-x/01-01-SUMMARY.md': 2000 * 1000,
+  }));
+  /** A temp checkout marker (no fossil needed) plus a fake exec dispatching on the subcommand. */
+  function resolverFixture(t, { sql, changes }) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2348-resolver-'));
+    t.after(() => cleanup(root));
+    fs.writeFileSync(path.join(root, '.fslckout'), '');
+    const phaseDir = path.join(root, '.planning', 'phases', '01-x');
+    fs.mkdirSync(phaseDir, { recursive: true });
+    const exec = (args) => {
+      if (args[0] === 'sql') return sql;
+      if (args[0] === 'info') return okResult(`local-root:   ${root.replace(/\\/g, '/')}/\nrepository:   ${root.replace(/\\/g, '/')}/r.fossil`);
+      if (args[0] === 'changes') return changes;
+      throw new Error(`unexpected fossil ${args.join(' ')}`);
+    };
+    return { phaseDir, deps: { exec } };
+  }
 
-  test('resolver: parses commit times and drops a file the dirty-check reports (#2348)', () => {
-    const map = defaultPhaseCleanCommitTimesMs(
-      '/repo/.planning/phases/01-x',
-      FILES,
-      fakeExecGit({ log: okResult(LOG_OUT), diff: okResult('.planning/phases/01-x/01-01-SUMMARY.md') }),
-    );
-    assert.equal(map.get('01-VERIFICATION.md'), 1000 * 1000, 'verification commit time (seconds→ms)');
-    assert.equal(map.has('01-01-SUMMARY.md'), false, 'dirty summary dropped → will use mtime');
+  test('resolver: reads change times and drops a file the checkout has edited (#2348)', (t) => {
+    const { phaseDir, deps } = resolverFixture(t, { sql: HISTORY, changes: okResult('EDITED     .planning/phases/01-x/01-01-SUMMARY.md') });
+    const map = defaultPhaseCleanCommitTimesMs(phaseDir, FILES, deps);
+    assert.equal(map.get('01-VERIFICATION.md'), 1000 * 1000);
+    assert.equal(map.has('01-01-SUMMARY.md'), false, 'edited summary dropped → will use mtime');
   });
 
-  test('resolver: clean tree (dirty-check reports nothing) keeps all commit times (#2348)', () => {
-    const map = defaultPhaseCleanCommitTimesMs(
-      '/repo/.planning/phases/01-x',
-      FILES,
-      fakeExecGit({ log: okResult(LOG_OUT), diff: okResult('') }),
-    );
+  test('resolver: a clean checkout keeps all change times; an extra file does not count as an edit (#2348)', (t) => {
+    const { phaseDir, deps } = resolverFixture(t, { sql: HISTORY, changes: okResult('EXTRA      .planning/phases/01-x/01-01-SUMMARY.md') });
+    const map = defaultPhaseCleanCommitTimesMs(phaseDir, FILES, deps);
     assert.equal(map.get('01-VERIFICATION.md'), 1000 * 1000);
     assert.equal(map.get('01-01-SUMMARY.md'), 2000 * 1000);
   });
 
-  test('resolver: FAILS SAFE (empty map) when the dirty-check errors after git log succeeds (#2348)', () => {
-    const map = defaultPhaseCleanCommitTimesMs(
-      '/repo/.planning/phases/01-x',
-      FILES,
-      fakeExecGit({ log: okResult(LOG_OUT), diff: errResult() }),
-    );
-    assert.equal(
-      map.size,
-      0,
-      'an inconclusive dirty-check must discard commit times so every file falls back to mtime',
-    );
+  test('resolver: FAILS SAFE (empty map) when the edit check cannot run or exits non-zero (#2348)', (t) => {
+    for (const changes of [errResult(), nonzeroResult()]) {
+      const { phaseDir, deps } = resolverFixture(t, { sql: HISTORY, changes });
+      assert.equal(defaultPhaseCleanCommitTimesMs(phaseDir, FILES, deps).size, 0,
+        'an inconclusive edit check must discard change times so every file falls back to mtime');
+    }
   });
 
-  test('resolver: FAILS SAFE (empty map) when the dirty-check exits non-zero (#2348)', () => {
-    const map = defaultPhaseCleanCommitTimesMs(
-      '/repo/.planning/phases/01-x',
-      FILES,
-      fakeExecGit({ log: okResult(LOG_OUT), diff: nonzeroResult() }),
-    );
-    assert.equal(map.size, 0);
+  test('resolver: empty map (mtime fallback) when the history read fails or is unparseable (#2348)', (t) => {
+    for (const sql of [errResult(), nonzeroResult(), okResult('not json')]) {
+      // changes would throw if consulted — proves a history failure short-circuits before it.
+      const { phaseDir, deps } = resolverFixture(t, { sql, changes: undefined });
+      assert.equal(defaultPhaseCleanCommitTimesMs(phaseDir, FILES, deps).size, 0);
+    }
   });
 
-  test('resolver: empty map (mtime fallback) when git log itself fails (#2348)', () => {
-    const map = defaultPhaseCleanCommitTimesMs(
-      '/repo/.planning/phases/01-x',
-      FILES,
-      // diff would throw if consulted — proves log-failure short-circuits before it.
-      fakeExecGit({ log: errResult(), diff: undefined }),
-    );
-    assert.equal(map.size, 0);
+  test('resolver: no checkout → empty map without asking fossil (#2348)', (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2348-nocheckout-'));
+    t.after(() => cleanup(dir));
+    const exec = () => { throw new Error('fossil must not run'); };
+    assert.equal(defaultPhaseCleanCommitTimesMs(dir, FILES, { exec }).size, 0);
   });
 
   // ── Task 2 (B1): ship.md gate sentinel contract anchor ────────────────────
@@ -1473,11 +1467,11 @@ describe('#4142: opts.convention threads through findStaleVerificationSummary', 
 // readVerificationStatus completion gate. Exercise the real CLI verdict so a
 // cross-phase report cannot satisfy the gate merely by sitting in the bracket
 // phase's directory.
-describe('#4142: phase complete verdict scopes bracket verification reports', () => {
+describe('#4142: phase complete verdict scopes bracket verification reports', { skip: NO_FOSSIL }, () => {
   const { runGsdTools, homeSandboxEnv } = require('./helpers.cjs');
 
   test('a passed cross-phase stray cannot complete a bracket phase', (t) => {
-    const projectDir = createTempGitProject('gsd-4142-phase-complete-');
+    const projectDir = createTempFossilProject('gsd-4142-phase-complete-');
     t.after(() => cleanup(projectDir));
     // An empty home: the child must not read the developer's ~/.gsd (#5594).
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4142-home-'));
@@ -1873,7 +1867,7 @@ describe('#4155: computeCoveredDigest — direct unit coverage', () => {
 
 });
 
-describe('#4155: readVerificationStatus — fingerprint supersedes legacy mtime staleness', () => {
+describe('#4155: readVerificationStatus — fingerprint supersedes legacy mtime staleness', { skip: NO_FOSSIL }, () => {
   test('a covered implementation file OUTSIDE .planning/, read through a .planning/-confined opts.fs (src/planning-inspect.cts\'s exact seam) → status stays passed, not stale', () => {
     // #4155 review finding (blocking): src/planning-inspect.cts:1253 injects
     // containmentEnforcingVerificationFs(paths.planning) — confined to
@@ -1887,7 +1881,7 @@ describe('#4155: readVerificationStatus — fingerprint supersedes legacy mtime 
     // project (findProjectRoot must resolve past the phase dir to the real
     // root) and a confinement fs scoped ONLY to .planning/, mirroring
     // planning-inspect.cts's containmentEnforcingVerificationFs byte-for-byte.
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const planningRoot = path.join(projectDir, '.planning');
       const phaseDir = path.join(planningRoot, 'phases', '01-example');
@@ -2104,11 +2098,11 @@ describe('#4155: readVerificationStatus — fingerprint supersedes legacy mtime 
   });
 });
 
-describe('#4155: verification.fingerprint CLI', () => {
-  const { runGsdTools, createTempGitProject } = require('./helpers.cjs');
+describe('#4155: verification.fingerprint CLI', { skip: NO_FOSSIL }, () => {
+  const { runGsdTools } = require('./helpers.cjs');
 
   test('emits a covered_digest matching the direct computeCoveredDigest call, sorted covered_files', () => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-example');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -2142,7 +2136,7 @@ describe('#4155: verification.fingerprint CLI', () => {
   });
 
   test('a missing covered file fails the whole command (fail closed, no partial fingerprint)', () => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-example');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -2164,7 +2158,7 @@ describe('#4155: verification.fingerprint CLI', () => {
     // resolution. This test uses a genuine `.planning/phases/NN-x/` tree
     // under a real project root, and covers an implementation file OUTSIDE
     // `.planning/` entirely — the exact shape a live verifier agent produces.
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-example');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -2251,7 +2245,7 @@ function writeSharedDocs4623(projectDir, { roadmapDone = false, reqDone = false 
 
 const SHARED_DOCS_4623 = ['.planning/ROADMAP.md', '.planning/REQUIREMENTS.md'];
 
-describe('#5351: covered-input fingerprints normalize only CRLF byte pairs in v4', () => {
+describe('#5351: covered-input fingerprints normalize only CRLF byte pairs in v4', { skip: NO_FOSSIL }, () => {
   const crypto = require('node:crypto');
   const fc = require('./helpers/fast-check-setup.cjs');
   const { runGsdTools } = require('./helpers.cjs');
@@ -2347,7 +2341,7 @@ describe('#5351: covered-input fingerprints normalize only CRLF byte pairs in v4
 
   for (const version of [1, 2, 3]) {
     test(`a stored v${version} report retains raw-byte semantics across the v4 upgrade`, (t) => {
-      const root = createTempGitProject();
+      const root = createTempFossilProject();
       t.after(() => cleanup(root));
       const phase = makePhase4623(root, '01-legacy');
       const covered = [...phase.ownFiles, 'impl.bin'];
@@ -2365,7 +2359,7 @@ describe('#5351: covered-input fingerprints normalize only CRLF byte pairs in v4
   }
 
   test('CLI LF fingerprint → CRLF checkout remains passed; a real edit reads stale', (t) => {
-    const root = createTempGitProject();
+    const root = createTempFossilProject();
     t.after(() => cleanup(root));
     const phase = makePhase4623(root, '01-checkout');
     fs.writeFileSync(path.join(root, 'impl.txt'), 'line one\nline two\n');
@@ -2654,7 +2648,7 @@ describe('#4623: computeCoveredDigest v2 — shared planning documents do not en
   });
 });
 
-describe('#4623: readVerificationStatus — shared planning documents no longer stale a phase', () => {
+describe('#4623: readVerificationStatus — shared planning documents no longer stale a phase', { skip: NO_FOSSIL }, () => {
   const { runGsdTools } = require('./helpers.cjs');
 
   function fingerprintViaCli(projectDir, phase, coveredFiles) {
@@ -2664,7 +2658,7 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   }
 
   test('AC1 cross-phase: completing phase A (roadmap + requirement bookkeeping) leaves phase B passed; B\'s own artifact change still stales B alone', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     writeSharedDocs4623(projectDir);
     const a = makePhase4623(projectDir, '01-alpha');
@@ -2689,7 +2683,7 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   });
 
   test('same-phase: the phase\'s own `requirements mark-complete` and `phase.complete` writes do not stale it', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     writeSharedDocs4623(projectDir);
     const a = makePhase4623(projectDir, '01-alpha');
@@ -2706,7 +2700,7 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   });
 
   test('a legacy v1 report keeps v1 semantics: passed while untouched, stale on a shared-doc edit, and the CLI re-fingerprint is the remedy', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     writeSharedDocs4623(projectDir);
     const a = makePhase4623(projectDir, '01-alpha');
@@ -2730,7 +2724,7 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   });
 
   test('workstream scope through the READ path: the workstream\'s own ROADMAP.md flip leaves its phase passed; its PLAN edit stales it', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const wsRoot = path.join(projectDir, '.planning', 'workstreams', 'payments');
     const phaseDir = path.join(wsRoot, 'phases', '01-alpha');
@@ -2753,7 +2747,7 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   });
 
   test('a phase directory that is not <planning-root>/phases/<phase> nominates no extra root: implementation evidence beside it stays hashed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const fakePhase = path.join(projectDir, 'src', 'phases', '01-fake');
     fs.mkdirSync(fakePhase, { recursive: true });
@@ -2771,7 +2765,7 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   });
 
   test('a digest under an unknown fingerprint version is stale (fail closed)', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const a = makePhase4623(projectDir, '01-alpha');
     writeReport4623(a, a.ownFiles, 'v9:sha256:' + 'a'.repeat(64));
@@ -2779,11 +2773,11 @@ describe('#4623: readVerificationStatus — shared planning documents no longer 
   });
 });
 
-describe('#4623: verification.fingerprint CLI — --files forms and the phase-dir guard', () => {
+describe('#4623: verification.fingerprint CLI — --files forms and the phase-dir guard', { skip: NO_FOSSIL }, () => {
   const { runGsdTools } = require('./helpers.cjs');
 
   function setup() {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     const a = makePhase4623(projectDir, '01-alpha');
     fs.mkdirSync(path.join(projectDir, 'fastlane'));
     fs.writeFileSync(path.join(projectDir, 'fastlane', 'Fastfile'), 'lane :x do end\n');
@@ -3103,16 +3097,16 @@ describe('#2617: no verification output suggests the deprecated colon form', () 
   });
 });
 
-describe('#2617: the phase-complete error path projects too', () => {
+describe('#2617: the phase-complete error path projects too', { skip: NO_FOSSIL }, () => {
   // The issue is explicit that fixing only the router is insufficient: the
   // user-visible surface is `phase complete`, which relays next_command into its
   // blocked-completion error. Driven through the real CLI so the assertion is on
   // what a user actually sees.
-  const { runGsdTools, createTempGitProject } = require('./helpers.cjs');
+  const { runGsdTools } = require('./helpers.cjs');
 
   for (const { id, prefix } of RUNTIMES) {
     test(`phase complete on ${id} suggests ${prefix}execute-phase`, () => {
-      const projectDir = createTempGitProject();
+      const projectDir = createTempFossilProject();
       try {
         fs.writeFileSync(
           path.join(projectDir, '.planning', 'config.json'),
@@ -3153,7 +3147,7 @@ describe('#2617: the phase-complete error path projects too', () => {
       // Finding from review: the live-CLI check previously exercised only the
       // `missing` state, so a regression in any other routed branch would show
       // up in the router's return object but not in what a user actually reads.
-      const projectDir = createTempGitProject();
+      const projectDir = createTempFossilProject();
       try {
         fs.writeFileSync(
           path.join(projectDir, '.planning', 'config.json'),
@@ -3190,11 +3184,11 @@ describe('#2617: the phase-complete error path projects too', () => {
 // --pick status` reading `missing`. These tests pin the CLI query's behavior
 // on the exact fixture shapes the workflow branches on, via the real CLI
 // (runGsdTools), not the in-process readVerificationStatus() helper used above.
-describe('#2868: verification status CLI drives the execute-phase stranded-phase resume', () => {
-  const { runGsdTools, createTempGitProject } = require('./helpers.cjs');
+describe('#2868: verification status CLI drives the execute-phase stranded-phase resume', { skip: NO_FOSSIL }, () => {
+  const { runGsdTools } = require('./helpers.cjs');
 
   test('D1: all plans summarized, no *-VERIFICATION.md → status is missing', () => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-example');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -3210,7 +3204,7 @@ describe('#2868: verification status CLI drives the execute-phase stranded-phase
   });
 
   test('D2: same fixture plus a passed *-VERIFICATION.md → status is not missing', () => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-example');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -3231,7 +3225,7 @@ describe('#2868: verification status CLI drives the execute-phase stranded-phase
   });
 
   test('D3: one plan lacking a SUMMARY and no verification → still missing (not conflated with "stranded")', () => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     try {
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-example');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -3405,8 +3399,8 @@ describe('#4806: unparseable VERIFICATION.md frontmatter reports a parse error, 
 // `--project-dir` is validated and honored by the dispatcher, but verification
 // derives its root from a PHASE DIRECTORY — `verification.fingerprint` and the
 // staleness recompute behind `verification.status` / `phase.complete` — and
-// never saw it. Fixture: a project with its own `.git`, `.planning` symlinked
-// to a sibling externally git-managed store, and the phase directory addressed
+// never saw it. Fixture: a project that is its own Fossil checkout, `.planning` symlinked
+// to a sibling store that is a separate Fossil checkout, and the phase directory addressed
 // by its REAL store path (the phase-dir walk-up alone lands on the wrong root).
 // Kept in this file, not a new one: lint-test-file-count caps verification.cjs
 // at two test files.
@@ -3418,7 +3412,7 @@ function fingerprintDigest(result) {
   return JSON.parse(result.output).covered_digest;
 }
 
-describe('#4894 --project-dir reaches verification root resolution', () => {
+describe('#4894 --project-dir reaches verification root resolution', { skip: NO_FOSSIL }, () => {
   const { runGsdTools } = require('./helpers.cjs');
   let base;
   let proj;
@@ -3427,13 +3421,11 @@ describe('#4894 --project-dir reaches verification root resolution', () => {
 
   beforeEach(() => {
     base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-4894-')));
-    proj = path.join(base, 'proj');
-    store = path.join(base, 'store');
+    proj = createTempFossilCheckout('gsd-4894-proj-');
+    store = createTempFossilCheckout('gsd-4894-store-');
     realPhaseDir = path.join(store, 'phases', '01-x');
     fs.mkdirSync(path.join(proj, 'src'), { recursive: true });
-    fs.mkdirSync(path.join(proj, '.git'));
     fs.mkdirSync(realPhaseDir, { recursive: true });
-    fs.mkdirSync(path.join(store, '.git'));
     fs.writeFileSync(path.join(store, 'config.json'), '{}');
     fs.writeFileSync(path.join(proj, 'src', 'a.txt'), 'hi\n');
     fs.writeFileSync(path.join(base, 'outside.txt'), 'not in the project\n');
@@ -3441,6 +3433,8 @@ describe('#4894 --project-dir reaches verification root resolution', () => {
   });
 
   afterEach(() => {
+    cleanup(proj);
+    cleanup(store);
     cleanup(base);
   });
 
@@ -3554,8 +3548,8 @@ describe('#4894 --project-dir reaches verification root resolution', () => {
 // Rows explicitly marked fail-first below are expected to fail against
 // today's (v2, single-root, non-filtering, non-unioning) code.
 // ═══════════════════════════════════════════════════════════════════════════
-describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 2)', () => {
-  const { runGsdTools, createTempGitProject } = require('./helpers.cjs');
+describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 2)', { skip: NO_FOSSIL }, () => {
+  const { runGsdTools } = require('./helpers.cjs');
 
   function fpCli(projectDir, phaseDir, files) {
     return runGsdTools(['verification', 'fingerprint', phaseDir, ...files], projectDir);
@@ -3581,14 +3575,8 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // out-of-repo store, mirroring the documented "keep planning content out of
   // the tracked repo" layout. `dir`/`junction` per platform (#5095 brief).
   function mkSymlinkedPlanningProject(prefix) {
-    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-proj-`));
+    const projectDir = createTempFossilCheckout(`${prefix}-proj-`);
     const store = fs.mkdtempSync(path.join(os.tmpdir(), `${prefix}-store-`));
-    const gitOpts = { cwd: projectDir, timeoutMs: GIT_TIMEOUT_MS };
-    gitOrThrow(['init', '-q'], gitOpts);
-    gitOrThrow(['config', 'user.email', 'test@test.com'], gitOpts);
-    gitOrThrow(['config', 'user.name', 'Test'], gitOpts);
-    gitOrThrow(['config', 'commit.gpgsign', 'false'], gitOpts);
-    gitOrThrow(['commit', '--allow-empty', '-q', '-m', 'init'], gitOpts);
     fs.mkdirSync(path.join(store, 'phases'), { recursive: true });
     fs.symlinkSync(store, path.join(projectDir, '.planning'), process.platform === 'win32' ? 'junction' : 'dir');
     return { projectDir, store };
@@ -3596,7 +3584,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 1: happy path, current-version digest ─────────────────────────────
   test('row 1: declared [plan, summary, impl], fresh → v5 digest; status passed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -3620,7 +3608,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 2 (CLI, fail-first #4857): a report is never an input to its own digest ──
   test('row 2: declared includes the report itself → digest unaffected; compute → write → recompute stable', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -3688,7 +3676,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   });
 
   test('row 3 (CLI): fingerprinting only the report fails closed with no plans, succeeds when plans exist (R5, fail-first)', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -3751,7 +3739,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 6 (CLI, fail-first #4817): the emitter covers what the checker requires ──
   test('row 6: emitted covered_files ⊇ every live plan/summary even when the declared set omits them', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -3779,7 +3767,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // ── Row 7 (negative, regression-lock — R1(b)): a plan added after a v3
   // fingerprint changes the input set, so the digest → stale. ─────────────
   test('row 7: a plan added after fingerprinting → stale', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -3799,7 +3787,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 8 (positive control, regression-lock) ─────────────────────────────
   test('row 8: covered impl file edited after fingerprinting → stale (positive control)', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -3828,7 +3816,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // completes the covered set and the digest includes the live artifacts). ──────────────────────
   describe('stale diagnostic for a legacy report with an undeclared plan/summary (#4817)', () => {
     function legacyProject(t, { declared, version = 1 }) {
-      const projectDir = createTempGitProject();
+      const projectDir = createTempFossilProject();
       t.after(() => cleanup(projectDir));
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -3889,7 +3877,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
     });
 
     test('a current-version report written by the emitter never shows an uncovered artifact', (t) => {
-      const projectDir = createTempGitProject();
+      const projectDir = createTempFossilProject();
       t.after(() => cleanup(projectDir));
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -3906,7 +3894,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   describe('stale diagnostic names the covered files that moved (#4857)', () => {
     function stampedProject(t) {
-      const projectDir = createTempGitProject();
+      const projectDir = createTempFossilProject();
       t.after(() => cleanup(projectDir));
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -3970,7 +3958,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // digest still reads passed — the checker adds the same union on both
   // sides, so the caller never has to enumerate plans/summaries itself. ────
   test('R1(a): --raw digest + a self-written declared list omitting plans/summaries → status passed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4082,7 +4070,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 15 (CLI, independence): a self-covering v2 report heals with one current-version restamp ──
   test('row 15: a stored v2 digest that covered the report stays stale; a current-version restamp is stable', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4113,7 +4101,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 16 (CLI, fail-first, boundary): nested plans/ and a superseded plan ──
   test('row 16: emitter includes nested plans/ files and a superseded plan; checker passes', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4149,7 +4137,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 17 (boundary, regression-lock): spelling normalization ───────────
   test('row 17: "./.planning/…" and ".planning//phases/…" normalize to the same current-version digest', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4164,7 +4152,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
 
   // ── Row 21 (cross-platform, regression-lock): backslash spelling ─────────
   test('row 21: a backslash-spelled declared path hashes the same file as its forward-slash spelling', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4180,14 +4168,12 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // once artifact paths are mapped to the root they actually live in.
   test('R2: #4894 --project-dir layout with plans in the store phase dir → fingerprint then status passed', (t) => {
     const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5095-r2-')));
-    t.after(() => cleanup(base));
-    const proj = path.join(base, 'proj');
-    const store = path.join(base, 'store');
+    const proj = createTempFossilCheckout('gsd-5095-r2-proj-');
+    const store = createTempFossilCheckout('gsd-5095-r2-store-');
+    t.after(() => { cleanup(proj); cleanup(store); cleanup(base); });
     const realPhaseDir = path.join(store, 'phases', '01-x');
     fs.mkdirSync(path.join(proj, 'src'), { recursive: true });
-    fs.mkdirSync(path.join(proj, '.git'));
     fs.mkdirSync(realPhaseDir, { recursive: true });
-    fs.mkdirSync(path.join(store, '.git'));
     fs.writeFileSync(path.join(store, 'config.json'), '{}');
     fs.writeFileSync(path.join(proj, 'src', 'a.txt'), 'hi\n');
     fs.symlinkSync(store, path.join(proj, '.planning'), symlinkType);
@@ -4215,7 +4201,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // the phase's real plan/summary still do — one report predicate on both
   // sides (R3).
   test('R3: 07-PLAN-01-VERIFICATION.md is both plan-shaped and report-shaped → excluded from covered_files; status passed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '07-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4245,10 +4231,10 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // but `.planning/phases` is symlinked to a separate store dir holding the
   // phase (the phase's own planning root, per sharedPlanningRoots/R4). ─────
   test('R4: .planning is real, .planning/phases symlinks to a separate phase store → fingerprint + status passed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     const phasesStore = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5095-r4-phases-store-'));
     t.after(() => { cleanup(projectDir); cleanup(phasesStore); });
-    // createTempGitProject() already created a real `.planning/phases`; this
+    // createTempFossilProject() already created a real `.planning/phases`; this
     // fixture needs `.planning` to stay real but `.planning/phases` to be a
     // symlink to a separate store, so the pre-created real `phases` dir must
     // be removed before the symlink is created in its place.
@@ -4279,10 +4265,10 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // passed after the v3 upgrade — v1/v2 recomputation is version-pinned and
   // untouched by the v3 union/filter changes. ──────────────────────────────
   test('R4/R1(a): in-repo .planning -> docs/planning alias; stored v2 digest built with alias spelling stays passed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const realPhaseDir = path.join(projectDir, 'docs', 'planning', 'phases', '01-foo');
-    // createTempGitProject() already created a real `.planning` dir; the
+    // createTempFossilProject() already created a real `.planning` dir; the
     // fixture here needs `docs/planning` to be the REAL directory and
     // `.planning` to be a symlink pointing at it, so the pre-created real
     // dir must be removed before the symlink is created in its place.
@@ -4310,7 +4296,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // — the phase-relative-suffix-matchable form `allCurrentArtifactsCovered`
   // already accepted before the v3 upgrade — must stay passed. ─────────────
   test('R4/R1(b): stored v2 report with a redundant dot-prefixed spelling stays passed (suffix path)', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -4338,7 +4324,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // `.planning/workstreams/ws1/phases/<phase>/…`, not dropped (null) and not
   // silently re-hashed under a same-named root-scope phase. ────────────────
   test('R7(a): .planning/workstreams/ws1/phases symlinked to a separate store → spelled under the workstream scope; status passed', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     const store = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5095-r7a-store-'));
     t.after(() => { cleanup(projectDir); cleanup(store); });
     fs.mkdirSync(path.join(projectDir, '.planning', 'workstreams', 'ws1'), { recursive: true });
@@ -4376,7 +4362,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
   // same-named root-scope phase's — proven by mutating only the workstream
   // store's plan and observing `stale`. ────────────────────────────────────
   test('R7(b): same-name phase in root scope and workstream scope → the workstream file is hashed, not the root one', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     const wsStore = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-5095-r7b-store-'));
     t.after(() => { cleanup(projectDir); cleanup(wsStore); });
 
@@ -4484,7 +4470,7 @@ describe('fingerprint input set is closed and idempotent (#5095, ADR-5057 Phase 
         projectDir = built.projectDir;
         store = built.store;
       } else {
-        projectDir = createTempGitProject();
+        projectDir = createTempFossilProject();
       }
       const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
       fs.mkdirSync(phaseDir, { recursive: true });
@@ -5249,7 +5235,7 @@ function errorEnvelope5118(stderr) {
   return null;
 }
 
-describe('#5118 D: every CLI surface translates the out-of-set error once, centrally', () => {
+describe('#5118 D: every CLI surface translates the out-of-set error once, centrally', { skip: NO_FOSSIL }, () => {
   const { runGsdTools } = require('./helpers.cjs');
 
   function project(t, status) {
@@ -5306,19 +5292,16 @@ describe('#5118 D: every CLI surface translates the out-of-set error once, centr
   }
 
   test('B1: phase complete with a bad report in ANOTHER phase fails before its first write — STATE.md and ROADMAP.md byte-identical, no commit, lock released', (t) => {
-    const { createTempGitProject } = require('./helpers.cjs');
-    const { execFileSync } = require('node:child_process');
-    const projectDir = createTempGitProject('gsd-5118-b1-');
+    const projectDir = createTempFossilProject('gsd-5118-b1-');
     t.after(() => cleanup(projectDir));
     writeSurfaceFixture5118(projectDir, 'passed');
     const otherPhase = path.join(projectDir, '.planning', 'phases', '02-api');
     fs.mkdirSync(otherPhase, { recursive: true });
     fs.writeFileSync(path.join(otherPhase, '02-VERIFICATION.md'), '---\nstatus: verified\n---\n');
-    const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
-    const git = (...args) => execFileSync('git', args, { cwd: projectDir, encoding: 'utf-8', timeout: GIT_TIMEOUT_MS }).trim();
-    git('add', '-A');
-    git('commit', '-q', '-m', 'seed');
-    const head = git('rev-parse', 'HEAD');
+    const fx = FOSSIL_FIXTURES.get(projectDir);
+    fossilOrThrow(fx, ['addremove']);
+    fossilOrThrow(fx, ['commit', '-m', 'seed', '--no-warnings', '--nosync', '--hash']);
+    const head = headOf(fx);
     const before = planningBytes(projectDir);
 
     const res = runGsdTools(['--json-errors', 'phase', 'complete', '1'], projectDir);
@@ -5328,8 +5311,9 @@ describe('#5118 D: every CLI surface translates the out-of-set error once, centr
     assert.equal(envelope.reason, 'verification_status_invalid');
     assert.ok(envelope.message.includes('02-VERIFICATION.md'), 'the error names the OTHER phase\'s report');
     assert.deepEqual(planningBytes(projectDir), before, 'no planning file changed');
-    assert.equal(git('rev-parse', 'HEAD'), head, 'no commit');
-    assert.equal(git('status', '--porcelain'), '', 'the working tree is untouched');
+    assert.equal(headOf(fx), head, 'no commit');
+    assert.equal(fossilOrThrow(fx, ['changes']), '', 'no tracked file changed');
+    assert.equal(fossilOrThrow(fx, ['extras']), '', 'no untracked file appeared');
     assert.equal(fs.existsSync(path.join(projectDir, '.planning', '.lock')), false, 'the planning lock is released');
 
     // CONTROL: the same fixture with the other report in set completes.
@@ -5933,7 +5917,7 @@ describe('#5118 G: workflows surface verification-status errors instead of readi
 // `cmdScaffold` names files with `normalizePhaseName` (`03`, `05`). The exact tier compared only the
 // literal token, so a project-coded or unpadded directory's own `NN-UAT.md` / `NN-VERIFICATION.md`
 // lost to a sibling that sorts first (`NN-HUMAN-UAT.md`, `NN-CORRECTION-VERIFICATION.md`).
-describe('#5931: a project-coded or unpadded phase dir resolves the scaffolder-written artifact name', () => {
+describe('#5931: a project-coded or unpadded phase dir resolves the scaffolder-written artifact name', { skip: NO_FOSSIL }, () => {
   const phaseId = require('../gsd-core/bin/lib/phase-id.cjs');
   const optionsFor = (dirName) => ({ phaseToken: phaseId.extractPhaseToken(dirName), phaseDirName: dirName });
 
@@ -6022,7 +6006,7 @@ describe('#5931: a project-coded or unpadded phase dir resolves the scaffolder-w
   for (const [dirName, projectCode] of [['XR-03-demo', 'XR'], ['03-demo', null], ['3-demo', null]]) {
     test(`parity (real scaffold): dir ${dirName}, scaffold --phase 3 writes the file the resolver selects`, () => {
       const { runGsdTools } = require('./helpers.cjs');
-      const project = createTempGitProject();
+      const project = createTempFossilProject();
       try {
         if (projectCode) {
           fs.writeFileSync(path.join(project, '.planning', 'config.json'), JSON.stringify({ project_code: projectCode }));
@@ -6083,10 +6067,10 @@ describe('#5931: a project-coded or unpadded phase dir resolves the scaffolder-w
 // outside a gap-closure plan (a fix touching the report's covered files) never read stale and no route
 // re-ran the verifier. A `passed` report in the same situation reads `stale` and routes to execute-phase.
 
-describe('#6078: gaps_found with a covered-input fingerprint', () => {
-  /** A git project with one covered file and a report of `status` carrying its current-version fingerprint. */
+describe('#6078: gaps_found with a covered-input fingerprint', { skip: NO_FOSSIL }, () => {
+  /** A Fossil project with one covered file and a report of `status` carrying its current-version fingerprint. */
   function project(t, status, extraFrontmatter = null) {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });
@@ -6168,7 +6152,7 @@ describe('#6078: gaps_found with a covered-input fingerprint', () => {
   });
 
   test('a v2 digest on a gaps_found report: an undeclared plan added after verification reads stale; unchanged reads gaps_found', (t) => {
-    const projectDir = createTempGitProject();
+    const projectDir = createTempFossilProject();
     t.after(() => cleanup(projectDir));
     const phaseDir = path.join(projectDir, '.planning', 'phases', '01-foo');
     fs.mkdirSync(phaseDir, { recursive: true });

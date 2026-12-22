@@ -2,7 +2,7 @@
 
 Install GSD Core (`@opengsd/gsd-core`) into the AI coding runtime you use every day. This guide gives you the standard installer path for each supported runtime, then covers the manual path for machines without Node.js.
 
-**What you need:** Node.js 24+ and npm 10+ (or npx). If you do not have Node.js, jump to [Installing without Node.js](#installing-without-nodejs).
+**What you need:** Node.js 24+ and npm 10+ (or npx), and [Fossil](https://fossil-scm.org/home/uv/download.html) 2.29 or later on your `PATH` (check with `fossil version`). GSD manages Fossil projects only, and the installer refuses to install when `fossil` is missing or older than 2.29 (uninstall does not need it). If your project is a git repository, see [Migrating from git to Fossil](../migration/git-to-fossil.md). If you do not have Node.js, jump to [Installing without Node.js](#installing-without-nodejs).
 
 ---
 
@@ -50,9 +50,9 @@ GSD registers the following Claude Code hook events automatically on install:
 
 | Event | Hook | Purpose |
 |---|---|---|
-| `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh` | Update check, session orientation |
-| `PostToolUse` | `gsd-context-monitor.js`, `gsd-read-injection-scanner.js`, `gsd-phase-boundary.sh`, `gsd-graphify-update.sh` | Context monitoring, read-time scan, phase boundary detection |
-| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-workflow-guard.js`, `gsd-worktree-path-guard.js`, `gsd-agent-isolation-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt guard, read-before-edit, workflow + worktree safety, agent-dispatch isolation, secret-file read protection, commit validation |
+| `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh`, `gsd-planning-wiki-sync.js` | Update check, session orientation, planning-wiki pull |
+| `PostToolUse` | `gsd-context-monitor.js`, `gsd-read-injection-scanner.js`, `gsd-phase-boundary.sh`, `gsd-graphify-update.sh`, `gsd-planning-wiki-sync.js` | Context monitoring, read-time scan, phase boundary detection, planning-wiki write-through (inert unless `planning.store` is `"wiki"`) |
+| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-workflow-guard.js`, `gsd-worktree-path-guard.js`, `gsd-agent-isolation-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt guard, read-before-edit, workflow + executor-checkout path safety, agent-dispatch isolation, secret-file read protection, commit validation |
 | `SubagentStop` | `gsd-context-monitor.js` | Context headroom tracking after subagent completion |
 | `Stop` | `gsd-context-monitor.js` | Context headroom tracking before model stop |
 | `PreCompact` | `gsd-context-monitor.js` | Context awareness before conversation compaction |
@@ -259,7 +259,7 @@ GSD wires its lifecycle hooks into Kimi's native `[[hooks]]` array in `config.to
 | Event | Hook | Purpose |
 |---|---|---|
 | `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh` | Update check and session-state bootstrap at session open |
-| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-worktree-path-guard.js`, `gsd-workflow-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt-injection guard, read-before-edit guidance, worktree path safety, workflow guard, secret-file read protection, and commit validation before tool calls |
+| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-worktree-path-guard.js`, `gsd-workflow-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt-injection guard, read-before-edit guidance, executor-checkout path safety, workflow guard, secret-file read protection, and commit validation before tool calls |
 | `PostToolUse` | `gsd-context-monitor.js`, `gsd-phase-boundary.sh`, `gsd-read-injection-scanner.js`, `gsd-graphify-update.sh` | Context window tracking, phase-boundary detection, read-time injection scanning, and graph updates after tool calls |
 | `Stop` | `gsd-context-monitor.js` | Context headroom tracking before the model stops |
 | `PreCompact` | `gsd-context-monitor.js` | Context headroom tracking before compaction |
@@ -382,9 +382,9 @@ GSD registers the following events automatically on install (Claude hook event d
 
 | Event | Hook | Purpose |
 |---|---|---|
-| `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh` | Update check, session orientation |
-| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-workflow-guard.js`, `gsd-worktree-path-guard.js`, `gsd-agent-isolation-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt guard, read-before-edit, workflow + worktree safety, agent-dispatch isolation, secret-file read protection, commit validation |
-| `PostToolUse` | `gsd-context-monitor.js`, `gsd-read-injection-scanner.js`, `gsd-phase-boundary.sh`, `gsd-graphify-update.sh` | Context monitoring, read-time scan, phase boundary detection |
+| `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh`, `gsd-planning-wiki-sync.js` | Update check, session orientation, planning-wiki pull |
+| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-workflow-guard.js`, `gsd-worktree-path-guard.js`, `gsd-agent-isolation-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt guard, read-before-edit, workflow + executor-checkout path safety, agent-dispatch isolation, secret-file read protection, commit validation |
+| `PostToolUse` | `gsd-context-monitor.js`, `gsd-read-injection-scanner.js`, `gsd-phase-boundary.sh`, `gsd-graphify-update.sh`, `gsd-planning-wiki-sync.js` | Context monitoring, read-time scan, phase boundary detection, planning-wiki write-through (inert unless `planning.store` is `"wiki"`) |
 | `SubagentStop` | `gsd-context-monitor.js` | Context headroom tracking after subagent completion |
 | `SubagentStart` | `gsd-context-monitor.js` | Context headroom tracking at subagent start |
 | `Stop` | `gsd-context-monitor.js` | Context headroom tracking before model stop |
@@ -420,9 +420,9 @@ Qwen Code supports 15 hook events. GSD registers the following events automatica
 
 | Event | Hook | Purpose |
 |---|---|---|
-| `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh` | Update check, session orientation |
-| `PostToolUse` | `gsd-context-monitor.js`, `gsd-read-injection-scanner.js`, `gsd-phase-boundary.sh`, `gsd-graphify-update.sh` | Context monitoring, read-time scan, phase boundary detection |
-| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-workflow-guard.js`, `gsd-worktree-path-guard.js`, `gsd-agent-isolation-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt guard, read-before-edit, workflow + worktree safety, agent-dispatch isolation, secret-file read protection, commit validation |
+| `SessionStart` | `gsd-check-update.js`, `gsd-session-state.sh`, `gsd-planning-wiki-sync.js` | Update check, session orientation, planning-wiki pull |
+| `PostToolUse` | `gsd-context-monitor.js`, `gsd-read-injection-scanner.js`, `gsd-phase-boundary.sh`, `gsd-graphify-update.sh`, `gsd-planning-wiki-sync.js` | Context monitoring, read-time scan, phase boundary detection, planning-wiki write-through (inert unless `planning.store` is `"wiki"`) |
+| `PreToolUse` | `gsd-prompt-guard.js`, `gsd-read-guard.js`, `gsd-workflow-guard.js`, `gsd-worktree-path-guard.js`, `gsd-agent-isolation-guard.js`, `gsd-secret-read-guard.js`, `gsd-validate-commit.sh` | Prompt guard, read-before-edit, workflow + executor-checkout path safety, agent-dispatch isolation, secret-file read protection, commit validation |
 | `SubagentStop` | `gsd-context-monitor.js` | Context headroom tracking after subagent completion |
 | `SubagentStart` | `gsd-context-monitor.js` | Context headroom tracking at subagent start |
 | `Stop` | `gsd-context-monitor.js` | Context headroom tracking before model stop |
@@ -600,19 +600,21 @@ diagnostic and exits non-zero when nothing resolves.
 
 ---
 
-## Local installs across several git worktrees
+## Local installs across several Fossil checkouts
 
 A local (`--local`) install writes the includes that point at GSD's own installed
 files as absolute paths — the path the installer resolved at install time. For a
 single checkout that is invisible and works fine.
 
-It stops working once the same repository is checked out more than once. Each git
-worktree gets its own `.claude/` copy, but every one of those copies points back at
-the checkout that ran the installer. So a worktree runs its own `gsd-tools.cjs`
-(correctly resolved through `git rev-parse --show-toplevel`) while reading its
-workflow prose out of a different checkout — and the moment you update that one
-checkout, every other worktree is executing new instructions against an old engine,
-with no way to stage the update.
+It stops working once you open the same repository in more than one checkout of your
+own (separate `fossil open` directories, each with a versioned `.claude/` copy). Every
+one of those copies points back at the checkout that ran the installer. So a checkout
+runs its own `gsd-tools.cjs` (correctly resolved through `fossil info`'s `local-root:`)
+while reading its workflow prose out of a different checkout — and the moment you
+update that one checkout, every other checkout is executing new instructions against
+an old engine, with no way to stage the update. (GSD's own executor checkouts are
+different: the launcher follows their `.gsd-checkout.json` marker back to the main
+checkout's install.)
 
 Install with `--relative-includes` (or `GSD_RELATIVE_INCLUDES=1`) to write the
 includes relative to the project instead:
@@ -622,8 +624,8 @@ npx @opengsd/gsd-core@latest --claude --local --relative-includes
 ```
 
 Every emitted `@` include then reads `@.claude/gsd-core/...` rather than
-`@/absolute/path/to/checkout/.claude/gsd-core/...`, so each worktree resolves its
-own copy and the worktrees become independent.
+`@/absolute/path/to/checkout/.claude/gsd-core/...`, so each checkout resolves its
+own copy and the checkouts become independent.
 
 Notes:
 
@@ -635,8 +637,10 @@ Notes:
   locates `gsd-tools.cjs` probes `${CLAUDE_CONFIG_DIR:-$HOME/.claude}` and one such
   default per runtime; those are shell word expansions, not includes, and a relative
   value there would resolve against the current shell's directory rather than the
-  project. The launcher already probes `$(git rev-parse --show-toplevel)/.claude`
-  first, so it finds the current worktree before it ever reaches those defaults.
+  project. The launcher already probes the checkout root that `fossil info` reports
+  (`local-root:`, plus its `.claude` and `.codex` subdirectories), then the main
+  checkout an executor checkout's `.gsd-checkout.json` names, so it finds the current
+  checkout before it ever reaches those defaults.
 - **`--relative-includes` with `--global` does nothing.** The flag is only consulted
   for local installs.
 

@@ -319,14 +319,14 @@ describe('quick-batch-dispatch: buildCleanupManifestEntry — sourced FRESH from
 
     const entry = buildCleanupManifestEntry({
       agentId: 'agent-1',
-      worktreePath: '/tmp/wt-1',
+      checkoutPath: '/tmp/wt-1',
       branch: 'gsd/quick-batch/260101-abc',
       expectedBase: 'main',
       planContent,
     });
 
     assert.equal(entry.agent_id, 'agent-1');
-    assert.equal(entry.worktree_path, '/tmp/wt-1');
+    assert.equal(entry.checkout_path, '/tmp/wt-1');
     assert.equal(entry.branch, 'gsd/quick-batch/260101-abc');
     assert.equal(entry.expected_base, 'main');
     assert.deepEqual(entry.files_modified, ['src/a.ts', 'src/b.ts']);
@@ -336,7 +336,7 @@ describe('quick-batch-dispatch: buildCleanupManifestEntry — sourced FRESH from
   test('a plan declaring no files_modified/files_deleted produces empty arrays (never undefined, never guessed)', () => {
     const entry = buildCleanupManifestEntry({
       agentId: null,
-      worktreePath: '/tmp/wt-2',
+      checkoutPath: '/tmp/wt-2',
       branch: 'gsd/quick-batch/260101-def',
       expectedBase: 'main',
       planContent: '<objective>Do another thing</objective>',
@@ -348,7 +348,7 @@ describe('quick-batch-dispatch: buildCleanupManifestEntry — sourced FRESH from
   test('allowedBases is passed through only when supplied', () => {
     const withBases = buildCleanupManifestEntry({
       agentId: null,
-      worktreePath: '/tmp/wt-3',
+      checkoutPath: '/tmp/wt-3',
       branch: 'gsd/quick-batch/260101-ghi',
       expectedBase: 'main',
       allowedBases: ['main', 'next'],
@@ -358,12 +358,29 @@ describe('quick-batch-dispatch: buildCleanupManifestEntry — sourced FRESH from
 
     const withoutBases = buildCleanupManifestEntry({
       agentId: null,
-      worktreePath: '/tmp/wt-4',
+      checkoutPath: '/tmp/wt-4',
       branch: 'gsd/quick-batch/260101-jkl',
       expectedBase: 'main',
       planContent: '',
     });
     assert.equal('allowed_bases' in withoutBases, false);
+  });
+
+  test('buildCleanupManifest puts entries, in order, under the checkouts key that checkout cleanup-wave reads', () => {
+    const { buildCleanupManifest } = require('../gsd-core/bin/lib/quick-batch-dispatch.cjs');
+    const { normalizeCleanupManifest } = require('../gsd-core/bin/lib/checkout-safety.cjs');
+    const entries = ['abc', 'def'].map((id) => buildCleanupManifestEntry({
+      agentId: id,
+      checkoutPath: `/tmp/wt-${id}`,
+      branch: `gsd/quick-batch/260101-${id}`,
+      expectedBase: 'main',
+      planContent: '',
+    }));
+    const manifest = buildCleanupManifest(entries);
+    assert.deepEqual(Object.keys(manifest), ['checkouts']);
+    const read = normalizeCleanupManifest(JSON.stringify(manifest));
+    assert.equal(read.ok, true);
+    assert.deepEqual(read.entries.map((e) => [e.agent_id, e.checkout_path]), [['abc', '/tmp/wt-abc'], ['def', '/tmp/wt-def']]);
   });
 });
 

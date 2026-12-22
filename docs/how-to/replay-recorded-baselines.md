@@ -2,7 +2,7 @@
 
 **Goal:** Confirm that every `[HEAD=<value> EXPECT…]` baseline in a plan matches what its command actually prints now, before an executor runs the phase.
 
-**Prerequisites:** A `PLAN.md` whose count/match gates carry the baseline notation (see [PLAN.md → Baseline notation](../reference/plan-md.md#baseline-notation)), and a project that is a git checkout. Replay is opt-in: nothing runs it for you. For why it is shaped this way, see [ADR-4310](../adr/4310-criterion-replay.md).
+**Prerequisites:** A `PLAN.md` whose count/match gates carry the baseline notation (see [PLAN.md → Baseline notation](../reference/plan-md.md#baseline-notation)), and a project that is a Fossil checkout. Replay is opt-in: nothing runs it for you. For why it is shaped this way, see [ADR-4310](../adr/4310-criterion-replay.md).
 
 ---
 
@@ -20,14 +20,14 @@ The command runs each criterion's command at the project root and adds a `replay
 
 - `outcome: "match"`: the command printed exactly the recorded `HEAD`. The baseline was measured.
 - `outcome: "mismatch"`: it printed something else. `recorded` is what the plan says and `observed` is what the command printed. The same mismatch also appears in `warnings`.
-- `rev_drift: true`: the notation is pinned (`@<sha>`) to a commit other than the current `HEAD`. The tree may have legitimately moved since the baseline was recorded.
+- `rev_drift: true`: the notation is pinned (`@<hash>`) to a check-in other than the current one. The tree may have legitimately moved since the baseline was recorded.
 
 ## 3. Fix a mismatch
 
 1. Run the command yourself and read what it prints.
 2. If the plan's `HEAD` was a guess, replace it with the printed value. Then check the criterion still fails at HEAD. If the corrected `HEAD` already satisfies `EXPECT`, `verify plan-structure` now reports B1. Fix that as described in [Resolve baseline-notation findings](resolve-baseline-notation-findings.md).
 3. If the command is not the one the criterion means (wrong path, wrong pattern), fix the command, then re-measure `HEAD`.
-4. If `rev_drift` is true and the tree moved on purpose, re-measure and update the `@<sha>` pin.
+4. If `rev_drift` is true and the tree moved on purpose, re-measure and update the `@<hash>` pin.
 5. Re-run with `--replay` until every result is `match`.
 
 ## 4. Tell "nothing to report" from "could not look"
@@ -45,8 +45,8 @@ Each status names why a notation was not replayed:
 | `no_command` | No backtick command before the notation, and no trailing `#` comment | Put the command in backticks on the notation's line, or put the notation in a trailing `#` comment after an `<automated>` command |
 | `ambiguous_command` | Two or more backtick spans before the notation | Keep one command per notation line |
 | `malformed_command` | An unclosed quote or a trailing backslash | Fix the quoting |
-| `disallowed` | A pipe, redirect, glob, `$`, an absolute or `..` path, a program other than `grep`/`git`, a `git` subcommand other than `grep`, `ls-files`, `rev-parse` or `rev-list`, an option outside the allowlist (including abbreviations and `-f`/`-m` style options), or a path that resolves outside the project through a symlink | Rewrite the gate as one `grep` or `git` command if you can. Otherwise this gate cannot be replayed; its baseline stays a declared value |
-| `cannot_run` | The program was not found, or it was killed | Install `grep` or `git`, or check the command |
+| `disallowed` | A pipe, redirect, glob, `$`, an absolute or `..` path, a program other than `grep`/`fossil`, a `fossil` subcommand other than `grep` or `ls`, an option outside the allowlist (including abbreviations, `-f`/`-m` style options and clustered `fossil` flags), or a path that resolves outside the project through a symlink | Rewrite the gate as one `grep` or `fossil` command if you can. Otherwise this gate cannot be replayed; its baseline stays a declared value |
+| `cannot_run` | The program was not found, or it was killed | Install `grep` or `fossil`, or check the command |
 | `timeout` | The command ran longer than 10 s | Narrow the search path |
 | `output_cap` | The command printed more than 64 KiB | Use a counting flag (`-c`, `--count`) |
 | `budget_exhausted` | The 60 s total budget ran out before this command | Split the plan, or narrow the slow commands |

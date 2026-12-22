@@ -102,9 +102,11 @@ For onboarding an existing codebase before starting a new milestone, run `/gsd-o
 | `--validate` | `/gsd-quick` | Add plan-checking and post-execution verification |
 | `--chain` | `/gsd-discuss-phase` | Auto-chain discuss → plan → execute without stopping |
 | `--skip-research` | `/gsd-plan-phase` | Skip research agents when the domain is already familiar |
-| `--draft` | `/gsd-ship` | Create a draft PR instead of a ready-for-review one |
+For the full command reference with all flags, see [`docs/COMMANDS.md`](COMMANDS.md). For configuration options (model profiles, workflow agents, branching under `vcs.*`), see [`docs/CONFIGURATION.md`](CONFIGURATION.md).
 
-For the full command reference with all flags, see [`docs/COMMANDS.md`](COMMANDS.md). For configuration options (model profiles, workflow agents, git branching), see [`docs/CONFIGURATION.md`](CONFIGURATION.md).
+### Fossil projects, wiki planning and tickets
+
+GSD manages Fossil projects: `fossil` (2.29 or later) must be on `PATH`, and `/gsd-new-project` creates the repository for a new project. Each task is its own check-in with an explicit file list, parallel executors work in separate Fossil checkouts, and `/gsd-ship` merges the work branch into `trunk` and runs `fossil sync`. In a new project, planning documents live in the Fossil wiki (`planning.store: "wiki"`): `.planning/` is a local mirror that GSD pulls and pushes for you, and it is never committed. Phase and plan work is tracked as Fossil tickets — run `/gsd-tickets` once to install the GSD ticket schema, then `/gsd-inbox` to triage incoming tickets; tickets assigned to `clanker` are the agent's queue, which `/gsd-next` and `/gsd-progress` read. Coming from a git-based GSD project? Follow [Migrating a GSD project from git to Fossil](migration/git-to-fossil.md).
 
 ### The implicit first milestone
 
@@ -151,7 +153,7 @@ Until the first close, while `ROADMAP.md` carries no version token, the mileston
              │  └──────────┬─────────┘    │
              │             │              │
              │  ┌──────────▼─────────┐    │
-             │  │ /gsd-ship          │    │  <- Create PR (optional)
+             │  │ /gsd-ship          │    │  <- Merge to trunk + sync (optional)
              │  └──────────┬─────────┘    │
              │             │              │
              │     Next Phase?────────────┘
@@ -246,7 +248,7 @@ Decisions captured in CONTEXT.md as numbered bullets (`- **D-01:** …`) are che
 
 ### Isolated-run Recovery (fail-safe)
 
-A rejected worktree-isolated run halts safely and never defaults recovery to editing the primary checkout; see [Multi-agent orchestration](explanation/multi-agent-orchestration.md#isolated-run-recovery-fail-safe).
+A rejected run in an isolated executor checkout halts safely and never defaults recovery to editing the primary checkout; see [Multi-agent orchestration](explanation/multi-agent-orchestration.md#isolated-run-recovery-fail-safe).
 
 ---
 
@@ -307,9 +309,9 @@ The steps for each are in [How to park an idea for later](how-to/park-an-idea-fo
 
 Workstreams and workspaces both provide isolation, but at different levels.
 
-**Workstreams** share the same codebase and git history but isolate planning artifacts — lighter weight, good for working on multiple milestone areas concurrently. See [Work in parallel with workstreams](how-to/work-in-parallel-with-workstreams.md).
+**Workstreams** share the same codebase and Fossil history but isolate planning artifacts — lighter weight, good for working on multiple milestone areas concurrently. See [Work in parallel with workstreams](how-to/work-in-parallel-with-workstreams.md).
 
-**Workspaces** create separate repo worktrees with their own `.planning/` — heavier, for feature-branch or multi-repo isolation. See [Isolate work with workspaces](how-to/isolate-work-with-workspaces.md).
+**Workspaces** create separate Fossil checkouts (or clones) of your repos with their own `.planning/` — heavier, for feature-branch or multi-repo isolation. See [Isolate work with workspaces](how-to/isolate-work-with-workspaces.md).
 
 | Command                            | Purpose                                              |
 | ---------------------------------- | ---------------------------------------------------- |
@@ -402,7 +404,7 @@ The asymmetry is deliberate. The worst outcome is auto-passing something broken 
 ## Command And Configuration Reference
 
 - **Command Reference:** see [`docs/COMMANDS.md`](COMMANDS.md) for every stable command's flags, subcommands, and examples.
-- **Configuration Reference:** see [`docs/CONFIGURATION.md`](CONFIGURATION.md) for the full `config.json` schema, model-profile table, git branching strategies, and security settings.
+- **Configuration Reference:** see [`docs/CONFIGURATION.md`](CONFIGURATION.md) for the full `config.json` schema, model-profile table, branching strategies (`vcs.*`), and security settings.
 - **Discuss Mode:** see [`docs/workflow-discuss-mode.md`](workflow-discuss-mode.md) for interview vs assumptions mode.
 
 ### Graphify and intel capability gates
@@ -428,7 +430,7 @@ claude --dangerously-skip-permissions
 /gsd-plan-phase 1           # Research + plan + verify
 /gsd-execute-phase 1        # Parallel execution
 /gsd-verify-work 1          # Manual UAT
-/gsd-ship 1                 # Create PR from verified work
+/gsd-ship 1                 # Merge verified work into trunk, fossil sync
 /gsd-ui-review 1            # Visual audit (frontend phases)
 /clear
 /gsd-progress --next                   # Auto-detect and run next step
@@ -438,7 +440,7 @@ claude --dangerously-skip-permissions
 /gsd-pause-work --report         # Generate session summary
 ```
 
-`/gsd-ship` also reads the phase's ROADMAP.md record before it opens a PR: the phase must read complete there (checklist entry and progress-table Status), and `jq` must be installed. A phase that is unticked, has no entry, or sits in a progress table that cannot be read is refused with `PHASE_NOT_COMPLETE`, `PHASE_NOT_RECORDED` or `ROADMAP_TABLE_UNREADABLE`; `/gsd-verify-work` completes the phase. Details: [COMMANDS.md](COMMANDS.md#gsd-ship).
+`/gsd-ship` also reads the phase's ROADMAP.md record before it commits or merges anything: the phase must read complete there (checklist entry and progress-table Status), and `jq` must be installed. A phase that is unticked, has no entry, or sits in a progress table that cannot be read is refused with `PHASE_NOT_COMPLETE`, `PHASE_NOT_RECORDED` or `ROADMAP_TABLE_UNREADABLE`; `/gsd-verify-work` completes the phase. Details: [COMMANDS.md](COMMANDS.md#gsd-ship).
 
 > [!CAUTION]
 > **The permissions flag is optional.** It skips per-file confirmation while
@@ -618,7 +620,7 @@ Switch to the `inherit` profile: `/gsd-config --profile inherit`. This makes all
 
 ### Working on a Sensitive/Private Project
 
-Set `commit_docs: false` during `/gsd-new-project` or via `/gsd-settings`. Add `.planning/` to your `.gitignore`.
+With the wiki store (`planning.store: "wiki"`, the default for new projects) `.planning/` is never committed; note that the wiki pages still travel with the repository when it syncs. To keep planning docs off the shared repository entirely, stay on the files store, set `commit_docs: false` during `/gsd-new-project` or via `/gsd-settings`, and add `.planning` to the Fossil `ignore-glob` setting (`fossil forget` any planning files already committed). See [Keep planning docs out of a shared repo](how-to/keep-planning-docs-private.md).
 
 ### GSD Update Overwrote My Local Changes
 
@@ -634,7 +636,7 @@ See [docs/manual-update.md](manual-update.md) for a step-by-step manual update p
 
 ### Workflow Diagnostics (`/gsd-forensics`)
 
-When a workflow fails in a non-obvious way, run `/gsd-forensics` to generate a diagnostic report covering git history anomalies, artifact integrity, and state inconsistencies. Output goes to `.planning/forensics/`.
+When a workflow fails in a non-obvious way, run `/gsd-forensics` to generate a diagnostic report covering Fossil history anomalies, artifact integrity, and state inconsistencies. Output goes to `.planning/forensics/`.
 
 ### Pre-populated Permissions (Claude Code)
 
@@ -655,7 +657,7 @@ See [Recover and troubleshoot](how-to/recover-and-troubleshoot.md#if-parallel-ex
 | Problem                              | Solution                                                                 |
 | ------------------------------------ | ------------------------------------------------------------------------ |
 | Lost context / new session           | `/gsd-resume-work` or `/gsd-progress`                                    |
-| Phase went wrong                     | `git revert` the phase commits, then re-plan                             |
+| Phase went wrong                     | `/gsd-undo --phase NN` (backs the check-ins out with `fossil merge --backout`), then re-plan |
 | Need to change scope                 | `/gsd-phase` (default), `/gsd-phase --insert`, or `/gsd-phase --remove`  |
 | Something broke                      | `/gsd-debug "description"` (add `--diagnose` for analysis without fixes) |
 | STATE.md out of sync                 | `state validate` then `state sync` — check the report's `scope` field, not just `valid` ([interpret results](how-to/interpret-state-validate-results.md)) |
@@ -677,4 +679,5 @@ See [Recover and troubleshoot](how-to/recover-and-troubleshoot.md#if-parallel-ex
 - [Commands](COMMANDS.md)
 - [Configuration](CONFIGURATION.md)
 - [The phase loop](explanation/the-phase-loop.md)
+- [Migrating a GSD project from git to Fossil](migration/git-to-fossil.md)
 - [Community Capability Registry & EoS Registry](registries/README.md) — discover third-party Capabilities and EoS host integrations

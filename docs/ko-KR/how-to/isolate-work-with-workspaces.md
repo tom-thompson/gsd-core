@@ -1,18 +1,18 @@
 # 워크스페이스로 작업을 격리하는 방법
 
-**목표:** 피처 브랜치나 멀티 저장소 작업을 위해 별도의 git 워크트리, 독립적인 `.planning/` 루트, 그리고 선택적으로 여러 저장소를 포함하는 완전히 격리된 GSD 환경을 만듭니다.
+**목표:** 피처 브랜치나 멀티 저장소 작업을 위해 별도의 Fossil 체크아웃, 독립적인 `.planning/` 루트, 그리고 선택적으로 여러 저장소를 포함하는 완전히 격리된 GSD 환경을 만듭니다.
 
-**사전 조건:** `git`이 설치되어 있고 저장소가 워크트리를 지원해야 합니다. 멀티 저장소 워크스페이스의 경우 대상 저장소가 로컬 머신에 존재하거나 경로로 접근 가능해야 합니다.
+**사전 조건:** `fossil`(2.29 이상)이 `PATH`에 있고 대상 저장소가 Fossil 체크아웃이어야 합니다(체크아웃 루트에 `.fslckout`, 또는 Windows/이전 체크아웃의 `_FOSSIL_`). 멀티 저장소 워크스페이스의 경우 대상 저장소가 로컬 머신에 존재하거나 경로로 접근 가능해야 합니다.
 
 ---
 
 ## 워크스페이스란
 
-워크스페이스는 하나 이상의 git 워크트리(또는 클론)와 자체 `.planning/` 루트 디렉터리를 결합한 자급자족 환경입니다. 각 워크스페이스에는 다음이 포함됩니다:
+워크스페이스는 하나 이상의 Fossil 체크아웃(또는 클론)과 자체 `.planning/` 루트 디렉터리를 결합한 자급자족 환경입니다. 각 워크스페이스에는 다음이 포함됩니다:
 
 - 소스 저장소의 `.planning/`으로부터 **완전히 독립적인** 자체 `.planning/` 디렉터리 — 그 하위 디렉터리가 아님
 - 멤버 저장소를 추적하는 자체 `WORKSPACE.md` 매니페스트
-- 지정된 저장소의 git 워크트리(기본값) 또는 전체 클론이며 전용 브랜치(기본값: `workspace/<name>`)로 체크아웃됨
+- 지정된 저장소의 추가 체크아웃(기본값, 전략 이름 `worktree`: 같은 저장소 파일의 두 번째 `fossil open`이므로 워크스페이스에서 만든 체크인이 동기화 없이 소스 체크아웃에 바로 보임) 또는 클론(`clone`: `fossil clone`으로 만든 독립 저장소 파일, 명시적 `fossil sync` 때만 소스와 동기화)이며 전용 브랜치(기본값: `workspace/<name>`)로 체크아웃됨
 
 워크스페이스는 기본적으로 `~/gsd-workspaces/<name>/` 아래에 위치합니다.
 
@@ -24,8 +24,8 @@
     │   ├── PROJECT.md
     │   ├── ROADMAP.md
     │   └── ...
-    ├── hr-ui/              ← hr-ui 저장소의 워크트리 또는 클론
-    └── ZeymoAPI/           ← ZeymoAPI 저장소의 워크트리 또는 클론
+    ├── hr-ui/              ← hr-ui 저장소의 체크아웃 또는 클론
+    └── ZeymoAPI/           ← ZeymoAPI 저장소의 체크아웃 또는 클론
 ```
 
 워크스페이스의 `.planning/`이 소스 저장소와 분리되어 있으므로 소스 저장소에 존재하는 계획 상태와 충돌이나 겹침이 없습니다.
@@ -38,7 +38,7 @@
 /gsd-workspace --new --name feature-b --repos hr-ui,ZeymoAPI
 ```
 
-GSD는 `~/gsd-workspaces/feature-b/` 내에 `hr-ui`와 `ZeymoAPI`의 워크트리를 생성하고, 각각에서 `workspace/feature-b` 브랜치를 체크아웃하며, `WORKSPACE.md`를 작성하고 `/gsd-new-project`를 위한 빈 `.planning/` 디렉터리를 생성합니다.
+GSD는 `~/gsd-workspaces/feature-b/` 내에 `hr-ui`와 `ZeymoAPI`의 Fossil 체크아웃을 생성하고, 각각에서 새 `workspace/feature-b` 브랜치를 체크아웃하며, `WORKSPACE.md`를 작성하고 `/gsd-new-project`를 위한 빈 `.planning/` 디렉터리를 생성합니다.
 
 위치를 사용자 정의하려면:
 
@@ -56,9 +56,9 @@ GSD는 `~/gsd-workspaces/feature-b/` 내에 `hr-ui`와 `ZeymoAPI`의 워크트�
 /gsd-workspace --new --name payments-rework --repos .
 ```
 
-`.`은 GSD에게 현재 저장소의 워크트리를 생성하도록 지시합니다. 워크트리는 `workspace/payments-rework`로 체크아웃됩니다.
+`.`은 GSD에게 현재 저장소의 추가 Fossil 체크아웃을 생성하도록 지시합니다. 체크아웃은 `workspace/payments-rework` 브랜치로 열립니다.
 
-워크트리 대신 전체 클론을 강제하려면:
+추가 체크아웃 대신 클론을 강제하려면:
 
 ```bash
 /gsd-workspace --new --name payments-rework --repos . --strategy clone
@@ -115,7 +115,7 @@ cd ~/gsd-workspaces/feature-b
 /gsd-workspace --remove feature-b
 ```
 
-GSD는 git 워크트리를 제거하고 워크스페이스 디렉터리를 정리합니다. 이 작업은 원격 저장소에서 브랜치를 삭제하지 않으며 로컬 워크트리와 워크스페이스 디렉터리만 제거합니다.
+GSD는 각 저장소의 Fossil 체크아웃을 닫고(`fossil close`) 워크스페이스 디렉터리를 삭제합니다. `fossil close`는 커밋되지 않은 변경이 있는 체크아웃을 거부하므로 저장되지 않은 작업은 버려지지 않으며, 하나라도 닫지 못하면 디렉터리를 삭제하지 않습니다. `worktree` 체크아웃에서 만든 브랜치와 체크인은 소스 저장소에 남습니다.
 
 ---
 
@@ -124,15 +124,15 @@ GSD는 git 워크트리를 제거하고 워크스페이스 디렉터리를 정�
 워크스페이스를 선택할 때:
 
 - **여러 저장소**(예: API 저장소와 함께 출시되는 UI 저장소)를 하나의 GSD 프로젝트 아래서 조율해야 할 때
-- 피처별로 자체 브랜치, 잠금 파일, 빌드 아티팩트를 가진 **별도의 git 워크트리**가 필요할 때 — 한 환경에서의 빌드와 의존성 설치가 다른 환경에 영향을 주지 않도록
+- 피처별로 자체 브랜치, 잠금 파일, 빌드 아티팩트를 가진 **별도의 Fossil 체크아웃**이 필요할 때 — 한 환경에서의 빌드와 의존성 설치가 다른 환경에 영향을 주지 않도록
 - 메인 저장소의 `.planning/` 하위 디렉터리가 아닌 **완전히 독립적인 `.planning/` 루트**를 원할 때
 - 각 트래커 이슈가 워크스페이스에 매핑되는 이슈 기반 워크플로를 따를 때([트래커 이슈에서 GSD 구동](drive-gsd-from-a-tracker-issue.md) 참조)
 
 [워크스트림](work-in-parallel-with-workstreams.md)을 선택할 때:
 
-- 모든 작업이 **하나의 저장소**에 있고 같은 git 히스토리를 공유할 때
+- 모든 작업이 **하나의 저장소**에 있고 같은 Fossil 히스토리를 공유할 때
 - 서로의 `STATE.md` 파일 간의 컨텍스트 유입 없이 서로 다른 관심 영역(API, UI, 인프라)에 대해 동시에 `/gsd-plan-phase` 또는 `/gsd-discuss-phase`를 실행하고 싶을 때
-- 관심사별로 별도의 워크트리가 필요하지 않고 계획 컨텍스트 전환으로 충분할 때
+- 관심사별로 별도의 체크아웃이 필요하지 않고 계획 컨텍스트 전환으로 충분할 때
 
 ---
 

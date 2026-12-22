@@ -20,21 +20,20 @@
  *   2. PROPERTY     — generative parity between the selector and an
  *                     independently-derived expectation (seeded fast-check)
  *   3. CLI BOUNDARY — gsd-tools.cjs query select-revert-commits, spawned,
- *                     against a real temp git repo (validation + selection)
+ *                     against a real temp Fossil repo (validation + selection)
  */
 
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
-const { execFileSync } = require('node:child_process');
 
 const fc = require('./helpers/fast-check-setup.cjs');
-const { runGsdTools, createTempDir, cleanup } = require('./helpers.cjs');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { runGsdTools } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, writeFile, commitAll } = require('./helpers/fossil-repo.cjs');
 
 const {
   selectCommitsByDeclaredScope,
+  commitsFromCheckins,
 } = require('../gsd-core/bin/lib/undo-commit-selection.cjs');
 
 // ─── 1. UNIT — selectCommitsByDeclaredScope ────────────────────────────────
@@ -250,20 +249,33 @@ describe('selectCommitsByDeclaredScope: property', () => {
 
 // ─── 3. CLI BOUNDARY — gsd-tools.cjs query select-revert-commits ──────────
 
-describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
+describe('commitsFromCheckins: vcs check-ins to {sha, subject}', () => {
+  test('the subject is the first comment line, trimmed; merge check-ins are dropped', () => {
+    const records = commitsFromCheckins([
+      { id: 'aaa', comment: 'feat(03-01): first line\nbody that mentions fix(04-01): x', parents: 1 },
+      { id: 'bbb', comment: 'Merge branch work', parents: 2 },
+      { id: 'ccc', comment: '  docs(03-02): spaced  \r\nmore' },
+    ]);
+    assert.deepEqual(records, [
+      { sha: 'aaa', subject: 'feat(03-01): first line' },
+      { sha: 'ccc', subject: 'docs(03-02): spaced' },
+    ]);
+  });
+
+  test('a scope named only in a comment body is never selected', () => {
+    const commits = commitsFromCheckins([{ id: 'aaa', comment: 'chore: tidy\nfeat(03-01): body only', parents: 1 }]);
+    assert.deepEqual(selectCommitsByDeclaredScope(commits, '03-01', 'plan').selected, []);
+  });
+});
+
+describe('gsd-tools.cjs query select-revert-commits: CLI boundary', { skip: skipUnless('fossil') }, () => {
+  let repo;
   let tmpDir;
+  let first;
 
   before(() => {
-    tmpDir = createTempDir('undo-commit-selection-');
-    // #4906/local/no-unbounded-spawn: every git fixture call below is bounded
-    // (DEFECT.UNBOUNDED-SUBPROCESS) — a hung fixture setup must fail loudly,
-    // not hang the run silently. Uses the shared GIT_TIMEOUT_MS norm
-    // (./helpers/timeouts.cjs), which is this same 15s bound.
-    execFileSync('git', ['init', '-q'], { cwd: tmpDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: tmpDir, timeout: GIT_TIMEOUT_MS });
-    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: tmpDir, timeout: GIT_TIMEOUT_MS });
-
-    const filePath = path.join(tmpDir, 'f.txt');
+    repo = createFossilRepo({ prefix: 'undo-commit-selection-', commit: false });
+    tmpDir = repo.main;
     const subjects = [
       'feat(03-01): the real work',
       'fixup! feat(03-01): the real work',
@@ -272,30 +284,52 @@ describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
       'feat(PROJ-42): bracket-style scope',
       'feat(42-01): unrelated plain-numeric phase 42',
     ];
+    let body = '';
     subjects.forEach((subject, i) => {
-      fs.appendFileSync(filePath, `line ${i}\n`);
-      execFileSync('git', ['add', 'f.txt'], { cwd: tmpDir, timeout: GIT_TIMEOUT_MS });
-      // -F reads the message from a temp file: avoids shell/argv quoting of
-      // subjects that themselves contain parentheses and colons.
-      const msgFile = path.join(tmpDir, `.msg-${i}`);
-      fs.writeFileSync(msgFile, subject);
-      execFileSync('git', ['commit', '-q', '-F', msgFile], { cwd: tmpDir, timeout: GIT_TIMEOUT_MS });
-      fs.unlinkSync(msgFile);
+      body += `line ${i}\n`;
+      writeFile(repo, 'f.txt', body);
+      const id = commitAll(repo, subject, ['f.txt']);
+      if (i === 0) first = id;
     });
   });
 
   after(() => {
-    cleanup(tmpDir);
+    cleanupFossilRepo(repo);
   });
 
-  test('refuses an invalid --phase before running any git command (validatePhaseNumber at the boundary)', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--phase', '03+', '--range', 'HEAD', '--raw'], tmpDir);
+  /** Run the subcommand over the six fixture check-ins (`--range <first>`, which includes `first`). */
+  function select(flags, { raw = true, range = first } = {}) {
+    return runGsdTools(['query', 'select-revert-commits', ...flags, '--range', range, ...(raw ? ['--raw'] : [])], tmpDir);
+  }
+
+  test('an option-shaped or empty --range is refused before fossil runs', () => {
+    for (const range of ['-x', '..current', `${first}..-x`, 'a..b..c']) {
+      const result = select(['--phase', '03'], { range });
+      assert.equal(result.success, false, range);
+      assert.match(result.error, /Invalid --range/, range);
+    }
+  });
+
+  test('a <from>..<to> range bounds the window at both ends, including <from>', () => {
+    const result = select(['--plan', '03-01'], { range: `${first}..${first}` });
+    assert.equal(result.success, true, result.error);
+    assert.deepEqual(result.output.split('\n').filter(Boolean), [`${first} feat(03-01): the real work`]);
+  });
+
+  test('an unknown check-in name fails with the range named', () => {
+    const result = select(['--phase', '03'], { range: 'no-such-checkin' });
+    assert.equal(result.success, false);
+    assert.match(result.error, /no-such-checkin/);
+  });
+
+  test('refuses an invalid --phase before running any fossil command (validatePhaseNumber at the boundary)', () => {
+    const result = select(['--phase', '03+']);
     assert.equal(result.success, false);
     assert.match(result.error, /Invalid --phase/);
   });
 
   test('refuses a malformed trailing-dot --phase', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--phase', '03.', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--phase', '03.']);
     assert.equal(result.success, false);
     assert.match(result.error, /Invalid --phase/);
   });
@@ -311,7 +345,7 @@ describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
     // (no dash support in either of its branches) — a false refusal for a
     // hypothetical 3-segment plan id, but a safe (fail-closed) one, and this
     // shape does not occur in practice today.
-    const result = runGsdTools(['query', 'select-revert-commits', '--plan', '03-01-02', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--plan', '03-01-02']);
     assert.equal(result.success, false);
     assert.match(result.error, /Invalid --plan/);
     assert.match(result.error, /plan segment/);
@@ -327,29 +361,26 @@ describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
     // a `--plan` segment — pinning today's actual refusal deliberately, per
     // the same "no real usage found" standard the 3-segment numeric case
     // above documents.
-    const result = runGsdTools(['query', 'select-revert-commits', '--plan', 'PROJ-42-01', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--plan', 'PROJ-42-01']);
     assert.equal(result.success, false);
     assert.match(result.error, /Invalid --plan/);
     assert.match(result.error, /phase segment/);
   });
 
   test('refuses when neither --phase nor --plan is given', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select([]);
     assert.equal(result.success, false);
     assert.match(result.error, /exactly one of --phase/);
   });
 
   test('refuses when both --phase and --plan are given', () => {
-    const result = runGsdTools(
-      ['query', 'select-revert-commits', '--phase', '03', '--plan', '03-01', '--range', 'HEAD', '--raw'],
-      tmpDir,
-    );
+    const result = select(['--phase', '03', '--plan', '03-01']);
     assert.equal(result.success, false);
     assert.match(result.error, /exactly one of --phase/);
   });
 
   test('phase mode selects the phase-scoped, fixup!-wrapped, and breaking-change commits, not the mention-only docs commit', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--phase', '03', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--phase', '03']);
     assert.equal(result.success, true, result.error);
     const lines = result.output.split('\n').filter(Boolean);
     assert.equal(lines.length, 3, `expected 3 selected commits, got:\n${result.output}`);
@@ -357,14 +388,14 @@ describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
   });
 
   test('plan mode selects the exact-scope commits and the breaking-change commit (bug class 3 parity)', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--plan', '03-01', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--plan', '03-01']);
     assert.equal(result.success, true, result.error);
     const lines = result.output.split('\n').filter(Boolean);
     assert.equal(lines.length, 3, `expected 3 selected commits, got:\n${result.output}`);
   });
 
   test('non-raw output is structured JSON with selected + classified', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--phase', '03', '--range', 'HEAD'], tmpDir);
+    const result = select(['--phase', '03'], { raw: false });
     assert.equal(result.success, true, result.error);
     const parsed = JSON.parse(result.output);
     assert.ok(Array.isArray(parsed.selected));
@@ -373,7 +404,7 @@ describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
   });
 
   test('regression: unpadded --phase 3 still selects a commit scoped feat(03-01) — the retired grep\'s 0* tolerance, restored via normalizePhaseName', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--phase', '3', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--phase', '3']);
     assert.equal(result.success, true, result.error);
     const lines = result.output.split('\n').filter(Boolean);
     assert.equal(lines.length, 3, `expected 3 selected commits (same as padded --phase 03), got:\n${result.output}`);
@@ -381,14 +412,14 @@ describe('gsd-tools.cjs query select-revert-commits: CLI boundary', () => {
   });
 
   test('regression: unpadded --plan 3-1 still selects a commit scoped feat(03-01)', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--plan', '3-1', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--plan', '3-1']);
     assert.equal(result.success, true, result.error);
     const lines = result.output.split('\n').filter(Boolean);
     assert.equal(lines.length, 3, `expected 3 selected commits (same as padded --plan 03-01), got:\n${result.output}`);
   });
 
   test('bracket-style --phase PROJ-42 selects its own commit and does NOT get stripped to plain phase 42', () => {
-    const result = runGsdTools(['query', 'select-revert-commits', '--phase', 'PROJ-42', '--range', 'HEAD', '--raw'], tmpDir);
+    const result = select(['--phase', 'PROJ-42']);
     assert.equal(result.success, true, result.error);
     const lines = result.output.split('\n').filter(Boolean);
     assert.equal(lines.length, 1, `expected exactly the PROJ-42 commit, got:\n${result.output}`);

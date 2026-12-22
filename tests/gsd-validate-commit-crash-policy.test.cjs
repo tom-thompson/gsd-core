@@ -4,7 +4,7 @@
  * gsd-validate-commit-crash-policy.test.cjs — regression coverage for #3838
  * (subsumed-but-still-present under #3911): hooks/gsd-validate-commit.sh has
  * three "swallow-and-pass" sites — the opt-in config read, the JSON command
- * extraction, and the isGitSubcommand classifier — each of which used a
+ * extraction, and the isVcsSubcommand classifier — each of which used a
  * failing subprocess call directly as an `if`/`$(...)` condition. `set -e`
  * never fires on a command used as an `if` condition, so a failure there was
  * indistinguishable from "genuinely not applicable" and silently disabled
@@ -45,10 +45,10 @@ const VALIDATE_COMMIT_HOOK_TIMEOUT_MS = 15000;
 const HOOK_PATH = path.join(__dirname, '..', 'hooks', 'gsd-validate-commit.sh');
 
 const CONFORMING_COMMIT_PAYLOAD = JSON.stringify({
-  tool_input: { command: 'git commit -m "feat: add thing"' },
+  tool_input: { command: 'fossil commit -m "feat: add thing"' },
 });
 const NONCONFORMING_COMMIT_PAYLOAD = JSON.stringify({
-  tool_input: { command: 'git commit -m "wibble wobble"' },
+  tool_input: { command: 'fossil commit -m "wibble wobble"' },
 });
 
 const cleanupPaths = [];
@@ -60,7 +60,7 @@ function tempDir(prefix) {
 
 let enabledProject;
 // A PATH directory whose `node` shim fails ONLY the classifier's `node -e`
-// invocation (detected by the presence of `isGitSubcommand` in argv, which
+// invocation (detected by the presence of `isVcsSubcommand` in argv, which
 // only that one of the hook's three node calls ever passes), and otherwise
 // execs the real node binary the test runner itself is running under. This
 // reproduces the exact defect-triggering shape from #3838's repro ("node
@@ -83,7 +83,7 @@ before(() => {
       '#!/usr/bin/env bash',
       `REAL_NODE=${JSON.stringify(process.execPath)}`,
       'for a in "$@"; do',
-      '  if [[ "$a" == *isGitSubcommand* ]]; then',
+      '  if [[ "$a" == *isVcsSubcommand* ]]; then',
       '    echo "test-shim: classifier node call intentionally broken (simulated node crash)" >&2',
       '    exit 127',
       '  fi',
@@ -138,7 +138,7 @@ describe('gsd-validate-commit.sh: controls (unchanged behavior)', () => {
 // ---------------------------------------------------------------------------
 
 describe('gsd-validate-commit.sh: #3838 could-not-run sites are surfaced, not swallowed', () => {
-  test('DEFECT (classifier): node cannot run isGitSubcommand -> not a silent pass', () => {
+  test('DEFECT (classifier): node cannot run isVcsSubcommand -> not a silent pass', () => {
     const r = runValidateCommit({
       payload: NONCONFORMING_COMMIT_PAYLOAD,
       cwd: enabledProject,
@@ -172,7 +172,7 @@ describe('gsd-validate-commit.sh: #3838 could-not-run sites are surfaced, not sw
     // Malformed top-level JSON on stdin makes JSON.parse(d) throw inside the
     // command-extraction node call — distinct from "tool_input.command is
     // genuinely absent from a well-formed payload" (which legitimately
-    // yields CMD='' and is not a git commit).
+    // yields CMD='' and is not a fossil commit).
     const r = runValidateCommit({ payload: '{not valid json at all', cwd: enabledProject });
     assert.equal(r.outcome, OUTCOME.EXITED, `stderr=${r.stderr}`);
     assert.equal(r.exitCode, 0, `stdout=${r.stdout} stderr=${r.stderr}`);

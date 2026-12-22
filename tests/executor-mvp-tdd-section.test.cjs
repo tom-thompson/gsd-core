@@ -156,25 +156,25 @@ describe('bug #3097: cwd-drift sentinel in gsd-executor.md', () => {
     );
   });
 
-  test('sentinel uses git rev-parse --git-dir to detect worktree', () => {
+  test('sentinel detects an executor checkout by its GSD marker and compares the Fossil root', () => {
     const protocolIdx = executorSrc.indexOf('<task_commit_protocol>');
     const protocolEnd = executorSrc.indexOf('</task_commit_protocol>');
     const protocol = executorSrc.slice(protocolIdx, protocolEnd);
     assert.ok(
-      protocol.includes('rev-parse --git-dir') || protocol.includes('worktrees/'),
-      'cwd-drift detection does not use git rev-parse --git-dir or .git/worktrees/ pattern',
+      protocol.includes('.gsd-checkout.json') && protocol.includes('gsd_run vcs root --raw'),
+      'cwd-drift detection must key on .gsd-checkout.json and compare gsd_run vcs root',
     );
   });
 
-  test('cwd-drift check precedes HEAD assertion', () => {
+  test('cwd-drift check precedes the branch safety assertion', () => {
     const protocolIdx = executorSrc.indexOf('<task_commit_protocol>');
     const protocolEnd = executorSrc.indexOf('</task_commit_protocol>');
     const protocol = executorSrc.slice(protocolIdx, protocolEnd);
     const driftIdx = protocol.search(/cwd.drift|gsd-spawn-toplevel|drift.*assertion/i);
-    const headIdx = protocol.indexOf('Pre-commit HEAD safety assertion');
+    const headIdx = protocol.indexOf('Pre-commit branch safety assertion');
     assert.ok(driftIdx !== -1, 'cwd-drift assertion not found');
-    assert.ok(headIdx !== -1, 'HEAD assertion not found');
-    assert.ok(driftIdx < headIdx, 'cwd-drift assertion must precede HEAD assertion (step 0a before step 0)');
+    assert.ok(headIdx !== -1, 'branch safety assertion not found');
+    assert.ok(driftIdx < headIdx, 'cwd-drift assertion must precede the branch assertion (step 0a before step 0)');
   });
 });
 
@@ -227,7 +227,7 @@ describe('bug #3099: absolute-path safety guidance in gsd-executor.md', () => {
     // must be told to compute the root BEFORE reading the listed files
     // (#3423 note: execute-phase carries several such blocks, so a bare
     // indexOf on the tag can anchor to the wrong one).
-    const prIdx = executePhaseSrc.indexOf('PROJECT_ROOT=$(git rev-parse --show-toplevel');
+    const prIdx = executePhaseSrc.indexOf("PROJECT_ROOT='{checkout_path}'");
     assert.ok(prIdx !== -1, 'executor dispatch must compute PROJECT_ROOT in the prompt');
     const filesIdx = executePhaseSrc.lastIndexOf('<required_reading>', prIdx);
     assert.ok(filesIdx !== -1, 'required_reading block not found before the PROJECT_ROOT computation');
@@ -272,7 +272,7 @@ describe('bug #3099: absolute-path safety guidance in gsd-executor.md', () => {
 // guard against real git fixtures — no string-only vacuity (#4296 review
 // precedent, Blocker 2).
 // ────────────────────────────────────────────────────────────────────────
-describe('bug #4254: sequential executor supplied-root pin', () => {
+describe('bug #4254: sequential executor supplied-root pin', { skip: require('./helpers/bash-probe.cjs').skipUnless('fossil', 'bash') }, () => {
   // allow-test-rule: source-text-is-the-product (see #3097) — the reference
   // and the workflow markdown ARE the product under test. ROOT and
   // executePhaseSrc are re-declared here: the folded #3097/#3099 block above
@@ -285,9 +285,9 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
   const pinStepPath = path.join(ROOT, 'gsd-core', 'workflows', 'execute-phase', 'steps', 'sequential-root-pin.md');
   const safetySrc = fs.readFileSync(safetyRefPath, 'utf8');
   const pinStepSrc = fs.readFileSync(pinStepPath, 'utf8');
-  const { createTempGitProject, cleanup } = require('./helpers.cjs');
+  const { cleanup } = require('./helpers.cjs');
+  const { createFossilRepo, cleanupFossilRepo, fossilOrThrow } = require('./helpers/fossil-repo.cjs');
   const { runHook } = require('./helpers/process-seam.cjs');
-  const { gitOrThrow } = require('./helpers/git-fixture.cjs');
   const { HOOK_FANOUT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 
   const PIN_MARKER = '# gsd:guard=supplied-root-pin';
@@ -315,18 +315,26 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
       interpreter: 'bash',
       cwd,
       timeoutMs: HOOK_FANOUT_TIMEOUT_MS,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      env: { ...process.env },
     });
   }
 
   // Fixture: a primary checkout plus a linked worktree (the orchestrator's
   // lane). Sibling path — a worktree inside the primary's tree would show up
   // as an untracked directory and muddy the fixtures.
+  // Fossil: the lane is a second `fossil open` of the same repository file, on its own branch.
+  function openLane(fx, dir, branch) {
+    fs.mkdirSync(dir, { recursive: true });
+    fossilOrThrow(fx, ['open', fx.repository, '--nosync'], dir);
+    fossilOrThrow(fx, ['branch', 'new', branch, 'trunk', '--nosync'], dir);
+    fossilOrThrow(fx, ['update', branch], dir);
+  }
   function makeOrchestratorLane(prefix) {
-    const primary = createTempGitProject(prefix);
-    const lane = `${primary}-orchestrator-wt`;
-    gitOrThrow(['worktree', 'add', '-q', '-b', 'phase/2-1', lane], { cwd: primary });
-    return { primary, lane };
+    const fx = createFossilRepo({ prefix });
+    const primary = fx.main;
+    const lane = path.join(fx.root, 'orchestrator-wt');
+    openLane(fx, lane, 'phase/2-1');
+    return { primary, lane, fx };
   }
 
   test('#4254: reference ships the supplied-root pin section with composition + runtime contracts', () => {
@@ -341,11 +349,11 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
     // Composition contract: build-time literal substitution, single-quoted,
     // git-vs-git comparison rationale (the #4296 Windows lesson).
     assert.match(safetySrc, /substituting[\s\S]*`\{PINNED_ROOT\}`[\s\S]*shell-single-quoted/);
-    assert.match(safetySrc, /git-vs-git on BOTH sides/);
+    assert.match(safetySrc, /fossil-vs-fossil on BOTH sides/);
   });
 
   test('#4254: RED regression — drifted-cwd executor halts before the wrong-checkout write', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-drift-');
+    const { primary, lane, fx } = makeOrchestratorLane('gsd-4254-drift-');
     try {
       // The orchestrator pinned its own lane; the executor's process cwd
       // resolved to the PRIMARY checkout (the issue's exact shape).
@@ -367,26 +375,26 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
       // stderr) — the discriminator whose absence let this class of failure read
       // as "capture returns empty" when the form gate was what fired on Windows.
       assert.match(res.stderr, /Guard stage: root-mismatch/, 'drifted cwd is a root mismatch, not a capture or form failure');
-      assert.match(res.stderr, /Diagnostic: actual=.*pinned=.*superproject=<none>/, 'the mismatch diagnostic names both roots and the absent superproject');
+      assert.match(res.stderr, /Diagnostic: actual=.*pinned=.*parent=/, 'the mismatch diagnostic names both roots and the parent it checked');
     } finally {
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
   test('#4254: correct-cwd control — matching root permits the write', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-match-');
+    const { lane, fx } = makeOrchestratorLane('gsd-4254-match-');
     try {
       const marker = path.join(lane, 'write-marker');
       const res = runPinGuard(lane, lane, `printf 'W' > ${shellQuote(marker)}`);
       assert.equal(res.exitCode, 0, `matching root must permit the write, got:\n${res.stderr}`);
       assert.equal(fs.readFileSync(marker, 'utf8'), 'W');
     } finally {
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
   test('#4254: unexpanded or empty pin fails closed (never warn-and-proceed inside a pin block)', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-unbound-');
+    const { lane, fx } = makeOrchestratorLane('gsd-4254-unbound-');
     try {
       const marker = path.join(lane, 'write-marker');
       // Unexpanded: the orchestrator never performed the build-time substitution.
@@ -403,12 +411,12 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
       assert.match(empty.stderr, /Guard stage: pin-unbound/, 'an empty pin halts at the pin-unbound stage');
       assert.equal(fs.existsSync(marker), false);
     } finally {
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
   test('#4254: normalization — trailing slash, symlink alias, subdirectory cwd, and unresolved temp-root spelling all match', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-norm-');
+    const { primary, lane, fx } = makeOrchestratorLane('gsd-4254-norm-');
     try {
       const alias = `${primary}-alias`;
       fs.symlinkSync(lane, alias, 'junction');
@@ -427,54 +435,55 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
         fs.unlinkSync(marker);
       }
     } finally {
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
-  test('#4254: boundary — registered submodule of the pinned checkout commits; unregistered and sibling checkouts halt', () => {
-    const primary = createTempGitProject('gsd-4254-super-');
-    const subSource = createTempGitProject('gsd-4254-subsource-');
+  test('#4254: boundary — a checkout immediately under the pinned checkout commits; deeper and sibling checkouts halt', () => {
+    const fx = createFossilRepo({ prefix: 'gsd-4254-super-' });
+    const sub = createFossilRepo({ prefix: 'gsd-4254-subsource-' });
     try {
-      gitOrThrow(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subSource, 'module'], { cwd: primary });
-      gitOrThrow(['commit', '-qm', 'chore: register submodule'], { cwd: primary });
+      const primary = fx.main;
+      // A sub_repos repository: its own checkout directly under the pinned checkout.
       const moduleRoot = path.join(primary, 'module');
-      // Registered immediate submodule: legitimate sub_repos work, permitted.
+      fs.mkdirSync(moduleRoot);
+      fossilOrThrow(sub, ['open', sub.repository, '--nosync', '--nested'], moduleRoot);
       const inModule = path.join(moduleRoot, 'write-marker');
       assert.equal(runPinGuard(moduleRoot, primary, `printf 'W' > ${shellQuote(inModule)}`).exitCode, 0);
       fs.unlinkSync(inModule);
-      // Unregistered nested clone inside the pinned checkout: halts.
-      const rogue = path.join(primary, 'rogue-clone');
-      gitOrThrow(['clone', '-q', subSource, rogue], { cwd: primary });
+      // Two levels down is not a sub_repos checkout.
+      const rogue = path.join(primary, 'vendor', 'rogue');
+      fs.mkdirSync(rogue, { recursive: true });
+      fossilOrThrow(sub, ['open', sub.repository, '--nosync', '--nested'], rogue);
       const rogueMarker = path.join(rogue, 'write-marker');
       assert.equal(runPinGuard(rogue, primary, `printf 'W' > ${shellQuote(rogueMarker)}`).exitCode, 1);
       assert.equal(fs.existsSync(rogueMarker), false);
-      // Sibling linked worktree of the SAME repo (right repo, wrong checkout —
-      // the incident's exact shape): halts.
-      const sibling = `${primary}-sibling-wt`;
-      gitOrThrow(['worktree', 'add', '-q', '-b', 'phase/9-9', sibling], { cwd: primary });
+      // A sibling checkout of the same repository is another checkout, never the pinned one.
+      const sibling = path.join(fx.root, 'sibling-wt');
+      openLane(fx, sibling, 'phase/9-9');
       const siblingMarker = path.join(sibling, 'write-marker');
       assert.equal(runPinGuard(sibling, primary, `printf 'W' > ${shellQuote(siblingMarker)}`).exitCode, 1);
       assert.equal(fs.existsSync(siblingMarker), false);
     } finally {
-      cleanup(primary);
-      cleanup(subSource);
+      cleanupFossilRepo(fx);
+      cleanupFossilRepo(sub);
     }
   });
 
   test('#4254: pin outside any git repo, and cwd outside any git repo, both fail closed', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-norepo-');
+    const { lane, fx } = makeOrchestratorLane('gsd-4254-norepo-');
     const outside = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'gsd-4254-outside-'));
     try {
       assert.equal(runPinGuard(lane, outside).exitCode, 1, 'pin outside a repo must halt');
       assert.equal(runPinGuard(outside, lane).exitCode, 1, 'cwd outside a repo must halt');
     } finally {
       cleanup(outside);
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
   test('#4254: shell-metacharacter pin is safely quoted — no command substitution executes', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-meta-');
+    const { primary, lane, fx } = makeOrchestratorLane('gsd-4254-meta-');
     try {
       const tricky = path.join(primary, `q' $HOME $(touch PWNED) x`);
       fs.symlinkSync(lane, tricky, 'junction');
@@ -484,12 +493,12 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
       assert.equal(fs.existsSync(path.join(lane, 'PWNED')), false, 'command substitution in the pin must not execute');
       assert.equal(fs.existsSync(marker), true);
     } finally {
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
-  test('#4254: relative pin is rejected; Windows drive-letter forms pass the form gate and fail only at the git lookup', () => {
-    const { primary, lane } = makeOrchestratorLane('gsd-4254-forms-');
+  test('#4254: relative pin is rejected; Windows drive-letter forms pass the form gate and fail only at the fossil lookup', () => {
+    const { lane, fx } = makeOrchestratorLane('gsd-4254-forms-');
     try {
       // Relative pins are never trustworthy across cwds — rejected outright,
       // and the FATAL says so at the form-gate stage.
@@ -514,7 +523,7 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
           res.stderr, /Guard stage: pinned-capture/,
           `drive form ${driveForm} must pass the form gate and halt at the pinned-capture stage, got:\n${res.stderr}`,
         );
-        assert.match(res.stderr, /Diagnostic: git -C <pinned root> rev-parse --show-toplevel failed:/, 'the capture failure carries git stderr');
+        assert.match(res.stderr, /Diagnostic: fossil info \(local-root\) in <pinned root> failed:/, 'the capture failure carries fossil stderr');
       }
       // Transit hardening, pinned on the shipped text itself: the guard must
       // generate its backslash comparator at RUNTIME (printf octal) and must not
@@ -526,7 +535,7 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
       assert.doesNotMatch(guardBody, /\\\\/, 'the shipped guard must contain no doubled backslash (Windows transit halves it)');
       assert.match(guardBody, /printf '\\134'/, 'the drive-form gate must generate its backslash comparator at runtime');
     } finally {
-      cleanup(primary);
+      cleanupFossilRepo(fx);
     }
   });
 
@@ -551,16 +560,16 @@ describe('bug #4254: sequential executor supplied-root pin', () => {
     // Scoping: the fragment must say worktree mode keeps the self-derived form.
     assert.match(pinStepSrc, /sequential-mode\s+ONLY/i);
     // The wave serialization rules moved with it, verbatim in substance.
-    assert.match(pinStepSrc, /two non-worktree plans in the same wave must serialize/);
+    assert.match(pinStepSrc, /two non-checkout plans in the same wave must serialize/);
   });
 
-  test('#4254: worktree-mode dispatch is untouched — keeps self-derivation, gains no pin', () => {
+  test('#4254: checkout-mode dispatch pins the executor to its own checkout, never the orchestrator root', () => {
     const isolated = executePhaseSrc.slice(
       executePhaseSrc.indexOf('<parallel_execution>'),
       executePhaseSrc.indexOf('**Sequential mode**'),
     );
     assert.ok(isolated.length > 0, 'worktree-mode dispatch slice not found');
-    assert.match(isolated, /PROJECT_ROOT=\$\(git rev-parse --show-toplevel/, 'isolated executor keeps its own (correct) root derivation');
+    assert.match(isolated, /PROJECT_ROOT='\{checkout_path\}'/, 'the isolated executor root is its own checkout path, substituted at dispatch');
     assert.doesNotMatch(isolated, /<project_root_pin>/, 'isolated prompt must not inherit the orchestrator root');
   });
 });

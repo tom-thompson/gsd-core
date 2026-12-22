@@ -133,17 +133,20 @@ export function tokenizeCriterionCommand(command: string): { argv: string[] } | 
   return { argv };
 }
 
-const ALLOWED_PROGRAMS = new Set(['grep', 'git']);
-const ALLOWED_GIT_SUBCOMMANDS = new Set(['grep', 'ls-files', 'rev-parse', 'rev-list']);
+const ALLOWED_PROGRAMS = new Set(['grep', 'fossil']);
+// Read-only fossil subcommands. `fossil grep` searches a file's committed history; plain `grep` reads the tree.
+const ALLOWED_FOSSIL_SUBCOMMANDS = new Set(['grep', 'ls']);
 interface OptionSpec {
-  /** Single-character boolean flags, accepted alone or clustered. */
+  /** Single-character boolean flags, accepted alone or (unless `noCluster`) clustered. */
   short: ReadonlySet<string>;
   /** Long options that take no value, matched exactly (an abbreviation is not on the list). */
   long: ReadonlySet<string>;
   /** Long options that take a value; the value must follow '=' in the same token. */
   valued: ReadonlySet<string>;
-  /** The one exact short token whose next token is its value (a pattern or a count). */
+  /** The one exact short token whose next token is its value (a pattern, a count or a version). */
   valueShort: string | null;
+  /** Fossil reads `-abc` as the long option `abc`, so a cluster is refused rather than guessed at. */
+  noCluster?: boolean;
 }
 
 const words = (s: string): ReadonlySet<string> => new Set(s.split(' ').filter((w) => w.length > 0));
@@ -158,32 +161,21 @@ const GREP_SPEC: OptionSpec = {
   valueShort: '-e',
 };
 
-const GIT_SPECS: Readonly<Record<string, OptionSpec>> = Object.freeze({
+// No global option (-R, --chdir, --args, --errorlog, ...) is on any list, so none can reach fossil.
+const FOSSIL_SPECS: Readonly<Record<string, OptionSpec>> = Object.freeze({
   grep: {
-    short: chars('civwnlLhHFEGPIoq'),
-    long: words(
-      '--count --ignore-case --invert-match --word-regexp --line-number --files-with-matches --name-only --files-without-match --fixed-strings --extended-regexp --basic-regexp --perl-regexp --quiet --cached --untracked --no-index --full-name --and --or --not --all-match',
-    ),
-    valued: words(''),
-    valueShort: '-e',
-  },
-  'ls-files': {
-    short: words('c o d m'),
-    long: words('--cached --others --deleted --modified --exclude-standard --full-name'),
+    short: chars('cilsv'),
+    long: words('--count --ignore-case --files-with-matches --once --no-messages --invert-match'),
     valued: words(''),
     valueShort: null,
+    noCluster: true,
   },
-  'rev-parse': {
-    short: words('q'),
-    long: words('--verify --quiet --is-inside-work-tree --show-toplevel --abbrev-ref --show-prefix --short'),
-    valued: words('--short'),
-    valueShort: null,
-  },
-  'rev-list': {
-    short: words(''),
-    long: words('--count --all --no-merges --merges --first-parent'),
-    valued: words('--max-count'),
-    valueShort: '-n',
+  ls: {
+    short: chars('tv'),
+    long: words('--age --hash --tree --verbose'),
+    valued: words(''),
+    valueShort: '-r',
+    noCluster: true,
   },
 });
 
@@ -200,15 +192,15 @@ export interface QuarantineOptions {
 export function checkReplayQuarantine(argv: string[], opts: QuarantineOptions = {}): null | { status: 'disallowed'; detail: string } {
   const program = argv[0];
   if (typeof program !== 'string' || !ALLOWED_PROGRAMS.has(program)) {
-    return { status: 'disallowed', detail: 'program is not on the allowlist (grep, git)' };
+    return { status: 'disallowed', detail: 'program is not on the allowlist (grep, fossil)' };
   }
   let spec: OptionSpec;
   let tokens: string[];
-  if (program === 'git') {
-    if (argv.length < 2 || !ALLOWED_GIT_SUBCOMMANDS.has(argv[1])) {
-      return { status: 'disallowed', detail: 'git subcommand is not on the allowlist' };
+  if (program === 'fossil') {
+    if (argv.length < 2 || !ALLOWED_FOSSIL_SUBCOMMANDS.has(argv[1])) {
+      return { status: 'disallowed', detail: 'fossil subcommand is not on the allowlist' };
     }
-    spec = GIT_SPECS[argv[1]];
+    spec = FOSSIL_SPECS[argv[1]];
     tokens = argv.slice(2);
   } else {
     spec = GREP_SPEC;
@@ -256,6 +248,7 @@ export function checkReplayQuarantine(argv: string[], opts: QuarantineOptions = 
       takesValueNext = true;
       continue;
     }
+    if (spec.noCluster === true && token.length !== 2) return disallowed('option ' + token + ' is not allowed');
     for (const ch of token.slice(1)) {
       if (!spec.short.has(ch)) return disallowed('option ' + token + ' is not allowed');
     }
@@ -375,7 +368,7 @@ export function replayBaselineCriteria(content: unknown, deps: ReplayDeps): Repl
       if (!matched) {
         report.mismatch_count += 1;
         report.warnings.push(
-          `[plan-criteria replay] line ${record.line}: recorded HEAD=${renderBaselineValue(recorded)}, the command printed ${renderBaselineValue(observed)}${revDrift ? ' (baseline pinned to another commit)' : ''}`,
+          `[plan-criteria replay] line ${record.line}: recorded HEAD=${renderBaselineValue(recorded)}, the command printed ${renderBaselineValue(observed)}${revDrift ? ' (baseline pinned to another check-in)' : ''}`,
         );
       }
     }

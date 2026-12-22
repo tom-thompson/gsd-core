@@ -40,7 +40,7 @@ In an `<automated>` command put it in a trailing shell comment: `grep -c "## Qui
 rejects one whose comparison already holds (B1). Do not write the old free-form
 `# baseline at HEAD: N` comment: nothing can check it, and `verify plan-structure` warns on it (B2).
 
-- **It already passes at HEAD.** `grep -c "Agent" .planning/PROJECT.md` returned `6` before any work
+- **It already passes at the current check-in.** `grep -c "Agent" .planning/PROJECT.md` returned `6` before any work
   existed, because the word sat in an unrelated row. `[HEAD=6 EXPECT>=1]` is already true, so the
   gate measures nothing and passes whether or not the work happens. Fix the gate: anchor it to the
   new heading, key, or line the task creates, or tighten `EXPECT` to the delta (`[HEAD=6 EXPECT>=7]`).
@@ -59,9 +59,9 @@ absolute on purpose — a subagent's cwd may differ from the orchestrator's (#23
 covers prompt *inputs* only. Every path in the plan *body* — `<files>`, `<verify>`, `<automated>`,
 task actions — is repo-root-relative, and every `<automated>` command assumes cwd at the checkout
 root. An absolute path copied from the prompt into `<automated>` pins the command to the
-orchestrator's checkout; under worktree isolation the executor's checkout is a different
+orchestrator's checkout; under checkout isolation the executor's checkout is a different
 directory, so the command `cd`s into the main tree, finds it, runs, and **passes against code the
-worktree changed and the main tree did not**. The path probe reports such a target as
+executor checkout changed and the main tree did not**. The path probe reports such a target as
 `outside_root` (a warning), but only when the target is outside the *orchestrator's* root — an
 absolute path *inside* it is exactly the shape that passes the probe and still misfires under
 isolation. The authoring rule is the fix; the probe is the backstop. It binds `prior_verify_commands`

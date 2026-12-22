@@ -60,4 +60,4 @@ Template for `.planning/phases/XX-name/{phase_num}-DISCUSSION-LOG.md` — audit 
 - Includes user's freeform notes and clarifications
 - Clearly marked as audit-only, not an implementation artifact
 - Does NOT interfere with CONTEXT.md generation or downstream agent behavior
-- Committed alongside CONTEXT.md in the same git commit
+- Committed alongside CONTEXT.md in the same Fossil check-in

@@ -390,8 +390,8 @@ describe('planning-command-router', () => {
     };
   }
 
-  test('PLANNING_SUBCOMMANDS is exactly ["inspect"]', () => {
-    assert.deepStrictEqual(PLANNING_SUBCOMMANDS, ['inspect']);
+  test('PLANNING_SUBCOMMANDS is inspect plus the wiki-store verbs (Phase 7b)', () => {
+    assert.deepStrictEqual(PLANNING_SUBCOMMANDS, ['inspect', 'pull', 'push', 'import', 'status', 'attach']);
   });
 
   test('dispatches "planning inspect" and forwards ctx/raw verbatim', () => {
@@ -421,7 +421,7 @@ describe('planning-command-router', () => {
     routePlanningCommand({ args: ['planning'], ctx: stubProjectContext('/x'), raw: false, error, _planningInspect: mod });
     assert.strictEqual(error.calls.length, 1);
     assert.strictEqual(error.calls[0].reason, 'sdk_unknown_command');
-    assert.strictEqual(error.calls[0].message, 'Unknown planning subcommand. Available: inspect');
+    assert.strictEqual(error.calls[0].message, 'Unknown planning subcommand. Available: inspect, pull, push, import, status, attach');
     assert.deepStrictEqual(mod.calls, []);
   });
 

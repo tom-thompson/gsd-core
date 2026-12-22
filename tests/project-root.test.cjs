@@ -3,7 +3,7 @@
  * (#1414, part of Resolution Provenance epic #1411)
  *
  * Covers heuristic (4) (nearest-ancestor .planning/ walk-up) plus targeted
- * regression cases for sub_repos and .git-precedence interactions. Does NOT
+ * regression cases for sub_repos and checkout DB-precedence interactions. Does NOT
  * exhaustively re-test every prior heuristic.
  */
 
@@ -21,6 +21,12 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+
+/** Make `dir` look like a fossil checkout root (a checkout DB file), as the walk sees it. */
+function markCheckout(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, '.fslckout'), '');
+}
 
 // #6820 (ADR-4908): the walk-up is `resolveProjectContext(...).projectRoot`; these cases pin its nearest-.planning rule.
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
@@ -65,14 +71,14 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
     }
   });
 
-  // HAPPY: invoked from a plain descendant (no .git/.planning in between)
+  // HAPPY: invoked from a plain descendant (no checkout/.planning in between)
   test('resolves ancestor .planning/ when invoked from a descendant subdirectory', () => {
     // Layout:
     //   tmpDir/
     //     .planning/           ← project root
     //     src/
     //       deep/
-    //         nested/          ← startDir (no .planning/, no .git)
+    //         nested/          ← startDir (no .planning/, no checkout DB)
     fs.mkdirSync(path.join(tmpDir, '.planning'), { recursive: true });
     const nested = mkDeep(tmpDir, 'src', 'deep', 'nested');
 
@@ -152,18 +158,18 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
   });
 
   // NEGATIVE/REGRESSION: sub_repos workspace — child sub-repo has its OWN .planning/
-  // but NO .git — invoked from inside the child → must still resolve to PARENT workspace.
+  // but NO checkout DB — invoked from inside the child → must still resolve to PARENT workspace.
   // Why: heuristic (1) sub_repos claims the child (matched by name in sub_repos array)
-  // before heuristic (4) runs; because the child has no independent .git root, the
+  // before heuristic (4) runs; because the child has no independent checkout DB root, the
   // sub_repos entry is the controlling signal. This test is the real guard that
   // heuristic (4) does NOT hijack sub_repos resolution.
-  test('sub_repos workspace: child with own .planning/ (no .git) still resolves to parent workspace', () => {
+  test('sub_repos workspace: child with own .planning/ (no checkout DB) still resolves to parent workspace', () => {
     // Layout:
     //   workspaceRoot/
     //     .planning/
     //       config.json   ← sub_repos: ['child']
     //     child/
-    //       .planning/   ← child has its own .planning/ but NO .git (the trap for heuristic 4)
+    //       .planning/   ← child has its own .planning/ but NO checkout DB (the trap for heuristic 4)
     //       src/
     //         code.js    ← startDir (descendant of child)
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-pr-subrepos-'));
@@ -173,7 +179,7 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
         path.join(workspaceRoot, '.planning', 'config.json'),
         JSON.stringify({ sub_repos: ['child'] })
       );
-      // Child repo with its own .planning/ but NO .git
+      // Child repo with its own .planning/ but NO checkout DB
       fs.mkdirSync(path.join(workspaceRoot, 'child', '.planning'), { recursive: true });
       const childSrc = mkDeep(workspaceRoot, 'child', 'src');
 
@@ -185,19 +191,19 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
     }
   });
 
-  // REGRESSION (#1422): sub_repos explicit config wins over .git implicit signal.
+  // REGRESSION (#1422): sub_repos explicit config wins over checkout DB implicit signal.
   // A sub_repos workspace where the child has BOTH its own .planning/ AND its own
-  // .git/ — invoked from inside the child — MUST resolve to the PARENT workspace
+  // checkout/ — invoked from inside the child — MUST resolve to the PARENT workspace
   // because the parent's config.json explicitly lists the child in sub_repos.
-  // The implicit .git heuristic (heuristic-3) must not override explicit sub_repos.
-  test('sub_repos child with BOTH .planning/ and .git/ resolves to PARENT workspace (sub_repos wins, #1422)', () => {
+  // The implicit checkout DB heuristic (heuristic-3) must not override explicit sub_repos.
+  test('sub_repos child with BOTH .planning/ and checkout/ resolves to PARENT workspace (sub_repos wins, #1422)', () => {
     // Layout:
     //   workspaceRoot/
     //     .planning/
     //       config.json   ← sub_repos: ['child']
     //     child/
     //       .planning/   ← child has own .planning/
-    //       .git/        ← child ALSO has own .git/ → was triggering heuristic-3 prematurely
+    //       checkout/        ← child ALSO has own checkout/ → was triggering heuristic-3 prematurely
     //       src/         ← startDir
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-pr-subrepos-git-'));
     try {
@@ -208,22 +214,22 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
       );
       const childDir = path.join(workspaceRoot, 'child');
       fs.mkdirSync(path.join(childDir, '.planning'), { recursive: true });
-      fs.mkdirSync(path.join(childDir, '.git'), { recursive: true });
+      markCheckout(childDir);
       const childSrc = mkDeep(childDir, 'src');
 
       const result = findProjectRoot(childSrc);
       // Explicit sub_repos config in the ancestor workspace must take precedence
-      // over the implicit .git heuristic — resolves to the workspace root.
+      // over the implicit checkout DB heuristic — resolves to the workspace root.
       assert.strictEqual(result, workspaceRoot,
-        'sub_repos config in parent workspace must win over child .git: should resolve to workspaceRoot (#1422)');
+        'sub_repos config in parent workspace must win over child checkout DB: should resolve to workspaceRoot (#1422)');
     } finally {
       cleanup(workspaceRoot);
     }
   });
 
-  // REGRESSION (#1422): sub_repos child with .git resolves to parent even when
+  // REGRESSION (#1422): sub_repos child with checkout DB resolves to parent even when
   // startDir is nested more than one level inside the child.
-  test('sub_repos child with .git: startDir nested 2+ levels inside child still resolves to parent (#1422)', () => {
+  test('sub_repos child with checkout DB: startDir nested 2+ levels inside child still resolves to parent (#1422)', () => {
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-pr-subrepos-nested-'));
     try {
       fs.mkdirSync(path.join(workspaceRoot, '.planning'), { recursive: true });
@@ -233,27 +239,27 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
       );
       const childDir = path.join(workspaceRoot, 'child');
       fs.mkdirSync(path.join(childDir, '.planning'), { recursive: true });
-      fs.mkdirSync(path.join(childDir, '.git'), { recursive: true });
+      markCheckout(childDir);
       const deepChild = mkDeep(childDir, 'src', 'lib', 'utils');
 
       const result = findProjectRoot(deepChild);
       assert.strictEqual(result, workspaceRoot,
-        'sub_repos config must win over .git even when startDir is deeply nested inside the child (#1422)');
+        'sub_repos config must win over checkout DB even when startDir is deeply nested inside the child (#1422)');
     } finally {
       cleanup(workspaceRoot);
     }
   });
 
   // REGRESSION (multiRepo: true, no sub_repos): a workspace whose .planning/config.json
-  // has { "multiRepo": true } but no sub_repos array, with a child dir containing .git,
+  // has { "multiRepo": true } but no sub_repos array, with a child dir containing checkout DB,
   // invoked from inside the child — pins pre-existing heuristic-2 behavior.
-  test('multiRepo:true (no sub_repos) with child .git: pins pre-existing heuristic-2 behavior', () => {
+  test('multiRepo:true (no sub_repos) with child checkout DB: pins pre-existing heuristic-2 behavior', () => {
     // Layout:
     //   workspaceRoot/
     //     .planning/
     //       config.json   ← { multiRepo: true }  (no sub_repos)
     //     child/
-    //       .git/         ← child has its own git repo
+    //       checkout/         ← child has its own git repo
     //       src/          ← startDir
     const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-pr-multirepo-'));
     try {
@@ -263,14 +269,14 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
         JSON.stringify({ multiRepo: true })
       );
       const childDir = path.join(workspaceRoot, 'child');
-      fs.mkdirSync(path.join(childDir, '.git'), { recursive: true });
+      markCheckout(childDir);
       const childSrc = mkDeep(childDir, 'src');
 
       // Run once to observe actual behavior, then assert that value to lock it.
       // Pre-existing heuristic-2: multiRepo:true + isInsideGitRepo → returns workspaceRoot.
       const result = findProjectRoot(childSrc);
       assert.strictEqual(result, workspaceRoot,
-        'multiRepo:true with a child .git returns the workspace root (pins pre-existing heuristic-2 behavior)');
+        'multiRepo:true with a child checkout DB returns the workspace root (pins pre-existing heuristic-2 behavior)');
     } finally {
       cleanup(workspaceRoot);
     }
@@ -287,25 +293,25 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
   });
 
   // #2843: findProjectRoot must NOT cross a git-repo boundary. A nested child
-  // repo (own .git, no .planning of its own) under an ancestor GSD project must
+  // repo (own checkout DB, no .planning of its own) under an ancestor GSD project must
   // NOT resolve to the ancestor's root — that would silently return a different
   // project's identity with exit 0. Pre-fix heuristic (3)'s isInsideGitRepo only
-  // checked "does SOME .git exist between start and the ancestor" — the child's
-  // own .git satisfied it, crossing the boundary.
-  test('#2843 does not resolve to an ancestor project across a nested child .git boundary', () => {
+  // checked "does SOME checkout DB exist between start and the ancestor" — the child's
+  // own checkout DB satisfied it, crossing the boundary.
+  test('#2843 does not resolve to an ancestor project across a nested child checkout DB boundary', () => {
     // tmpDir/                       (plain — not a git repo, not HOME)
     //   parent-gsd/.planning/       ← ancestor GSD project
-    //   parent-gsd/child-app/.git   ← nested child repo, NO .planning of its own
+    //   parent-gsd/child-app/checkout DB   ← nested child repo, NO .planning of its own
     //   parent-gsd/child-app/src/   ← startDir
     const parentGsd = mkDeep(tmpDir, 'parent-gsd');
     fs.mkdirSync(path.join(parentGsd, '.planning'), { recursive: true });
     const childApp = mkDeep(parentGsd, 'child-app');
-    fs.mkdirSync(path.join(childApp, '.git'), { recursive: true });
+    markCheckout(childApp);
     const startDir = mkDeep(childApp, 'src');
 
     const result = findProjectRoot(startDir);
     assert.notStrictEqual(result, parentGsd,
-      'must NOT cross child-app\'s .git boundary to resolve to the ancestor parent-gsd project');
+      'must NOT cross child-app\'s checkout DB boundary to resolve to the ancestor parent-gsd project');
     // The child repo has no .planning of its own, so resolution falls back to
     // the startDir (or a path within child-app) — never the ancestor.
     assert.ok(
@@ -314,16 +320,16 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
     );
   });
 
-  test('#2843 negative-space: a co-located .git + .planning (normal single-repo) still resolves to the project root', () => {
-    // The normal case: .git and .planning at the SAME level. The caller's .git
-    // IS the project's .git, so the boundary check passes (no nested child repo).
-    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+  test('#2843 negative-space: a co-located checkout DB + .planning (normal single-repo) still resolves to the project root', () => {
+    // The normal case: checkout DB and .planning at the SAME level. The caller's checkout DB
+    // IS the project's checkout DB, so the boundary check passes (no nested child repo).
+    markCheckout(tmpDir);
     fs.mkdirSync(path.join(tmpDir, '.planning'), { recursive: true });
     const nested = mkDeep(tmpDir, 'src', 'lib');
 
     const result = findProjectRoot(nested);
     assert.strictEqual(result, tmpDir,
-      'a co-located .git + .planning (single-repo project) must still resolve to the project root');
+      'a co-located checkout DB + .planning (single-repo project) must still resolve to the project root');
   });
 
   // Regression for the symlinked-.planning case (the documented
@@ -331,25 +337,25 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
   // e.g. `.planning -> ~/.gsd-external-planning/<project>/`, itself a
   // separate git repo, used to keep planning content out of the tracked
   // project repo). #2843's isInsideGitRepo/nearestGitRoot walk checks
-  // `d + '/.git'` via fs.existsSync, which — when `d` is exactly the
+  // `d + '/checkout DB'` via fs.existsSync, which — when `d` is exactly the
   // symlinked `.planning` path — transparently follows the symlink and
-  // finds the EXTERNAL store's own `.git`. That gets misread as "a nested
+  // finds the EXTERNAL store's own `checkout DB`. That gets misread as "a nested
   // child repo boundary between startDir and the ancestor", so the walk
   // refuses to trust the real project's `.planning/` and falls all the
   // way back to returning startDir itself — even though the caller's own
-  // repo (`tmpDir/.git`) is a completely normal, uncrossed, co-located
+  // repo (`tmpDir/checkout DB`) is a completely normal, uncrossed, co-located
   // project boundary with no real nested-repo ambiguity at all.
   test('a .planning symlink into an externally git-managed store must not be treated as a crossed child-repo boundary', () => {
-    // tmpDir/                          (the real project — has its own .git)
-    //   .git/
-    //   .planning -> externalStore/    (symlink; target has ITS OWN .git)
+    // tmpDir/                          (the real project — has its own checkout DB)
+    //   checkout/
+    //   .planning -> externalStore/    (symlink; target has ITS OWN checkout DB)
     //   src/lib/                       ← startDir
     // externalStore/                   (sibling directory, NOT an ancestor
-    //   .git/                            or descendant of tmpDir)
+    //   checkout/                            or descendant of tmpDir)
     //   phases/01-x/
-    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+    markCheckout(tmpDir);
     const externalStore = mkDeep(tmpDir, '..', 'external-planning-store');
-    fs.mkdirSync(path.join(externalStore, '.git'), { recursive: true });
+    markCheckout(externalStore);
     fs.mkdirSync(path.join(externalStore, 'phases', '01-x'), { recursive: true });
     fs.symlinkSync(externalStore, path.join(tmpDir, '.planning'), process.platform === 'win32' ? 'junction' : 'dir');
     const startDir = mkDeep(tmpDir, 'src', 'lib');
@@ -364,9 +370,9 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
     // Same shape as above, but startDir is a path INSIDE the symlinked
     // .planning/ (e.g. a phase directory) — the shape verification.cjs's
     // computeCoveredDigest actually invokes findProjectRoot with.
-    fs.mkdirSync(path.join(tmpDir, '.git'), { recursive: true });
+    markCheckout(tmpDir);
     const externalStore = mkDeep(tmpDir, '..', 'external-planning-store-2');
-    fs.mkdirSync(path.join(externalStore, '.git'), { recursive: true });
+    markCheckout(externalStore);
     fs.mkdirSync(path.join(externalStore, 'phases', '01-x'), { recursive: true });
     fs.symlinkSync(externalStore, path.join(tmpDir, '.planning'), process.platform === 'win32' ? 'junction' : 'dir');
     const startDir = path.join(tmpDir, '.planning', 'phases', '01-x');
@@ -384,12 +390,12 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
   test('#2843 still refuses a nested child repo reached through a symlinked non-.planning ancestor', () => {
     // tmpDir/parent-gsd/.planning/     <- ancestor GSD project
     // tmpDir/parent-gsd/link -> tmpDir/real-child/   (symlink, NOT .planning)
-    // tmpDir/real-child/.git           <- nested child repo, no .planning
+    // tmpDir/real-child/checkout DB           <- nested child repo, no .planning
     // startDir = tmpDir/parent-gsd/link/src
     const parentGsd = mkDeep(tmpDir, 'parent-gsd');
     fs.mkdirSync(path.join(parentGsd, '.planning'), { recursive: true });
     const realChild = mkDeep(tmpDir, 'real-child');
-    fs.mkdirSync(path.join(realChild, '.git'), { recursive: true });
+    markCheckout(realChild);
     mkDeep(realChild, 'src');
     fs.symlinkSync(realChild, path.join(parentGsd, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
     const startDir = path.join(parentGsd, 'link', 'src');
@@ -446,7 +452,7 @@ describe('findProjectRoot nearest-.planning resolution (#1414)', () => {
         claimHomeFromAbove();
         const ws = mkDeep(cwdHome, 'ws');
         fs.mkdirSync(path.join(ws, '.planning'));
-        fs.mkdirSync(path.join(ws, '.git'));
+        fs.mkdirSync(path.join(ws, 'checkout DB'));
         const start = mkDeep(ws, 'sub');
         assert.strictEqual(findProjectRoot(start), ws,
           'the lookahead must keep the repo-owned .planning/, not hand the cwd to a claim above $HOME');

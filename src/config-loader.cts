@@ -19,7 +19,8 @@
  *   - ./config-schema.cjs    (VALID_CONFIG_KEYS, DYNAMIC_KEY_PATTERNS)
  *   - ./planning-workspace.cjs (planningDir, planningRoot)
  *   - ./project-context.cjs  (requireProjectContext, ProjectContext — the loader takes the resolved context, #6934)
- *   - ./shell-command-projection.cjs (execGit, platformWriteSync)
+ *   - ./shell-command-projection.cjs (execFossil, platformWriteSync)
+ *   - ./vcs.cjs              (isIgnored, relativePrefix — Fossil ignore-glob)
  *   - ./config-file-read.cjs (CONFIG_MAX_BYTES, readConfigFileBounded — bounded regular-file read, #5759)
  *   - ./core-utils.cjs       (detectSubRepos)
  *   - ./model-catalog.cjs    (KNOWN_RUNTIMES, KNOWN_PROVIDERS, ADAPTIVE_TIER_VALUES)
@@ -27,7 +28,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execGit, platformWriteSync } from './shell-command-projection.cjs';
+import { execFossil, platformWriteSync } from './shell-command-projection.cjs';
+import { ignoreGlobs as vcsIgnoreGlobs, matchesIgnoreGlobs, relativePrefix as vcsRelativePrefix, type VcsDeps } from './vcs.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import configFileReadMod = require('./config-file-read.cjs');
 const { CONFIG_MAX_BYTES, readConfigFileBounded, printablePath } = configFileReadMod;
@@ -47,7 +49,7 @@ import { CONFIG_DEFAULTS as CANONICAL_CONFIG_DEFAULTS, normalizeLegacyKeys, isCo
 import configSchema = require('./config-schema.cjs');
 const { VALID_CONFIG_KEYS, DYNAMIC_KEY_PATTERNS, isCentralConfigKey: _isCentralConfigKeyFn } = configSchema;
 import { KNOWN_RUNTIMES, KNOWN_PROVIDERS, ADAPTIVE_TIER_VALUES } from './model-catalog.cjs';
-import { isValidCommitTimeoutMs, COMMIT_TIMEOUT_DEFAULT_MS, COMMIT_TIMEOUT_MAX_MS } from './git-commit-timeout.cjs';
+import { isValidCommitTimeoutMs, COMMIT_TIMEOUT_DEFAULT_MS, COMMIT_TIMEOUT_MAX_MS } from './vcs-commit-timeout.cjs';
 // #3760: the ADR-1411 out-of-band diagnostic seam. loadConfig returns `.config`
 // alone, so an in-band `skipped` record would be unreachable to nearly every
 // caller — "a reason no caller reads is an unreachable field" (ADR-1411).
@@ -94,7 +96,7 @@ function _resetFederatedRegistryForTests(): void {
  *
  * Mapping notes:
  *  - workflow.plan_check  → plan_checker (CJS flat name; verify.cjs uses this)
- *  - git.*               → flat git keys (branching_strategy, templates)
+ *  - vcs.*               → flat vcs keys (branching_strategy, templates)
  *  - workflow.*          → flat names (research, verifier, …)
  *  - planning.sub_repos  → sub_repos
  *  - planning.pr_strict  → pr_strict
@@ -150,8 +152,8 @@ const BLOCKED_SECTION_PROJECTIONS: Readonly<Record<string, readonly string[]>> =
     'security_enforcement', 'security_asvs_level', 'security_block_on',
     'smart_zone_tokens', 'inline_plan_threshold',
   ],
-  git: [
-    'git', 'branching_strategy', 'base_branch', 'protected_branches',
+  vcs: [
+    'vcs', 'branching_strategy', 'base_branch', 'protected_branches',
     'allow_default_branch_commits', 'commit_timeout_ms', 'repo_tagging', 'phase_branch_template',
     'milestone_branch_template', 'quick_branch_template',
   ],
@@ -236,11 +238,11 @@ const CONFIG_KEY_ALIASES = Object.freeze([
   { key: 'search_gitignored', section: 'planning', field: 'search_gitignored', resolvedAt: 'search_gitignored', configGet: 'loader' },
   { key: 'sub_repos', section: 'planning', field: 'sub_repos', resolvedAt: 'sub_repos', configGet: 'resolver' },
   { key: 'pr_strict', section: 'planning', field: 'pr_strict', resolvedAt: 'pr_strict', configGet: 'resolver' },
-  { key: 'branching_strategy', section: 'git', field: 'branching_strategy', resolvedAt: 'branching_strategy', configGet: 'resolver' },
-  { key: 'base_branch', section: 'git', field: 'base_branch', resolvedAt: 'base_branch', configGet: 'resolver' },
-  { key: 'phase_branch_template', section: 'git', field: 'phase_branch_template', resolvedAt: 'phase_branch_template', configGet: 'resolver' },
-  { key: 'milestone_branch_template', section: 'git', field: 'milestone_branch_template', resolvedAt: 'milestone_branch_template', configGet: 'resolver' },
-  { key: 'quick_branch_template', section: 'git', field: 'quick_branch_template', resolvedAt: 'quick_branch_template', configGet: 'resolver' },
+  { key: 'branching_strategy', section: 'vcs', field: 'branching_strategy', resolvedAt: 'branching_strategy', configGet: 'resolver' },
+  { key: 'base_branch', section: 'vcs', field: 'base_branch', resolvedAt: 'base_branch', configGet: 'resolver' },
+  { key: 'phase_branch_template', section: 'vcs', field: 'phase_branch_template', resolvedAt: 'phase_branch_template', configGet: 'resolver' },
+  { key: 'milestone_branch_template', section: 'vcs', field: 'milestone_branch_template', resolvedAt: 'milestone_branch_template', configGet: 'resolver' },
+  { key: 'quick_branch_template', section: 'vcs', field: 'quick_branch_template', resolvedAt: 'quick_branch_template', configGet: 'resolver' },
   { key: 'research', section: 'workflow', field: 'research', resolvedAt: 'research', configGet: 'resolver' },
   { key: 'plan_checker', section: 'workflow', field: 'plan_check', resolvedAt: 'plan_checker', configGet: 'resolver' },
   { key: 'verifier', section: 'workflow', field: 'verifier', resolvedAt: 'verifier', configGet: 'resolver' },
@@ -298,10 +300,10 @@ const CONFIG_DEFAULTS = {
   model_profile: _getConfigDefault('model_profile'),
   commit_docs: _getConfigDefault('commit_docs'),
   search_gitignored: _getConfigDefault('search_gitignored'),
-  branching_strategy: _getNestedConfigDefault('git', 'branching_strategy'),
-  phase_branch_template: _getNestedConfigDefault('git', 'phase_branch_template'),
-  milestone_branch_template: _getNestedConfigDefault('git', 'milestone_branch_template'),
-  quick_branch_template: _getNestedConfigDefault('git', 'quick_branch_template'),
+  branching_strategy: _getNestedConfigDefault('vcs', 'branching_strategy'),
+  phase_branch_template: _getNestedConfigDefault('vcs', 'phase_branch_template'),
+  milestone_branch_template: _getNestedConfigDefault('vcs', 'milestone_branch_template'),
+  quick_branch_template: _getNestedConfigDefault('vcs', 'quick_branch_template'),
   research: _getNestedConfigDefault('workflow', 'research'),
   plan_checker: _getNestedConfigDefault('workflow', 'plan_check'), // flat CJS name maps to workflow.plan_check
   verifier: _getNestedConfigDefault('workflow', 'verifier'),
@@ -333,7 +335,7 @@ const CONFIG_DEFAULTS = {
 };
 
 /**
- * Resolve `git.repo_tagging` (#5706) from hand-edited configuration. Only the
+ * Resolve `vcs.repo_tagging` (#5706) from hand-edited configuration. Only the
  * two documented enum members are honored; any other stored value (a number,
  * null, an unknown string, a wrong-case spelling) reads as the default `single`
  * and never throws, so a bad hand edit cannot enable per-repository tagging.
@@ -398,23 +400,31 @@ interface ParsedConfig {
   planning?: Record<string, unknown>;
 }
 
-// ─── Git utilities ────────────────────────────────────────────────────────────
+// ─── VCS ignore utilities ─────────────────────────────────────────────────────
 
-const _gitIgnoredCache = new Map<string, boolean>();
+const _vcsIgnoredCache = new Map<string, boolean>();
 
-function isGitIgnored(ctx: ProjectContext, targetPath: string, env?: Record<string, string>): boolean {
-  requireProjectContext(ctx, 'isGitIgnored');
+/**
+ * Whether a project-relative path, or everything under it, matches the
+ * checkout's Fossil ignore-glob (`.planning` and `.planning/*` both ignore
+ * `.planning/`). Pure glob matching: the path need not exist yet. Outside a
+ * checkout, or when fossil cannot answer, the path is not ignored. `env`
+ * reaches the fossil spawn (a hook's FOSSIL_HOME, for example).
+ */
+function isVcsIgnored(ctx: ProjectContext, targetPath: string, env?: Record<string, string>): boolean {
+  requireProjectContext(ctx, 'isVcsIgnored');
   const cwd = ctx.projectRoot;
-  // #2206: strip trailing slashes — `git check-ignore` has a quirk where a
-  // CRLF .gitignore with blank lines falsely reports a trailing-slash path
-  // (e.g. `.planning/`) as ignored. Normalizing here protects every call site.
   const normalized = targetPath.replace(/\/+$/, '');
   const key = cwd + '::' + normalized + (env ? '::env:' + JSON.stringify(Object.entries(env).sort()) : '');
-  if (_gitIgnoredCache.has(key)) return _gitIgnoredCache.get(key)!;
-  // --no-index checks .gitignore rules regardless of whether the file is tracked.
-  const result = execGit(['check-ignore', '-q', '--no-index', '--', normalized], { cwd, env });
-  const ignored = result.exitCode === 0;
-  _gitIgnoredCache.set(key, ignored);
+  if (_vcsIgnoredCache.has(key)) return _vcsIgnoredCache.get(key)!;
+  const deps: VcsDeps = env ? { exec: (args, opts) => execFossil(args, { ...opts, env }) } : {};
+  // Fossil's globs are checkout-root relative; the project may sit below the root.
+  const prefix = vcsRelativePrefix(cwd, deps);
+  const globs = prefix.ok ? vcsIgnoreGlobs(cwd, deps) : null;
+  const rel = prefix.ok ? prefix.value + normalized : '';
+  const ignored = globs !== null && globs.ok &&
+    (matchesIgnoreGlobs(rel, globs.value) || matchesIgnoreGlobs(`${rel}/.gsd-ignore-probe`, globs.value));
+  _vcsIgnoredCache.set(key, ignored);
   return ignored;
 }
 
@@ -428,17 +438,17 @@ const RUNTIME_OVERRIDE_TIERS = ADAPTIVE_TIER_VALUES;
 const _warnedConfigKeys = new Set<string>();
 
 /**
- * #5231 (ADR-1411): an invalid `git.commit_timeout_ms` falls back to the default at the commit sites,
+ * #5231 (ADR-1411): an invalid `vcs.commit_timeout_ms` falls back to the default at the commit sites,
  * so the loader says so once per value. Returns true when it wrote; the stored value is never changed.
  */
 function _warnInvalidCommitTimeout(value: unknown, configLabel: string): boolean {
   if (value === undefined || isValidCommitTimeoutMs(value)) return false;
-  const key = `${configLabel}::git.commit_timeout_ms::${JSON.stringify(value)}`;
+  const key = `${configLabel}::vcs.commit_timeout_ms::${JSON.stringify(value)}`;
   if (_warnedConfigKeys.has(key)) return false;
   _warnedConfigKeys.add(key);
   try {
     process.stderr.write(
-      `gsd: warning — config key "git.commit_timeout_ms" has invalid value ${JSON.stringify(value)} ` +
+      `gsd: warning — config key "vcs.commit_timeout_ms" has invalid value ${JSON.stringify(value)} ` +
       `(expected an integer from 1 to ${COMMIT_TIMEOUT_MAX_MS}). Commits use the default ${COMMIT_TIMEOUT_DEFAULT_MS} ms. (#5231)\n`
     );
   } catch { /* stderr might be closed in some test harnesses */ }
@@ -569,12 +579,12 @@ function _resetRuntimeWarningCacheForTests(): void {
 // #6332: both the warning dedup sets and the git-ignore cache are per
 // invocation. An in-process caller runs many invocations in one process, so
 // they are reset between calls: each call warns as a fresh process would and
-// re-reads a .gitignore that changed.
+// re-reads an ignore-glob that changed.
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- invocation-scope.cjs is an export= CommonJS module
 import invocationScopeMod = require('./invocation-scope.cjs');
 import { requireProjectContext, type ProjectContext } from './project-context.cjs';
 invocationScopeMod.registerInvocationReset('config-loader.warnings', _resetRuntimeWarningCacheForTests);
-invocationScopeMod.registerInvocationReset('config-loader.gitIgnoredCache', () => { _gitIgnoredCache.clear(); });
+invocationScopeMod.registerInvocationReset('config-loader.vcsIgnoredCache', () => { _vcsIgnoredCache.clear(); });
 
 // ─── #4071: the global defaults layer (the #3532 shadow warning it replaced is gone) ─────
 
@@ -708,7 +718,7 @@ function claudeSettingsLayers(
 /**
  * Does the global defaults file supply this dotted key at runtime? The same set the loader merges
  * (GLOBAL_DEFAULTS_RESOLUTION_KEYS and the spellings it reads for them). Everything else, the whole
- * `git.*` namespace included, is project-scoped and never resolves from the global file. A reader
+ * `vcs.*` namespace included, is project-scoped and never resolves from the global file. A reader
  * that adopts the Config Value Resolution Module passes this as `honorGlobal` so it never reads the
  * global layer further than the loader does (#6030).
  */
@@ -1251,24 +1261,24 @@ function loadConfigResolvedInternal(ctx: ProjectContext, options: Record<string,
     const _baseConfig: Record<string, unknown> = {
       model_profile: get('model_profile') ?? defaults.model_profile,
       commit_docs: (() => {
-        // A value the PROJECT sets wins; a gitignored `.planning/` outranks one that only the
-        // global defaults supply, which would otherwise commit docs the user keeps out of git (#4071).
+        // A value the PROJECT sets wins; an ignored `.planning/` outranks one that only the
+        // global defaults supply, which would otherwise commit docs the user keeps out of fossil (#4071).
         const projectExplicit = _getConfigValue(projectParsed, 'commit_docs', { section: 'planning', field: 'commit_docs' });
         if (projectExplicit !== undefined) return projectExplicit;
-        if (isGitIgnored(ctx, '.planning/')) return false;
+        if (isVcsIgnored(ctx, '.planning/')) return false;
         return getAliased('commit_docs') ?? defaults.commit_docs;
       })(),
       search_gitignored: getAliased('search_gitignored') ?? defaults.search_gitignored,
       branching_strategy: getAliased('branching_strategy') ?? defaults.branching_strategy,
       base_branch: getAliased('base_branch'),
-      protected_branches: getNested('git', 'protected_branches'),
-      allow_default_branch_commits: getNested('git', 'allow_default_branch_commits'),
+      protected_branches: getNested('vcs', 'protected_branches'),
+      allow_default_branch_commits: getNested('vcs', 'allow_default_branch_commits'),
       commit_timeout_ms: (() => {
-        const configured = getNested('git', 'commit_timeout_ms');
+        const configured = getNested('vcs', 'commit_timeout_ms');
         _warnInvalidCommitTimeout(configured, '.planning/config.json');
         return configured;
       })(),
-      repo_tagging: resolveRepoTagging(getNested('git', 'repo_tagging')),
+      repo_tagging: resolveRepoTagging(getNested('vcs', 'repo_tagging')),
       phase_branch_template: getAliased('phase_branch_template') ?? defaults.phase_branch_template,
       milestone_branch_template: getAliased('milestone_branch_template') ?? defaults.milestone_branch_template,
       quick_branch_template: getAliased('quick_branch_template') ?? defaults.quick_branch_template,
@@ -1546,7 +1556,7 @@ export = {
   CONFIG_MAX_BYTES,
   readConfigFileBounded,
   _warnedUnusableConfig,
-  isGitIgnored,
+  isVcsIgnored,
   CONFIG_DEFAULTS,
   CONFIG_KEY_ALIASES,
   configKeyAliasFor,
@@ -1571,7 +1581,7 @@ export = {
   _warnInvalidCommitTimeout,
   _resetRuntimeWarningCacheForTests,
   _warnedConfigKeys,
-  _gitIgnoredCache,
+  _vcsIgnoredCache,
   RUNTIME_OVERRIDE_TIERS,
   _setFederatedRegistryForTests,
   _resetFederatedRegistryForTests,

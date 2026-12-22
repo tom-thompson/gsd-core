@@ -1,50 +1,35 @@
 'use strict';
 
 /**
- * Tests for `src/health-diagnostic-rules/worktree-health.cts` (Phase 11,
- * #3309, ADR-3180 §8.2/§8.3/§8.5) — group "Worktree health": W020 (×3
- * internal conditions), W017 (orphan), W027 (NEW — split-off stale-worktree
- * subject).
+ * Tests for `src/health-diagnostic-rules/worktree-health.cts` (#3309, ADR-3180
+ * §8.2/§8.3/§8.5): W020 (checkout health scan degraded, ×3 conditions), W017
+ * (orphan checkout record), W027 (stale executor checkout).
  *
- * Design: .gsd/phase/refactor-3309-health-diagnostic-rule-table/40-design.md
- *
- * Fixture provenance (§8.5 + CONTRIBUTING "Fixture provenance (#2371)"): every
- * fixture here is built via the REAL `buildPlanningSnapshot(cwd)` against a
- * REAL temp directory. The `git worktree list` seam is mocked at
- * `child_process.spawnSync` — REUSED, not re-derived, from
- * `tests/planning-snapshot.test.cjs`'s `mockGitWorktreeListOk` /
- * `mockGitWorktreeListTimeout` helpers (that file's own comment cites this as
- * "the repo's convention for driving the real execGit rather than a hand-set
- * deps.execGit stub", since `buildWorktreeHealthField`
- * (`src/planning-snapshot.cts`) accepts no `deps` parameter to inject
- * `execGit` directly — mirrors `tests/worktree-safety.test.cjs`'s
- * "execGitDefault (real spawn seam)" section). Orphan/stale findings use REAL
- * `fs.existsSync`/`fs.statSync` against real temp-dir paths (no mocking
- * needed: a genuinely-absent path is naturally an orphan; a real directory
- * with an old mtime, set via `fs.utimesSync`, is naturally stale). Only the
- * 'unverified' finding (statSync throws on an existing path) needs a
- * `fs.statSync` passthrough mock, scoped to one target path.
- *
- * TDD RED: `src/health-diagnostic-rules/worktree-health.cts` does not exist
- * yet at the start of this batch — this file's
- * `require('../../gsd-core/bin/lib/health-diagnostic-rules/worktree-health.cjs')`
- * throws MODULE_NOT_FOUND until this batch's implementation lands.
+ * ADR-XXXX §2: findings come from executor checkouts of a REAL Fossil
+ * repository (tests/helpers/fossil-repo.cjs) through the REAL
+ * `buildPlanningSnapshot`. Orphans are checkouts deleted without `fossil
+ * close`; staleness is a real mtime set with `fs.utimesSync`; 'unverified' is
+ * a `fs.statSync` passthrough mock scoped to one path. The two scan-level
+ * W020 reasons (vcs_timed_out, vcs_list_failed) are asserted on a snapshot
+ * carrying that reason, since a real fossil cannot be made to time out here.
  */
 
 const { test, describe } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const childProcess = require('node:child_process');
 
 const { createTempDir, cleanup } = require('../helpers.cjs');
+const { SCOPE } = require('../../gsd-core/bin/lib/planning-scope.cjs');
 
 const worktreeHealth = require('../../gsd-core/bin/lib/health-diagnostic-rules/worktree-health.cjs');
 const { RULES } = worktreeHealth;
 
 const { buildPlanningSnapshot } = require('../../gsd-core/bin/lib/planning-snapshot.cjs');
 const { SEVERITY, REMEDY_ACTION, REMEDY_RISK } = require('../../gsd-core/bin/lib/health-diagnostic.cjs');
-const { inspectWorktreeHealth } = require('../../gsd-core/bin/lib/worktree-safety.cjs');
+const { inspectCheckoutHealth } = require('../../gsd-core/bin/lib/checkout-safety.cjs');
+const { skipUnless } = require('../helpers/bash-probe.cjs');
+const { createFossilRepo, cleanupFossilRepo, openCheckout, withFossilEnv } = require('../helpers/fossil-repo.cjs');
 const { resolveProjectContext } = require('../../gsd-core/bin/lib/project-context.cjs');
 
 function planningDirOf(cwd) {
@@ -57,54 +42,33 @@ function ruleFor(code) {
   return rule;
 }
 
-// ─── Reused git-porcelain mocking (tests/planning-snapshot.test.cjs) ───────
+// ─── Fossil fixtures ────────────────────────────────────────────────────────
 
-function mockGitWorktreeListOk(t, porcelain) {
-  t.mock.method(childProcess, 'spawnSync', () => ({
-    status: 0,
-    stdout: porcelain,
-    stderr: '',
-    signal: null,
-    error: null,
-  }));
+const skip = skipUnless('fossil');
+const TWO_HOURS_AGO = () => new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+/** A Fossil repository whose main checkout holds `.planning/`. */
+function repoFixture(t) {
+  const repo = createFossilRepo({ prefix: 'gsd-3309-wt-health-' });
+  t.after(() => cleanupFossilRepo(repo));
+  fs.mkdirSync(planningDirOf(repo.main), { recursive: true });
+  return repo;
 }
 
-function mockGitWorktreeListTimeout(t) {
-  t.mock.method(childProcess, 'spawnSync', () => ({
-    status: null,
-    stdout: '',
-    stderr: '',
-    signal: null,
-    error: Object.assign(new Error('spawnSync git ETIMEDOUT'), { code: 'ETIMEDOUT' }),
-  }));
+/** A second checkout of `repo`, optionally aged past the 1-hour staleness window. */
+function checkout(repo, name, { stale = false } = {}) {
+  const dir = openCheckout(repo, name);
+  if (stale) fs.utimesSync(dir, new Date(), TWO_HOURS_AGO());
+  return dir;
 }
 
-// New: outright failure (non-zero exit, NOT a timeout) — the second of
-// W020's two scan-level conditions.
-function mockGitWorktreeListFailed(t) {
-  t.mock.method(childProcess, 'spawnSync', () => ({
-    status: 1,
-    stdout: '',
-    stderr: 'fatal: some git error',
-    signal: null,
-    error: null,
-  }));
+function snapshotOf(repo, cwd = repo.main) {
+  return withFossilEnv(repo, () => buildPlanningSnapshot(resolveProjectContext(cwd)));
 }
 
-// Builds `git worktree list --porcelain` output for the given paths, in
-// order. Entry 0 is always treated as "the main worktree" by
-// `listLinkedWorktreePaths`'s own `.slice(1)` and dropped before any
-// finding is computed — mirrors the exact block shape used by
-// tests/worktree-safety.test.cjs's inspectWorktreeHealth fixtures.
-function buildPorcelain(paths) {
-  const lines = [];
-  paths.forEach((p, i) => {
-    lines.push(`worktree ${p}`);
-    lines.push(`HEAD ${'a'.repeat(40)}`);
-    lines.push(`branch refs/heads/${i === 0 ? 'main' : `feat-${i}`}`);
-    lines.push('');
-  });
-  return lines.join('\n');
+/** A snapshot whose checkout scan reported `reason` (the rules read nothing else here). */
+function degradedSnapshot(reason) {
+  return { cwd: path.resolve('/active'), worktreeHealth: { value: [], scope: SCOPE.UNREADABLE, reason } };
 }
 
 // ─── RULES shape ────────────────────────────────────────────────────────────
@@ -121,359 +85,184 @@ describe('RULES (worktree-health group)', () => {
   });
 });
 
-// ─── W020 — worktree health scan itself is degraded ────────────────────────
+// ─── W020 — checkout health scan itself is degraded ────────────────────────
 
-describe('W020 — worktree health scan degraded', () => {
-  test('fires the git_timed_out-specific scan-degraded message when git worktree list times out', (t) => {
-    const cwd = createTempDir('gsd-3309-w020-timeout-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-    mockGitWorktreeListTimeout(t);
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W020').check(snapshot);
-
-    assert.equal(diagnostics.length, 1);
-    assert.deepEqual(diagnostics[0], {
+describe('W020 — checkout health scan degraded', () => {
+  test('fires the vcs_timed_out-specific message when listing checkouts timed out', () => {
+    assert.deepEqual(ruleFor('W020').check(degradedSnapshot('vcs_timed_out')), [{
       code: 'W020',
       severity: SEVERITY.WARNING,
-      message:
-        'Worktree health check degraded: git worktree list timed out after 10s — orphan/stale worktrees could not be inspected',
+      message: 'Checkout health check degraded: listing the repository\'s checkouts timed out — orphan/stale executor checkouts could not be inspected',
       remedy: {
         action: REMEDY_ACTION.ADVISE,
         risk: REMEDY_RISK.NONE,
-        args: {
-          command:
-            'Run: git worktree list --porcelain to diagnose; check for .git/index.lock or a hung git process',
-        },
+        args: { command: 'Run: gsd-tools checkout list to diagnose; check for a hung fossil process or a busy (locked) repository file' },
       },
-    });
+    }]);
   });
 
-  // `inspectWorktreeHealth`'s `reason` field ('git_timed_out' vs
-  // 'git_list_failed') is carried straight through on
-  // `PlanningSnapshot.worktreeHealth` (`planning-snapshot.cts`'s
-  // `buildWorktreeHealthField`), so `checkW020` distinguishes the two scan
-  // failures with distinct messages/remedies (verify.cts:2204-2219) — this
-  // asserts the git_list_failed-specific one.
-  test('fires the git_list_failed-specific message when git worktree list fails outright (not a timeout)', (t) => {
-    const cwd = createTempDir('gsd-3309-w020-failed-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-    mockGitWorktreeListFailed(t);
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W020').check(snapshot);
-
-    assert.equal(diagnostics.length, 1);
-    assert.deepEqual(diagnostics[0], {
+  test('fires the vcs_list_failed-specific message when listing checkouts failed outright', () => {
+    assert.deepEqual(ruleFor('W020').check(degradedSnapshot('vcs_list_failed')), [{
       code: 'W020',
       severity: SEVERITY.WARNING,
-      message:
-        'Worktree health check degraded: git worktree list failed — orphan/stale worktrees could not be inspected',
+      message: 'Checkout health check degraded: listing the repository\'s checkouts failed — orphan/stale executor checkouts could not be inspected',
       remedy: {
         action: REMEDY_ACTION.ADVISE,
         risk: REMEDY_RISK.NONE,
-        args: {
-          command:
-            'Run: git worktree list --porcelain to diagnose; check git repository state and permissions',
-        },
+        args: { command: 'Run: gsd-tools checkout list to diagnose; check the repository file and its permissions' },
       },
-    });
+    }]);
   });
 
-  test('fires once per unverified finding — exact port of verify.cts:2256-2263', (t) => {
-    const cwd = createTempDir('gsd-3309-w020-unverified-');
+  test('stays silent outside any checkout (not_a_checkout) and on an exception', (t) => {
+    const cwd = createTempDir('gsd-3309-w020-none-');
     t.after(() => cleanup(cwd));
     fs.mkdirSync(planningDirOf(cwd), { recursive: true });
+    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
+    assert.equal(snapshot.worktreeHealth.reason, 'not_a_checkout');
+    assert.deepEqual(ruleFor('W020').check(snapshot), []);
+    assert.deepEqual(ruleFor('W020').check(degradedSnapshot('exception')), []);
+  });
 
-    const unverifiedPath = path.join(cwd, 'wt-unverified');
-    fs.mkdirSync(unverifiedPath, { recursive: true }); // existsSync must be true
-
+  test('fires once per unverified finding (the checkout directory could not be stat\'ed)', { skip }, (t) => {
+    const repo = repoFixture(t);
+    const unverifiedPath = checkout(repo, 'wt-unverified');
     const originalStatSync = fs.statSync;
     t.mock.method(fs, 'statSync', function mockedStatSync(p, ...rest) {
-      if (p === unverifiedPath) {
+      if (path.resolve(String(p)).toLowerCase() === unverifiedPath.toLowerCase()) {
         throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
       }
       return originalStatSync.call(fs, p, ...rest);
     });
-
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', unverifiedPath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W020').check(snapshot);
-
+    const diagnostics = ruleFor('W020').check(snapshotOf(repo));
     assert.equal(diagnostics.length, 1);
-    assert.deepEqual(diagnostics[0], {
-      code: 'W020',
-      severity: SEVERITY.WARNING,
-      message: `Worktree health check degraded: could not stat ${unverifiedPath} — presence/staleness could not be verified`,
-      remedy: {
-        action: REMEDY_ACTION.ADVISE,
-        risk: REMEDY_RISK.NONE,
-        args: { command: 'Check filesystem permissions on the worktree path, or investigate why statSync failed for it' },
-      },
-    });
+    assert.match(diagnostics[0].message, /^Checkout health check degraded: could not stat .*wt-unverified — presence\/staleness could not be verified$/);
+    assert.deepEqual(diagnostics[0].remedy.args, { command: 'Check filesystem permissions on the checkout path, or investigate why statSync failed for it' });
   });
 
-  test('does not fire when the scan succeeds and no finding is unverified', (t) => {
-    const cwd = createTempDir('gsd-3309-w020-clean-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo']));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
+  test('does not fire when the scan succeeds and no finding is unverified', { skip }, (t) => {
+    const repo = repoFixture(t);
+    checkout(repo, 'wt-fine');
+    const snapshot = snapshotOf(repo);
+    assert.equal(snapshot.worktreeHealth.reason, 'ok');
     assert.deepEqual(ruleFor('W020').check(snapshot), []);
   });
 });
 
-// ─── W017 — orphan git worktree ─────────────────────────────────────────────
+// ─── W017 — orphan checkout record ──────────────────────────────────────────
 
-describe('W017 — orphan git worktree', () => {
-  test('fires once per orphan finding (path no longer exists on disk)', (t) => {
-    const cwd = createTempDir('gsd-3309-w017-1-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-
-    const orphanPath = path.join(cwd, 'wt-orphan-does-not-exist');
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', orphanPath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W017').check(snapshot);
-
+describe('W017 — orphan checkout record', { skip }, () => {
+  test('fires once per checkout deleted without fossil close', (t) => {
+    const repo = repoFixture(t);
+    const orphanPath = checkout(repo, 'wt-orphan');
+    cleanup(orphanPath);
+    const diagnostics = ruleFor('W017').check(snapshotOf(repo));
     assert.equal(diagnostics.length, 1);
-    assert.deepEqual(diagnostics[0], {
-      code: 'W017',
-      severity: SEVERITY.WARNING,
-      message: `Orphan git worktree: ${orphanPath} (path no longer exists on disk)`,
-      remedy: {
-        action: REMEDY_ACTION.ADVISE,
-        risk: REMEDY_RISK.NONE,
-        args: { command: 'git worktree prune' },
-      },
+    assert.equal(diagnostics[0].code, 'W017');
+    assert.match(diagnostics[0].message, /^Orphan checkout record: .*wt-orphan \(no checkout exists there any more\)$/);
+    assert.deepEqual(diagnostics[0].remedy, {
+      action: REMEDY_ACTION.ADVISE,
+      risk: REMEDY_RISK.NONE,
+      args: { command: 'gsd-tools checkout reap-orphans' },
     });
   });
 
-  test('does not fire for stale or unverified findings — isolates from W020/W027', (t) => {
-    const cwd = createTempDir('gsd-3309-w017-2-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-
-    const stalePath = path.join(cwd, 'wt-stale');
-    fs.mkdirSync(stalePath, { recursive: true });
-    fs.utimesSync(stalePath, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', stalePath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    assert.deepEqual(ruleFor('W017').check(snapshot), []);
+  test('does not fire for stale findings — isolates from W020/W027', (t) => {
+    const repo = repoFixture(t);
+    checkout(repo, 'wt-stale', { stale: true });
+    assert.deepEqual(ruleFor('W017').check(snapshotOf(repo)), []);
   });
 });
 
-// ─── W027 — stale git worktree (NEW, split off pre-migration 'W017') ──────
+// ─── W027 — stale executor checkout ─────────────────────────────────────────
 
-describe('W027 — stale git worktree', () => {
-  test('fires once per stale finding; message/remedy check for uncommitted work BEFORE any removal and present --force only as an explicit opt-in (#3280)', (t) => {
-    const cwd = createTempDir('gsd-3309-w027-1-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-
-    const stalePath = path.join(cwd, 'wt-stale');
-    fs.mkdirSync(stalePath, { recursive: true });
-    fs.utimesSync(stalePath, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', stalePath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W027').check(snapshot);
-
+describe('W027 — stale executor checkout', () => {
+  test('fires once per stale finding; the cleanliness check comes BEFORE removal and --force is only an explicit opt-in (#3280)', { skip }, (t) => {
+    const repo = repoFixture(t);
+    const stalePath = checkout(repo, 'wt-stale', { stale: true });
+    const diagnostics = ruleFor('W027').check(snapshotOf(repo));
     assert.equal(diagnostics.length, 1);
     const d = diagnostics[0];
     assert.equal(d.code, 'W027');
-    assert.equal(d.severity, SEVERITY.WARNING);
-    assert.ok(
-      d.message.startsWith(`Stale git worktree: ${stalePath} (last modified `),
-      `message must start with the stale-worktree prefix and path: ${d.message}`,
-    );
-    // #3280: staleness is a pure mtime heuristic and carries no information
-    // about whether the tree is clean, so the remediation must establish a
-    // cleanliness check FIRST and keep --force an explicit opt-in — never an
-    // unconditional `Run: git worktree remove <path> --force` instruction an
-    // agent can execute verbatim over uncommitted work.
-    const cleanlinessIdx = d.message.indexOf(`git -C ${stalePath} status --porcelain`);
-    const removeIdx = d.message.indexOf('git worktree remove');
+    assert.ok(d.message.startsWith('Stale executor checkout: ') && d.message.includes('wt-stale (last modified '), d.message);
+    const cleanlinessIdx = d.message.indexOf('fossil changes --differ');
+    const removeIdx = d.message.indexOf('gsd-tools checkout remove');
     const forceIdx = d.message.indexOf('--force');
-    assert.ok(cleanlinessIdx !== -1, `message must include the cleanliness check: ${d.message}`);
-    assert.ok(removeIdx !== -1, `message must include the removal command: ${d.message}`);
-    assert.ok(
-      cleanlinessIdx < removeIdx,
-      `cleanliness check must come BEFORE the removal command: ${d.message}`,
-    );
-    assert.ok(
-      forceIdx > removeIdx,
-      `--force must not be part of the base removal instruction: ${d.message}`,
-    );
-    assert.ok(
-      d.message.includes('if clean run:') && d.message.includes('only add --force to discard changes'),
-      `removal must be conditional and --force an explicit discard opt-in: ${d.message}`,
-    );
-    assert.ok(
-      !d.message.endsWith(`Run: git worktree remove ${stalePath} --force`),
-      `message must not end with the old unconditional forced-removal instruction: ${d.message}`,
-    );
+    assert.ok(cleanlinessIdx !== -1 && removeIdx !== -1, d.message);
+    assert.ok(cleanlinessIdx < removeIdx, `cleanliness check must come BEFORE the removal command: ${d.message}`);
+    assert.ok(forceIdx > removeIdx, `--force must not be part of the base removal instruction: ${d.message}`);
+    assert.ok(d.message.includes('if clean run:') && d.message.includes('only add --force to discard changes'), d.message);
+    assert.ok(path.isAbsolute(stalePath));
     assert.deepEqual(d.remedy, {
       action: REMEDY_ACTION.ADVISE,
       risk: REMEDY_RISK.NONE,
-      args: {
-        command:
-          'git -C <path> status --porcelain; if clean: git worktree remove <path>; add --force only to discard changes',
-      },
+      args: { command: 'fossil changes --differ (in <path>); if clean: gsd-tools checkout remove --path <path>; add --force only to discard changes' },
     });
   });
 
-  test('#3280: neither message nor remedy reads as an unconditional forced removal', (t) => {
-    const cwd = createTempDir('gsd-3280-w027-unconditional-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-
-    const stalePath = path.join(cwd, 'wt-stale');
-    fs.mkdirSync(stalePath, { recursive: true });
-    fs.utimesSync(stalePath, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', stalePath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W027').check(snapshot);
-    assert.equal(diagnostics.length, 1);
-
-    const unconditionalRe = /(?:^|[.;:]\s*)Run:\s*git worktree remove\s+\S+\s+--force\s*$/;
-    assert.match(diagnostics[0].message, /git -C \S+ status --porcelain/);
-    assert.ok(!unconditionalRe.test(diagnostics[0].message), `message must not be an unconditional forced removal: ${diagnostics[0].message}`);
-    assert.ok(
-      !/^git worktree remove <path> --force$/.test(diagnostics[0].remedy.args.command),
-      `remedy must not be the bare forced-removal command: ${diagnostics[0].remedy.args.command}`,
-    );
-    assert.ok(
-      diagnostics[0].remedy.args.command.startsWith('git -C <path> status --porcelain'),
-      `remedy must lead with the cleanliness check: ${diagnostics[0].remedy.args.command}`,
-    );
+  test('#3280: neither message nor remedy reads as an unconditional forced removal', { skip }, (t) => {
+    const repo = repoFixture(t);
+    checkout(repo, 'wt-stale', { stale: true });
+    const [d] = ruleFor('W027').check(snapshotOf(repo));
+    assert.ok(!/remove\s+--path\s+\S+\s+--force\s*$/.test(d.message), d.message);
+    assert.ok(d.remedy.args.command.startsWith('fossil changes --differ'), d.remedy.args.command);
   });
 
-  test('does not fire for orphan or unverified findings — isolates from W017/W020', (t) => {
-    const cwd = createTempDir('gsd-3309-w027-2-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
+  test('does not fire for orphan findings — isolates from W017/W020', { skip }, (t) => {
+    const repo = repoFixture(t);
+    cleanup(checkout(repo, 'wt-orphan'));
+    assert.deepEqual(ruleFor('W027').check(snapshotOf(repo)), []);
+  });
 
-    const orphanPath = path.join(cwd, 'wt-orphan-does-not-exist');
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', orphanPath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
+  // The active session's own checkout is excluded via `PlanningSnapshot.cwd`:
+  // run from a stale executor checkout (exactly, or nested), W027 skips it.
+  test('excludes the active session\'s own (stale) checkout — matches snapshot.cwd exactly', { skip }, (t) => {
+    const repo = repoFixture(t);
+    const active = checkout(repo, 'wt-active', { stale: true });
+    fs.mkdirSync(planningDirOf(active), { recursive: true });
+    fs.utimesSync(active, new Date(), TWO_HOURS_AGO());
+    const snapshot = snapshotOf(repo, active);
+    assert.equal(snapshot.cwd, path.resolve(active));
     assert.deepEqual(ruleFor('W027').check(snapshot), []);
   });
 
-  // Regression proof (restores `verify.cts:2233-2242`'s pre-migration
-  // behavior via `PlanningSnapshot.cwd`, see the rule module's own header
-  // comment): the active session's cwd is a LINKED (non-first) `git worktree
-  // list` entry, not the main repo root — `buildPlanningSnapshot(cwd)` is
-  // called with `cwd` itself listed as entry index 1 (not the dropped
-  // index-0 "main" entry) and made stale. W027 must NOT fire for it.
-  test('excludes the active session\'s own (stale) worktree — matches snapshot.cwd exactly', (t) => {
-    const cwd = createTempDir('gsd-3309-w027-3-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-    fs.utimesSync(cwd, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-
-    // Entry 0 is a fake "main repo" (dropped by listLinkedWorktreePaths's own
-    // .slice(1)); entry 1 is cwd itself — the active session's worktree.
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', cwd]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    assert.equal(snapshot.cwd, path.resolve(cwd), 'snapshot.cwd must be the resolved active cwd');
-
-    const diagnostics = ruleFor('W027').check(snapshot);
-    assert.deepEqual(
-      diagnostics,
-      [],
-      'the active worktree must be excluded from stale-worktree diagnostics, matching pre-migration behavior',
-    );
+  test('excludes the active session\'s own (stale) checkout when cwd is NESTED under it', { skip }, (t) => {
+    const repo = repoFixture(t);
+    const active = checkout(repo, 'wt-active');
+    const nested = path.join(active, 'sub', 'dir');
+    fs.mkdirSync(planningDirOf(nested), { recursive: true });
+    fs.utimesSync(active, new Date(), TWO_HOURS_AGO());
+    assert.deepEqual(ruleFor('W027').check(snapshotOf(repo, nested)), []);
   });
 
-  test('excludes the active session\'s own (stale) worktree when cwd is NESTED under the worktree path — mirrors verify.cts:2239-2241\'s startsWith check', (t) => {
-    const cwd = createTempDir('gsd-3309-w027-4-');
-    t.after(() => cleanup(cwd));
-    const worktreePath = path.join(cwd, 'wt-active');
-    const nestedCwd = path.join(worktreePath, 'sub', 'dir');
-    fs.mkdirSync(nestedCwd, { recursive: true });
-    fs.mkdirSync(planningDirOf(nestedCwd), { recursive: true });
-    fs.utimesSync(worktreePath, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', worktreePath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(nestedCwd));
-    const diagnostics = ruleFor('W027').check(snapshot);
-
-    assert.deepEqual(
-      diagnostics,
-      [],
-      'a worktree that is an ancestor of the active cwd must also be excluded',
-    );
-  });
-
-  test('a DIFFERENT stale worktree (not the active cwd, not an ancestor of it) still fires', (t) => {
-    const cwd = createTempDir('gsd-3309-w027-5-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-
-    const otherStalePath = path.join(cwd, 'wt-other-stale');
-    fs.mkdirSync(otherStalePath, { recursive: true });
-    fs.utimesSync(otherStalePath, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', otherStalePath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
-    const diagnostics = ruleFor('W027').check(snapshot);
-
-    assert.equal(diagnostics.length, 1, 'a stale worktree distinct from the active cwd must still be flagged');
+  test('a DIFFERENT stale checkout (not the active cwd, not an ancestor of it) still fires', { skip }, (t) => {
+    const repo = repoFixture(t);
+    checkout(repo, 'wt-other-stale', { stale: true });
+    const diagnostics = ruleFor('W027').check(snapshotOf(repo));
+    assert.equal(diagnostics.length, 1);
     assert.equal(diagnostics[0].code, 'W027');
   });
 
   // ─── #3280 AC7 — staleness-threshold boundary, through the clock seam ────
   //
   // The classification W027 consumes is `ageMs > staleAfterMs` (STRICTLY
-  // greater) in `snapshotWorktreeInventory` (`src/worktree-safety.cts`). These
-  // drive the REAL `inspectWorktreeHealth` (the owner of that comparison and
+  // greater) in `snapshotCheckoutInventory` (`src/checkout-safety.cts`). These
+  // drive the REAL `inspectCheckoutHealth` (the owner of that comparison and
   // of the `nowMs` clock-injection seam, #1191) with BOTH clocks fixed — a
   // pinned `nowMs` and an mtime set via `fs.utimesSync` — so no wall-clock is
   // ever read, and assert the classification at the boundary and just either
-  // side of it. The git seam is exercised through `deps.execGit` (a real
-  // parameter of `inspectWorktreeHealth`, unlike `buildPlanningSnapshot`'s
-  // hardcoded `execGit`).
-  describe('#3280 AC7 — staleness threshold boundary (fixed clock seam)', () => {
+  // side of it, against a real Fossil checkout.
+  describe('#3280 AC7 — staleness threshold boundary (fixed clock seam)', { skip: skipUnless('fossil') }, () => {
     const STALE_AFTER_MS = 60 * 60 * 1000;
     const FIXED_NOW_MS = 2 * 60 * 60 * 1000; // arbitrary pinned "now" (epoch + 2h)
 
     function probeAtAge(t, ageMs) {
-      const cwd = createTempDir('gsd-3280-w027-boundary-');
-      t.after(() => cleanup(cwd));
-      const wtPath = path.join(cwd, 'wt-boundary');
-      fs.mkdirSync(wtPath, { recursive: true });
+      const repo = createFossilRepo({ prefix: 'gsd-3280-w027-boundary-' });
+      t.after(() => cleanupFossilRepo(repo));
+      const wtPath = openCheckout(repo, 'wt-boundary');
       const fixedMtime = new Date(FIXED_NOW_MS - ageMs);
       fs.utimesSync(wtPath, fixedMtime, fixedMtime);
-
-      const result = inspectWorktreeHealth(
-        cwd,
-        { staleAfterMs: STALE_AFTER_MS, nowMs: FIXED_NOW_MS },
-        {
-          execGit: () => ({
-            exitCode: 0,
-            stdout: buildPorcelain(['/fake/main-repo', wtPath]),
-            stderr: '',
-            signal: null,
-            error: null,
-            timedOut: false,
-          }),
-        },
-      );
+      const result = withFossilEnv(repo, () => inspectCheckoutHealth(repo.main, { staleAfterMs: STALE_AFTER_MS, nowMs: FIXED_NOW_MS }));
       return { result, wtPath };
     }
 
@@ -585,23 +374,12 @@ describe('W027 — #3663 isActiveWorktreePath casing/separator normalization', (
       t.skip('win32 folds casing by design (#3663); the posix case-sensitivity pin has no meaning there');
       return;
     }
-    const cwd = createTempDir('gsd-3663-w027-posix-case-');
-    t.after(() => cleanup(cwd));
-    fs.mkdirSync(planningDirOf(cwd), { recursive: true });
-
-    // A stale finding whose path differs from snapshot.cwd ONLY by casing.
-    // The variant flips a letter of the FIXED fixture prefix — deriving it
-    // from the random mkdtemp suffix would flake (1/62 the suffix is already
-    // 'X') or pass vacuously (60/62 it differs by a different character, not
-    // case). On POSIX the two spellings are different directories, so the
-    // stale finding MUST still be reported — folding here would be a
-    // criterion-2 regression.
-    const stalePath = cwd.replace('gsd-3663-w027-posix-case-', 'gsd-3663-w027-posix-Case-');
-    fs.mkdirSync(stalePath, { recursive: true });
-    fs.utimesSync(stalePath, new Date(), new Date(Date.now() - 2 * 60 * 60 * 1000));
-    mockGitWorktreeListOk(t, buildPorcelain(['/fake/main-repo', stalePath]));
-
-    const snapshot = buildPlanningSnapshot(resolveProjectContext(cwd));
+    // A stale finding whose path differs from snapshot.cwd ONLY by casing. On
+    // POSIX the two spellings are different directories, so the stale finding
+    // MUST still be reported — folding here would be a criterion-2 regression.
+    const cwd = '/tmp/gsd-3663-w027-posix-case-x';
+    const stalePath = '/tmp/gsd-3663-w027-posix-Case-x';
+    const snapshot = { cwd, worktreeHealth: { value: [{ kind: 'stale', path: stalePath, ageMinutes: 120 }], scope: SCOPE.COMPLETE, reason: 'ok' } };
     const diagnostics = ruleFor('W027').check(snapshot);
     assert.equal(diagnostics.length, 1, 'differently-cased path is a distinct worktree on posix and must still be flagged');
     assert.equal(diagnostics[0].code, 'W027');

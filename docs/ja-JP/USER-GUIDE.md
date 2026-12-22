@@ -73,9 +73,8 @@ GSD のコアループは **discuss → plan → execute → verify → ship** �
 | `--validate` | `/gsd-quick` | プランチェックと実行後の検証を追加する |
 | `--chain` | `/gsd-discuss-phase` | discuss → plan → execute を停止なしで自動チェーンする |
 | `--skip-research` | `/gsd-plan-phase` | ドメインが既知の場合にリサーチエージェントをスキップする |
-| `--draft` | `/gsd-ship` | レビュー準備完了ではなくドラフト PR を作成する |
 
-すべてのフラグを含む完全なコマンドリファレンスは [`docs/COMMANDS.md`](COMMANDS.md) を、設定オプション（モデルプロファイル、ワークフローエージェント、git ブランチ戦略）は [`docs/CONFIGURATION.md`](CONFIGURATION.md) を参照してください。
+すべてのフラグを含む完全なコマンドリファレンスは [`docs/COMMANDS.md`](COMMANDS.md) を、設定オプション（モデルプロファイル、ワークフローエージェント、Fossil ブランチ戦略）は [`docs/CONFIGURATION.md`](CONFIGURATION.md) を参照してください。
 
 ---
 
@@ -114,7 +113,7 @@ GSD のコアループは **discuss → plan → execute → verify → ship** �
              │  └──────────┬─────────┘    │
              │             │              │
              │  ┌──────────▼─────────┐    │
-             │  │ /gsd-ship          │    │  <- Create PR (optional)
+             │  │ /gsd-ship          │    │  <- Merge to trunk + sync
              │  └──────────┬─────────┘    │
              │             │              │
              │     Next Phase?────────────┘
@@ -330,9 +329,9 @@ AI が生成するフロントエンドが視覚的に一貫しないのは、Cl
 
 ワークストリームとワークスペースはどちらも分離を提供しますが、異なるレベルで動作します。
 
-**ワークストリーム** は同じコードベースと git 履歴を共有しながら、プランニングアーティファクトを分離します — より軽量で、複数のマイルストーン領域を並行して作業するのに適しています。[ワークストリームで並行作業する](how-to/work-in-parallel-with-workstreams.md) を参照してください。
+**ワークストリーム** は同じコードベースと Fossil 履歴を共有しながら、プランニングアーティファクトを分離します — より軽量で、複数のマイルストーン領域を並行して作業するのに適しています。[ワークストリームで並行作業する](how-to/work-in-parallel-with-workstreams.md) を参照してください。
 
-**ワークスペース** は独自の `.planning/` を持つ独立したリポジトリのワークツリーを作成します — より重量があり、フィーチャーブランチまたはマルチリポジトリの分離に適しています。[ワークスペースで作業を分離する](how-to/isolate-work-with-workspaces.md) を参照してください。
+**ワークスペース** は独自の `.planning/` を持つ独立したリポジトリの Fossil チェックアウトを作成します — より重量があり、フィーチャーブランチまたはマルチリポジトリの分離に適しています。[ワークスペースで作業を分離する](how-to/isolate-work-with-workspaces.md) を参照してください。
 
 | コマンド                            | 目的                                              |
 | ---------------------------------- | ---------------------------------------------------- |
@@ -429,7 +428,7 @@ AI コーディングツールはパッケージ名を幻覚することがあ�
 ## コマンドおよび設定リファレンス
 
 - **コマンドリファレンス:** すべての安定版コマンドのフラグ、サブコマンド、例については [`docs/COMMANDS.md`](COMMANDS.md) を参照してください。
-- **設定リファレンス:** 完全な `config.json` スキーマ、モデルプロファイルテーブル、git ブランチ戦略、セキュリティ設定については [`docs/CONFIGURATION.md`](CONFIGURATION.md) を参照してください。
+- **設定リファレンス:** 完全な `config.json` スキーマ、モデルプロファイルテーブル、Fossil ブランチ戦略、セキュリティ設定については [`docs/CONFIGURATION.md`](CONFIGURATION.md) を参照してください。
 - **ディスカッションモード:** インタビューモードと前提条件モードについては [`docs/workflow-discuss-mode.md`](workflow-discuss-mode.md) を参照してください。
 
 ---
@@ -447,7 +446,7 @@ claude --dangerously-skip-permissions
 /gsd-plan-phase 1           # Research + plan + verify
 /gsd-execute-phase 1        # Parallel execution
 /gsd-verify-work 1          # Manual UAT
-/gsd-ship 1                 # Create PR from verified work
+/gsd-ship 1                 # Merge verified work to trunk + fossil sync
 /gsd-ui-review 1            # Visual audit (frontend phases)
 /clear
 /gsd-progress --next                   # Auto-detect and run next step
@@ -766,7 +765,7 @@ WINDSURF_CONFIG_DIR=~/.codeium/windsurf-next npx @opengsd/gsd-core@latest --wind
 
 ### 機密 / プライベートプロジェクトの作業
 
-`/gsd-new-project` 中または `/gsd-settings` 経由で `commit_docs: false` を設定してください。`.planning/` を `.gitignore` に追加してください。
+`/gsd-new-project` 中または `/gsd-settings` 経由で `commit_docs: false` を設定してください。`.planning/` を Fossil の ignore-glob に追加してください（`gsd-tools vcs ignore-local '.planning/*'`）。すでにトラッキング済みの場合は `fossil forget .planning` してからコミットします。wiki ストア（`planning.store: "wiki"`）では計画ドキュメントはそもそもチェックアウトにコミットされません。
 
 ### GSD の更新でローカル変更が上書きされた
 
@@ -778,28 +777,27 @@ v1.17 以降、インストーラーはローカルで変更されたファイ�
 
 ### ワークフロー診断（`/gsd-forensics`）
 
-ワークフローが明らかでない方法で失敗した場合、`/gsd-forensics` を実行して git 履歴の異常、アーティファクトの整合性、状態の不整合を網羅する診断レポートを生成してください。出力は `.planning/forensics/` に保存されます。
+ワークフローが明らかでない方法で失敗した場合、`/gsd-forensics` を実行して Fossil 履歴の異常、アーティファクトの整合性、状態の不整合を網羅する診断レポートを生成してください。出力は `.planning/forensics/` に保存されます。
 
 ### エグゼキューターサブエージェントが Bash コマンドで「Permission denied」になる
 
 必要なパターンを `~/.claude/settings.json` に追加してください。すべてのスタックに必要なコアパターン:
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git worktree:*)",
-"Bash(git rebase:*)",
-"Bash(git reset:*)",
-"Bash(git checkout:*)",
-"Bash(git switch:*)",
-"Bash(git restore:*)",
-"Bash(git stash:*)",
-"Bash(git rm:*)",
-"Bash(git mv:*)",
-"Bash(git fetch:*)",
-"Bash(git cherry-pick:*)",
-"Bash(git apply:*)",
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil update:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil stash:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil mv:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil sync:*)",
+"Bash(fossil wiki:*)",
+"Bash(fossil ticket:*)",
 "Bash(gh:*)"
 ```
 
@@ -810,7 +808,7 @@ v1.17 以降、インストーラーはローカルで変更されたファイ�
 GSD は v1.26 以降これを自動的に処理します。古いバージョンを使用している場合は、プロジェクトの `CLAUDE.md` に追加してください:
 
 ```markdown
-## Git Commit Rules for Agents
+## Fossil Commit Rules for Agents
 All subagent/executor commits MUST use `--no-verify`.
 ```
 
@@ -823,7 +821,7 @@ All subagent/executor commits MUST use `--no-verify`.
 | 問題                              | 解決策                                                                 |
 | ------------------------------------ | ------------------------------------------------------------------------ |
 | コンテキスト喪失 / 新しいセッション           | `/gsd-resume-work` または `/gsd-progress`                                    |
-| フェーズが失敗した                     | フェーズのコミットを `git revert` してから再プランする                             |
+| フェーズが失敗した                     | `/gsd-undo --phase NN` でフェーズのチェックインをリバートしてから再プランする                             |
 | スコープを変更する必要がある                 | `/gsd-phase`（デフォルト）、`/gsd-phase --insert`、または `/gsd-phase --remove`  |
 | 何かが壊れた                      | `/gsd-debug "description"`（分析のみで修正なしは `--diagnose` を追加） |
 | STATE.md の同期ずれ                 | `state validate` してから `state sync`                                       |
@@ -875,7 +873,7 @@ All subagent/executor commits MUST use `--no-verify`.
       VERIFICATION.md     # Post-execution verification results
       XX-UI-SPEC.md       # UI design contract (from /gsd-ui-phase)
       XX-UI-REVIEW.md     # Visual audit scores (from /gsd-ui-review)
-  ui-reviews/             # Screenshots from /gsd-ui-review (gitignored)
+  ui-reviews/             # Screenshots from /gsd-ui-review (in ignore-glob)
 ```
 
 ---

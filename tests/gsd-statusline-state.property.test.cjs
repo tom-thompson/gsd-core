@@ -101,7 +101,7 @@ describe('state-head freshness properties (#2734)', () => {
   test('fenceAcceptsOnlyHexInRange', () => {
     fc.assert(
       fc.property(fc.string(), (s) => {
-        const expected = /^[0-9a-f]{4,40}$/i.test(String(s).trim());
+        const expected = /^[0-9a-f]{4,64}$/i.test(String(s).trim());
         return isValidStateHeadStamp(s) === expected;
       }),
     );

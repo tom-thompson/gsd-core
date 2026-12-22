@@ -4,7 +4,7 @@
  * 6510-declared-scope-comma-reject.test.cjs — a comma-joined --files/--deletions
  * value must be rejected, not recorded as one path.
  *
- * #6510: `worktree record-agent --files "a,b,c"` recorded the whole value as a
+ * #6510: `record-agent --files "a,b,c"` recorded the whole value as a
  * single manifest element and answered ok:true, silently defeating the
  * cleanup-wave scope warnings the verb promises to fail loudly about. Both
  * verbs that share the declared-scope parser must reject any token containing
@@ -27,7 +27,7 @@ const MANIFEST_REL = 'wave-manifest.json';
 const WORKTREE_REL = 'wt-a';
 
 function writeManifest(tmpDir) {
-  const raw = `${JSON.stringify({ orchestrator_root: tmpDir, worktrees: [] }, null, 2)}\n`;
+  const raw = `${JSON.stringify({ orchestrator_root: tmpDir, checkouts: [] }, null, 2)}\n`;
   fs.writeFileSync(path.join(tmpDir, MANIFEST_REL), raw);
   return raw;
 }
@@ -38,8 +38,8 @@ function readManifest(tmpDir) {
 
 function recordAgent(tmpDir, flag, value) {
   return runGsdTools(
-    ['worktree', 'record-agent', '--manifest', MANIFEST_REL, '--agent-id', 'a1',
-      '--path', WORKTREE_REL, '--branch', 'agent-6510-x', '--base', 'cafe1234',
+    ['checkout', 'record-agent', '--manifest', MANIFEST_REL, '--agent-id', 'a1',
+      '--path', WORKTREE_REL, '--branch', 'gsd/6510-x', '--base', 'cafe1234',
       flag, value],
     tmpDir,
   );
@@ -47,17 +47,16 @@ function recordAgent(tmpDir, flag, value) {
 
 function createVerb(tmpDir, flag, value) {
   return runGsdTools(
-    ['worktree', 'create', '--manifest', MANIFEST_REL, '--agent-id', 'a1',
-      '--path', WORKTREE_REL, '--branch', 'agent-6510-c', '--base',
-      'cafe1234cafe1234cafe1234cafe1234cafe1234', '--root', tmpDir, flag, value],
+    ['checkout', 'create', '--plan', '6510-c', '--manifest', MANIFEST_REL, '--agent-id', 'a1',
+      '--path', WORKTREE_REL, flag, value],
     tmpDir,
   );
 }
 
 function recordAgentBoth(tmpDir, filesValue, deletionsValue) {
   return runGsdTools(
-    ['worktree', 'record-agent', '--manifest', MANIFEST_REL, '--agent-id', 'a1',
-      '--path', WORKTREE_REL, '--branch', 'agent-6510-x', '--base', 'cafe1234',
+    ['checkout', 'record-agent', '--manifest', MANIFEST_REL, '--agent-id', 'a1',
+      '--path', WORKTREE_REL, '--branch', 'gsd/6510-x', '--base', 'cafe1234',
       '--files', filesValue, '--deletions', deletionsValue],
     tmpDir,
   );
@@ -67,7 +66,7 @@ function envelope(result) {
   return JSON.parse(result.output);
 }
 
-describe('worktree record-agent rejects comma-joined declared scope (#6510)', () => {
+describe('checkout record-agent rejects comma-joined declared scope (#6510)', () => {
   let tmpDir;
   beforeEach(() => { tmpDir = createTempProject('6510-rec-'); writeManifest(tmpDir); });
   afterEach(() => cleanup(tmpDir));
@@ -135,7 +134,7 @@ describe('worktree record-agent rejects comma-joined declared scope (#6510)', ()
   });
 });
 
-describe('worktree create rejects comma-joined declared scope before any git (#6510)', () => {
+describe('checkout create rejects comma-joined declared scope before any fossil call (#6510)', () => {
   let tmpDir;
   beforeEach(() => { tmpDir = createTempProject('6510-crt-'); writeManifest(tmpDir); });
   afterEach(() => cleanup(tmpDir));

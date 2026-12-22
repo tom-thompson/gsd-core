@@ -6,13 +6,13 @@
  * Drives the verbs the workflow calls (`milestone release-tags`, then
  * `milestone complete --release-map`) in the order
  * `gsd-core/workflows/complete-milestone/steps/release-map.md` documents, against
- * real temporary git repositories. The workflow files are read as data to resolve
+ * real temporary Fossil repositories (ADR-XXXX). The workflow files are read as data to resolve
  * their references and to pin the shared enumerations; nothing here greps source.
  */
 
 process.env.GSD_TEST_MODE = '1';
 
-const { describe, test } = require('node:test');
+const { describe, test, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -21,7 +21,9 @@ const { execFileSync, spawnSync } = require('node:child_process');
 
 const fc = require('fast-check');
 const { cleanup } = require('./helpers.cjs');
-const { GIT_FIXTURE_TIMEOUT_MS, GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { FOSSIL_FIXTURE_TIMEOUT_MS } = require('./helpers/fossil-repo.cjs');
 const {
   RELEASE_MAP_STATUSES,
   RELEASE_MAP_TAG_STATES,
@@ -31,7 +33,7 @@ const {
 const ROOT = path.join(__dirname, '..');
 const TOOLS_PATH = path.join(ROOT, 'gsd-core', 'bin', 'gsd-tools.cjs');
 const SPINE = path.join(ROOT, 'gsd-core', 'workflows', 'complete-milestone.md');
-const GIT_TAG_STEP = path.join(ROOT, 'gsd-core', 'workflows', 'complete-milestone', 'steps', 'git-tag.md');
+const GIT_TAG_STEP = path.join(ROOT, 'gsd-core', 'workflows', 'complete-milestone', 'steps', 'vcs-tag.md');
 const RELEASE_MAP_STEP = path.join(ROOT, 'gsd-core', 'workflows', 'complete-milestone', 'steps', 'release-map.md');
 const HOW_TO = path.join(ROOT, 'docs', 'how-to', 'tag-a-multi-repo-milestone.md');
 const DOCS_README = path.join(ROOT, 'docs', 'README.md');
@@ -40,35 +42,52 @@ const read = (p) => fs.readFileSync(p, 'utf8');
 
 // ─── helpers ────────────────────────────────────────────────────────────────
 
-function git(dir, ...args) {
-  return execFileSync('git', args, {
+// One FOSSIL_HOME for the file: fossil records open checkouts there, and the
+// CLI under test runs with the same home and user so it sees the same state.
+const FOSSIL_HOME = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-relmap-home-')));
+after(() => cleanup(FOSSIL_HOME));
+const FOSSIL_ENV = { ...process.env, FOSSIL_HOME, FOSSIL_USER: 't' };
+const skipNoFossil = skipUnless('fossil');
+
+function fossil(dir, ...args) {
+  return execFileSync('fossil', args, {
     cwd: dir,
     encoding: 'utf-8',
-    timeout: GIT_FIXTURE_TIMEOUT_MS,
+    env: FOSSIL_ENV,
+    timeout: FOSSIL_FIXTURE_TIMEOUT_MS,
     stdio: ['ignore', 'pipe', 'pipe'],
   }).trim();
 }
 
+const headOf = (dir) => /artifact:\s*([0-9a-f]+)/.exec(fossil(dir, 'whatis', 'current'))[1];
+
 function commit(dir, name) {
   fs.writeFileSync(path.join(dir, name), `${name}\n`);
-  git(dir, 'add', name);
-  git(dir, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', name);
-  return git(dir, 'rev-parse', 'HEAD');
+  fossil(dir, 'add', name);
+  fossil(dir, 'commit', '-m', name, '--no-warnings', '--nosync', '--hash', '--', name);
+  return headOf(dir);
 }
 
+/** A checkout at `dir` of a new repository kept beside it; returns the first real check-in. */
 function initRepo(dir) {
   fs.mkdirSync(dir, { recursive: true });
-  git(dir, 'init', '-q');
-  git(dir, 'config', 'commit.gpgsign', 'false');
-  git(dir, 'config', 'tag.gpgsign', 'false');
-  git(dir, 'config', 'user.name', 't');
-  git(dir, 'config', 'user.email', 't@t');
+  const repoFile = `${dir}.fossil`;
+  fossil(path.dirname(dir), 'init', '--admin-user', 't', repoFile);
+  fossil(dir, 'open', repoFile, '--nosync');
   return commit(dir, 'a.txt');
 }
 
-function tagNames(dir) {
-  const out = git(dir, 'tag', '--list');
-  return out === '' ? [] : out.split('\n');
+/** The release tags (non-propagating symbolic tags) on any check-in of the repository. */
+function tagNames(dir, repoFile) {
+  const sql = "SELECT DISTINCT substr(tag.tagname, 5) FROM tag JOIN tagxref ON tagxref.tagid=tag.tagid " +
+    "WHERE tag.tagname GLOB 'sym-*' AND tagxref.tagtype=1 ORDER BY 1";
+  const out = repoFile ? fossil(dir, 'sql', '-R', repoFile, sql) : fossil(dir, 'sql', sql);
+  return out === '' ? [] : out.split(/\r?\n/).map((l) => l.trim().replace(/^'|'$/g, ''));
+}
+
+/** The check-in a release tag is on. */
+function taggedCheckin(dir, tag) {
+  return fossil(dir, 'sql', `SELECT blob.uuid FROM tagxref JOIN tag ON tag.tagid=tagxref.tagid JOIN blob ON blob.rid=tagxref.rid WHERE tag.tagname='sym-${tag}' AND tagxref.tagtype=1`).replace(/'/g, '');
 }
 
 function runCli(cwd, args) {
@@ -76,7 +95,7 @@ function runCli(cwd, args) {
     cwd,
     encoding: 'utf-8',
     timeout: GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GSD_TEST_MODE: '1' },
+    env: { ...FOSSIL_ENV, GSD_TEST_MODE: '1' },
   });
   return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
 }
@@ -91,7 +110,7 @@ function makeProject(t, repoNames, { createTag = true } = {}) {
   fs.mkdirSync(path.join(planning, 'phases', '01-foundation'), { recursive: true });
   fs.writeFileSync(
     path.join(planning, 'config.json'),
-    JSON.stringify({ sub_repos: repoNames, git: { repo_tagging: 'per_repo', create_tag: createTag } }),
+    JSON.stringify({ sub_repos: repoNames, vcs: { repo_tagging: 'per_repo', create_tag: createTag } }),
   );
   fs.writeFileSync(path.join(planning, 'ROADMAP.md'), '# Roadmap\n\n### Phase 1: Foundation\n**Goal:** Setup\n');
   fs.writeFileSync(path.join(planning, 'STATE.md'), '---\nmilestone: v1.0\nstatus: executing\n---\n\n# State\n\n## Current Position\n\nPhase: 1\n');
@@ -147,17 +166,17 @@ describe('workflow wiring', () => {
     assert.match(spine, /sub_repos/);
   });
 
-  test('the single-repository git-tag section is still wired and still prompts once', () => {
+  test('the single-repository vcs-tag section is still wired and still prompts once', () => {
     const spine = read(SPINE);
-    assert.ok(spine.includes('<!-- gsd:section id="git-tag" when="state:git-create-tag" -->'));
-    assert.ok(spine.includes('steps/git-tag.md'));
-    assert.ok(read(GIT_TAG_STEP).includes('Push tag to remote? (y/n)'));
+    assert.ok(spine.includes('<!-- gsd:section id="vcs-tag" when="state:git-create-tag" -->'));
+    assert.ok(spine.includes('steps/vcs-tag.md'));
+    assert.ok(read(GIT_TAG_STEP).includes('Sync to the remote repository? (y/n)'));
   });
 });
 
 // ─── end-to-end flow ──────────────────────────────────────────
 
-describe('per-repository completion flow', () => {
+describe('per-repository completion flow', { skip: skipNoFossil }, () => {
   const entries = [
     { repo: 'api', release: 'v5.78.0', reference: 'PR #412', environment: 'production', status: 'released', tagRequest: 'create' },
     { repo: 'web', release: null, reference: null, environment: 'development', status: 'unreleased', tagRequest: 'skip' },
@@ -184,7 +203,7 @@ describe('per-repository completion flow', () => {
     assert.deepEqual(tagNames(path.join(root, 'api')), ['v5.78.0']);
     assert.deepEqual(tagNames(path.join(root, 'web')), []);
     assert.deepEqual(tagNames(path.join(root, 'lib')), []);
-    assert.equal(git(path.join(root, 'api'), 'rev-list', '-n', '1', 'v5.78.0'), shas.api);
+    assert.equal(taggedCheckin(path.join(root, 'api'), 'v5.78.0'), shas.api);
 
     const mapFile = writeJson(root, 'release-map.json', releaseMapFrom(entries, result));
     const done = runCli(root, ['milestone', 'complete', 'v1.0', '--name', 'Read API', '--confirm', '--release-map', mapFile]);
@@ -198,16 +217,16 @@ describe('per-repository completion flow', () => {
 
   test('apply never pushes: a bare remote stays empty', (t) => {
     const { root } = makeProject(t, ['api']);
-    const remote = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-relmap-remote-')));
-    t.after(() => cleanup(remote));
-    git(remote, 'init', '-q', '--bare');
-    git(path.join(root, 'api'), 'remote', 'add', 'origin', remote);
+    const remoteDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-relmap-remote-')));
+    t.after(() => cleanup(remoteDir));
+    const remote = path.join(remoteDir, 'remote.fossil');
+    fossil(remoteDir, 'clone', path.join(root, 'api.fossil'), remote);
+    fossil(path.join(root, 'api'), 'remote', require('node:url').pathToFileURL(remote).href);
 
     const tagsFile = writeJson(root, 'tags.json', [{ repo: 'api', tag: 'v1.0.0' }]);
     assert.equal(runCli(root, ['milestone', 'release-tags', '--map', tagsFile]).status, 0);
     assert.deepEqual(tagNames(path.join(root, 'api')), ['v1.0.0']);
-    assert.equal(git(remote, 'tag', '--list'), '', 'the remote must hold no tag');
-    assert.equal(git(path.join(root, 'api'), 'ls-remote', '--tags', 'origin'), '');
+    assert.deepEqual(tagNames(remoteDir, remote), [], 'the remote must hold no tag');
   });
 
   test('retry is idempotent and the archive accepts already_tagged', (t) => {
@@ -229,7 +248,7 @@ describe('per-repository completion flow', () => {
 
   test('a tag conflict in one repository writes nothing in any repository', (t) => {
     const { root } = makeProject(t, ['api', 'lib']);
-    git(path.join(root, 'api'), 'tag', 'v1.0.0');
+    fossil(path.join(root, 'api'), 'tag', 'add', 'v1.0.0', 'current');
     commit(path.join(root, 'api'), 'moved.txt');
     const tagsFile = writeJson(root, 'tags.json', [
       { repo: 'api', tag: 'v1.0.0' },
@@ -259,11 +278,11 @@ describe('per-repository completion flow', () => {
     const { root, shas } = makeProject(t, ['api']);
     const api = path.join(root, 'api');
     commit(api, 'second.txt');
-    git(api, 'checkout', '-q', '--detach', shas.api);
+    fossil(api, 'update', shas.api);
     const tagsFile = writeJson(root, 'tags.json', [{ repo: 'api', tag: 'v0.1.0' }]);
     const res = runCli(root, ['milestone', 'release-tags', '--map', tagsFile]);
     assert.equal(res.status, 0, res.stderr);
-    assert.equal(git(api, 'rev-list', '-n', '1', 'v0.1.0'), shas.api);
+    assert.equal(taggedCheckin(api, 'v0.1.0'), shas.api);
   });
 
   test('tags land in the sub-repositories whatever the invoking directory', (t) => {
@@ -275,7 +294,7 @@ describe('per-repository completion flow', () => {
     assert.deepEqual(tagNames(path.join(root, 'web')), ['v2.0.0']);
   });
 
-  test('git.create_tag false records the map with every tag state none and creates no tags', (t) => {
+  test('vcs.create_tag false records the map with every tag state none and creates no tags', (t) => {
     const { root } = makeProject(t, ['api', 'web'], { createTag: false });
     const noTags = entries.slice(0, 2).map((e) => ({ ...e, tagRequest: 'none' }));
     const mapFile = writeJson(root, 'release-map.json', releaseMapFrom(noTags, { repos: {} }));
@@ -339,24 +358,24 @@ describe('shared enumerations', () => {
 // ─── push confirmation ──────────────────────────────────────
 
 describe('push confirmation', () => {
-  test('every push command is repository-scoped and tag-scoped', () => {
+  test('every push command is repository-scoped and never forced', () => {
     const text = read(RELEASE_MAP_STEP);
-    const pushLines = text.split('\n').filter((l) => /\bgit\b.*\bpush\b/.test(l) && !l.includes('remote get-url') &&!/^\s*(#|>|-\s)/.test(l.trim()) && l.trim().startsWith('git'));
+    const pushLines = text.split('\n').filter((l) => /\bfossil\b.*\b(push|sync)\b/.test(l) && /^\(cd /.test(l.trim()));
     assert.ok(pushLines.length >= 1, 'the step must show the push command');
     for (const line of pushLines) {
-      assert.match(line.trim(), /^git -C "\$\{?\w+\}?" push -- "\$\{?\w+\}?" "refs\/tags\/\$\{?\w+\}?"$/, line);
+      assert.equal(line.trim(), '(cd "$REPO" && fossil push)', line);
     }
-    for (const forbidden of ['--all', '--tags', '--follow-tags', '--force', '--mirror', '--delete']) {
+    for (const forbidden of ['--all', '--force', '--private', 'fossil sync', 'fossil pull', 'fossil update']) {
       assert.ok(!text.includes(forbidden), `release-map.md must not mention ${forbidden}`);
     }
   });
 
-  test('the confirmation names the repository and the remote, and the default is no push', () => {
+  test('the confirmation names the repository, the tag and the remote, and the default is no push', () => {
     const text = read(RELEASE_MAP_STEP);
-    assert.match(text, /Push tag `?<tag>`? from `?<repo>`? to remote `?<remote>`? \(<url>\)\? \(y\/n\)/);
+    assert.match(text, /Push <repo> \(including tag <tag>\) to <url>\? Every unsynced check-in and tag goes with it\. \(y\/n\)/);
     assert.match(text, /default[^.\n]*no push|nothing is pushed by default/i);
-    // The URL shown is the one the push goes to (a configured pushurl differs from the fetch URL).
-    assert.match(text, /git -C "\$REPO" remote get-url --push /);
+    // The URL shown is the repository's own default remote.
+    assert.match(text, /\(cd "\$REPO" && fossil remote\)/);
     assert.match(text, /credentials removed/);
   });
 
@@ -368,12 +387,12 @@ describe('push confirmation', () => {
 
   test('the single-repository tag section is skipped for per-repo tagging, and the push step follows it', () => {
     const spine = read(SPINE);
-    const section = spine.indexOf('<!-- gsd:section id="git-tag"');
+    const section = spine.indexOf('<!-- gsd:section id="vcs-tag"');
     const skip = spine.indexOf('If `PER_REPO_TAGGING` is `true`, skip this section');
     const push = spine.indexOf('<step name="push_release_tags">');
     const commitStep = spine.indexOf('<step name="git_commit_milestone">');
-    assert.ok(section >= 0 && skip > section, 'the skip sentence must sit inside the git-tag section');
-    assert.ok(push > skip && commitStep > push, 'push_release_tags must follow the git-tag section and precede git_commit_milestone');
+    assert.ok(section >= 0 && skip > section, 'the skip sentence must sit inside the vcs-tag section');
+    assert.ok(push > skip && commitStep > push, 'push_release_tags must follow the vcs-tag section and precede git_commit_milestone');
   });
 });
 

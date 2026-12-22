@@ -1261,18 +1261,14 @@ __gtmBefore(() => { process.env.GSD_TEST_MODE = '1'; });
 __gtmAfter(() => { if (__savedGsdTestMode === undefined) delete process.env.GSD_TEST_MODE; else process.env.GSD_TEST_MODE = __savedGsdTestMode; });
 
 /**
- * Bug #2990: gsd-code-fixer worktree setup fails when current branch
- * is already checked out in the main repo.
+ * Bug #2990: gsd-code-fixer isolation setup failed when the current branch
+ * was already checked out in the session checkout.
  *
- * The original agent definition called `git worktree add "$wt" "$branch"`,
- * where `$branch` was the user's currently-checked-out branch. Git refuses
- * to check out the same branch in two worktrees by default, so the setup
- * failed before the agent could do any work.
- *
- * Fix: create a NEW branch `gsd-reviewfix/${padded_phase}-$$` and attach
- * the worktree to it via `git worktree add -b "$reviewfix_branch" "$wt"
- * "$branch"`. The cleanup tail then fast-forwards `$branch` to
- * `$reviewfix_branch` so the user's branch captures the agent's commits.
+ * Fossil port (ADR-XXXX): the fixer opens its own executor checkout with
+ * `gsd_run checkout create ... --branch "$reviewfix_branch" --base "$branch"`,
+ * a NEW branch forked from the tip of `$branch`. The cleanup tail merges
+ * `$reviewfix_branch` onto `$branch` in the session checkout (fast-forward-only
+ * semantics) and closes the temp branch only when that merge succeeded.
  */
 
 const { test, describe } = require('node:test');
@@ -1282,238 +1278,124 @@ const path = require('node:path');
 
 const AGENT_PATH = path.join(__dirname, '..', 'agents', 'gsd-code-fixer.md');
 
-function parseWorktreeAddInvocations(markdown) {
-  // Pull `git worktree add ...` calls and classify each into structured
-  // records: hasNewBranchFlag (uses -b $reviewfix_branch) vs attachesToBareBranch
-  // ($wt $branch). Skip occurrences inside markdown inline code (backticks)
-  // or bash comments -- those are documentation citations of the OLD broken
-  // pattern, not executable instructions.
-  const invocations = [];
-  const lines = markdown.split('\n');
-  for (const line of lines) {
-    const idx = line.indexOf('git worktree add');
+/** Executable (non-comment, not inline-code) lines of the markdown that contain `needle`; backslash continuations are joined. */
+function executableLines(markdown, needle) {
+  const out = [];
+  for (const line of markdown.replace(/\\\n\s*/g, ' ').split('\n')) {
+    const idx = line.indexOf(needle);
     if (idx === -1) continue;
-    // Skip if inside backticks: the substring up to the match has an odd
-    // number of backticks, the call is inside an inline code span.
-    const before = line.slice(0, idx);
-    const backticksBefore = (before.match(/`/g) || []).length;
-    if (backticksBefore % 2 === 1) continue;
-    // Skip if the line is a bash comment (after stripping leading whitespace).
+    if (((line.slice(0, idx).match(/`/g) || []).length) % 2 === 1) continue;
     if (line.trimStart().startsWith('#')) continue;
-    const argstr = line.slice(idx + 'git worktree add'.length).trim();
-    invocations.push({
-      raw: argstr,
-      hasNewBranchFlag: /(?:^|\s)-b\s+["']?\$reviewfix_branch["']?/.test(argstr),
-      attachesToBareBranch: /^["']?\$wt["']?\s+["']?\$branch["']?\b/.test(argstr),
-    });
+    out.push(line.trim());
   }
-  return invocations;
+  return out;
 }
 
-describe('Bug #2990: gsd-code-fixer worktree attaches to a NEW branch, not the user-checked-out one', () => {
+describe('Bug #2990: gsd-code-fixer checkout sits on a NEW branch, not the user-checked-out one', () => {
   const md = fs.readFileSync(AGENT_PATH, 'utf-8');
-  const invocations = parseWorktreeAddInvocations(md);
+  const creates = executableLines(md, 'gsd_run checkout create');
 
-  test('sanity: at least one git-worktree-add invocation exists in the agent definition', () => {
-    assert.ok(invocations.length > 0,
-      'expected gsd-code-fixer.md to document at least one git worktree add invocation');
+  test('sanity: at least one `gsd_run checkout create` invocation exists in the agent definition', () => {
+    assert.ok(creates.length > 0, 'expected gsd-code-fixer.md to create its checkout with gsd_run checkout create');
   });
 
-  test('every git-worktree-add invocation uses -b $reviewfix_branch (not bare $branch)', () => {
-    const violations = invocations.filter(inv => inv.attachesToBareBranch);
-    assert.deepEqual(
-      violations.map(v => v.raw),
-      [],
-      `worktree-add invocations attaching to bare $branch (#2990): ${JSON.stringify(violations.map(v => v.raw), null, 2)}`,
-    );
-  });
-
-  test('the canonical setup invocation uses -b "$reviewfix_branch" "$wt" "$branch"', () => {
-    const setupInvocations = invocations.filter(inv => inv.hasNewBranchFlag);
-    assert.ok(setupInvocations.length >= 1,
-      `expected at least one git-worktree-add invocation with -b "$reviewfix_branch" -- found: ${JSON.stringify(invocations.map(i => i.raw), null, 2)}`);
-  });
-});
-
-/**
- * Bug #2647: gsd-code-fixer hand-rolled its worktree at a hardcoded `/tmp/sv-...`
- * mktemp path, which on Windows/Git Bash landed OUTSIDE the project tree —
- * outside the agent session's permission allowlist, so every Read inside the
- * worktree prompted — and mktemp's MAX_PATH-avoidance substitute produced an
- * un-removable `C:/mvwtNN` path. The fix places the worktree repo-relative
- * under `.claude/worktrees/` (the same dir the harness-managed executor
- * worktrees use: gitignored via `.claude/`, inside the permission scope),
- * with a PID+epoch suffix for concurrency uniqueness.
- *
- * These assertions parse the `wt=...` assignment(s) out of the agent markdown
- * (source-text-is-the-product, same allow-test-rule as the #2990 block above)
- * and assert the path is repo-relative under `.claude/worktrees/`, never an
- * absolute `/tmp` path, and concurrency-unique.
- */
-describe('Bug #2647: gsd-code-fixer worktree path is repo-relative, not a hardcoded /tmp path', () => {
-  const md = fs.readFileSync(AGENT_PATH, 'utf-8');
-
-  // Extract `wt=...` shell assignments from fenced bash blocks (skip inline
-  // backtick spans and bash comments, mirroring parseWorktreeAddInvocations).
-  function parseWtAssignments(markdown) {
-    const assigns = [];
-    const lines = markdown.split('\n');
-    for (const line of lines) {
-      // Match `wt=` only as a whole token (preceded by start-of-line or
-      // whitespace) so `prior_wt=` and `${reviewfix_wt}`-style names are not
-      // captured. `\b` would also match the `wt` in `prior_wt`, so anchor on
-      // `(?:^|\s)wt=`.
-      const m = /(?:^|\s)wt=/.exec(line);
-      if (!m) continue;
-      const idx = m.index + m[0].length - 'wt='.length;
-      // Skip inline-code spans (odd backtick count before the match).
-      const before = line.slice(0, idx);
-      if ((before.match(/`/g) || []).length % 2 === 1) continue;
-      // Skip bash comments.
-      if (line.trimStart().startsWith('#')) continue;
-      // Skip `wt="."` (the use_worktrees=false opt-out — not a worktree path).
-      const value = line.slice(idx + 'wt='.length).trim();
-      if (value === '"."' || value === "'.'") continue;
-      assigns.push(value);
+  test('every checkout create names --branch "$reviewfix_branch" and forks from --base "$branch"', () => {
+    for (const line of creates) {
+      assert.match(line, /--branch\s+"\$reviewfix_branch"/, `checkout create must use the temp branch (#2990): ${line}`);
+      assert.match(line, /--base\s+"\$branch"/, `checkout create must fork from $branch: ${line}`);
     }
-    return assigns;
-  }
-
-  test('the worktree path is NOT an absolute /tmp path', () => {
-    const wtAssigns = parseWtAssignments(md);
-    assert.ok(wtAssigns.length > 0, 'expected at least one wt= assignment in gsd-code-fixer.md');
-    const tmpViolations = wtAssigns.filter(v => /\/tmp\/sv-|mktemp -d "\/tmp\//.test(v));
-    assert.deepEqual(
-      tmpViolations,
-      [],
-      `worktree paths still hardcoded to /tmp (#2647): ${JSON.stringify(tmpViolations, null, 2)}`,
-    );
   });
 
-  test('the worktree path is repo-relative under .claude/worktrees/', () => {
-    const wtAssigns = parseWtAssignments(md);
-    assert.ok(wtAssigns.length > 0, 'expected at least one wt= assignment in gsd-code-fixer.md');
-    const nonRelative = wtAssigns.filter(v => !v.includes('.claude/worktrees/rf-'));
-    assert.deepEqual(
-      nonRelative,
-      [],
-      `worktree paths not under .claude/worktrees/ (#2647): ${JSON.stringify(nonRelative, null, 2)}`,
-    );
-  });
-
-  test('the worktree path is concurrency-unique (PID + epoch suffix)', () => {
-    const wtAssigns = parseWtAssignments(md);
-    assert.ok(wtAssigns.length > 0, 'expected at least one wt= assignment in gsd-code-fixer.md');
-    // The path must carry BOTH a PID (`$$`) AND a time component (`$(date +%s)`)
-    // so concurrent runs for the same phase do not collide — the property
-    // mktemp's XXXXXX provided before #2647. Requiring both (not either) is
-    // faithful to the fix: PID alone could recycle after wrap; epoch alone could
-    // collide for two same-second runs.
-    const nonUnique = wtAssigns.filter(v => !v.includes('$$') || !v.includes('$(date +%s)'));
-    assert.deepEqual(
-      nonUnique,
-      [],
-      `worktree paths lack the PID+epoch concurrency-uniqueness suffix (#2647): ${JSON.stringify(nonUnique, null, 2)}`,
-    );
+  test('no git worktree command remains', () => {
+    assert.deepEqual(executableLines(md, 'git worktree'), []);
   });
 });
 
 /**
- * Extract the cleanup-tail bash block from the agent .md, then parse it into
- * an ordered array of `git ...` invocation records. Per-record assertions go
- * against the structured records, not the raw markdown text. Anchor on the
- * "Cleanup tail" header to scope to the right block (the file has multiple
- * fenced bash blocks; we only want the cleanup one).
+ * Bug #2647: the fixer's isolated tree must never be a hardcoded `/tmp/sv-...`
+ * path, and concurrent runs for one phase must not collide. With Fossil the
+ * placement is owned by `checkout create` (the `.gsd-checkouts/` placement root
+ * beside the main checkout); the fixer contributes a PID + epoch plan id.
  */
-function extractCleanupGitInvocations(markdown) {
-  // Find the cleanup tail header and the fenced bash block that follows.
+describe('Bug #2647: gsd-code-fixer checkout is placed by checkout create, uniquely, never at /tmp', () => {
+  const md = fs.readFileSync(AGENT_PATH, 'utf-8');
+
+  test('no /tmp/sv- path is defined', () => {
+    assert.ok(!/\/tmp\/sv-/.test(md), 'gsd-code-fixer.md must NOT define a /tmp/sv-... path (#2647)');
+  });
+
+  test('the checkout plan id is concurrency-unique (PID + epoch suffix)', () => {
+    const creates = executableLines(md, 'gsd_run checkout create');
+    assert.ok(creates.length > 0);
+    for (const line of creates) {
+      const plan = /--plan\s+"([^"]+)"/.exec(line);
+      assert.ok(plan, `checkout create must pass --plan: ${line}`);
+      assert.ok(plan[1].includes('$$') && plan[1].includes('$(date +%s)'), `plan id lacks PID+epoch: ${plan[1]}`);
+    }
+  });
+
+  test('$wt comes from the created checkout_path, not a hand-built path', () => {
+    assert.match(md, /wt=\$\(cd "\$session_root" && gsd_run checkout create [^\n]*\\\n[^\n]*--pick checkout_path\)/);
+    assert.ok(!/create_json/.test(md), 'no hand-parsed checkout create JSON');
+  });
+});
+
+/** The cleanup-tail bash block of the agent .md (the first fence after the "Cleanup tail" header). */
+function cleanupBlock(markdown) {
   const headerIdx = markdown.indexOf('**Cleanup tail (transactional');
   if (headerIdx === -1) return null;
   const fenceStart = markdown.indexOf('```bash', headerIdx);
   if (fenceStart === -1) return null;
   const fenceEnd = markdown.indexOf('```', fenceStart + '```bash'.length);
   if (fenceEnd === -1) return null;
-  const block = markdown.slice(fenceStart + '```bash'.length, fenceEnd);
-
-  // Tokenize each non-comment, non-blank line into structured records.
-  const lines = block.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#'));
-  const records = [];
-  for (const line of lines) {
-    // Skip occurrences inside backticks (these would be inline-code
-    // citations of the OLD pattern, not executable). The cleanup fenced
-    // block is bash, but inline backticks can still appear inside echo
-    // strings — guard anyway.
-    const ticksBefore = (line.match(/`/g) || []).length;
-    if (ticksBefore && ticksBefore % 2 === 1) continue;
-    if (!line.includes('git ') && !line.startsWith('git ')) continue;
-    records.push({
-      raw: line,
-      // Strip leading `git -C "..."`/`git -C $main_repo` so the verb-only
-      // form stays comparable across direct and -C invocations.
-      verb: (() => {
-        const m = line.match(/^git\s+(?:-C\s+\S+\s+)?(\S+)/);
-        return m ? m[1] : null;
-      })(),
-      // Did this line target the temp reviewfix branch by variable name?
-      targetsReviewfixBranch: /\$reviewfix_branch\b/.test(line) || /"\$reviewfix_branch"/.test(line),
-      // Is this the merge step? Captures the flag too.
-      isMergeFfOnly: /\bmerge\s+--ff-only\b/.test(line),
-      // Is this the branch-delete step?
-      isBranchDelete: /\bbranch\s+-D\b/.test(line),
-    });
-  }
-  return records;
+  return markdown.slice(fenceStart + '```bash'.length, fenceEnd)
+    .split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('#')).join('\n');
 }
 
-describe('Bug #2990: cleanup tail fast-forwards $branch and deletes the temp branch on success', () => {
+describe('Bug #2990: cleanup tail merges $reviewfix_branch onto $branch and closes the temp branch only on success', () => {
   const md = fs.readFileSync(AGENT_PATH, 'utf-8');
-  const records = extractCleanupGitInvocations(md);
+  const block = cleanupBlock(md);
 
-  test('cleanup tail bash block exists and is parseable', () => {
-    assert.notEqual(records, null, 'expected to find a "Cleanup tail" bash block in agents/gsd-code-fixer.md');
-    assert.ok(records.length > 0, 'expected at least one git invocation in the cleanup tail');
+  test('cleanup tail bash block exists', () => {
+    assert.notEqual(block, null, 'expected to find a "Cleanup tail" bash block in agents/gsd-code-fixer.md');
   });
 
-  test('cleanup contains exactly one merge --ff-only against $reviewfix_branch', () => {
-    const merges = records.filter(r => r.isMergeFfOnly);
-    assert.equal(merges.length, 1, `expected exactly 1 ff-only merge, got ${merges.length}: ${JSON.stringify(merges, null, 2)}`);
-    assert.equal(merges[0].targetsReviewfixBranch, true, 'merge --ff-only must target $reviewfix_branch');
+  test('the merge is guarded by an is-ancestor check (fast-forward-only semantics)', () => {
+    const anc = block.indexOf('gsd_run vcs is-ancestor "$branch" "$reviewfix_branch"');
+    const merge = block.indexOf('gsd_run checkout merge --branch "$reviewfix_branch" --into "$branch"');
+    assert.ok(anc !== -1 && merge !== -1 && anc < merge, 'is-ancestor must gate the checkout merge');
+    assert.ok(!block.includes('fossil merge "$reviewfix_branch" --nosync'), 'no hand-rolled fossil merge + commit-merge');
   });
 
-  test('cleanup contains exactly one git branch -D for $reviewfix_branch', () => {
-    const deletes = records.filter(r => r.isBranchDelete);
-    assert.equal(deletes.length, 1, `expected exactly 1 branch -D, got ${deletes.length}`);
-    assert.equal(deletes[0].targetsReviewfixBranch, true, 'branch -D must target $reviewfix_branch');
+  test('exactly one branch close, for $reviewfix_branch, after the merge and only when ff_status is 0', () => {
+    const closes = block.split('\n').filter(l => /fossil branch close/.test(l));
+    assert.equal(closes.length, 1, `expected exactly 1 branch close, got ${closes.length}`);
+    assert.match(closes[0], /"\$reviewfix_branch"/);
+    const closeIdx = block.indexOf('fossil branch close');
+    assert.ok(block.lastIndexOf('if [ "$ff_status" -eq 0 ]', closeIdx) !== -1, 'close is gated on the merge result');
+    assert.ok(block.indexOf('fossil merge') < closeIdx, 'merge must run before the branch close');
   });
 
-  test('merge --ff-only precedes branch -D in the cleanup ordering', () => {
-    const mergeIdx = records.findIndex(r => r.isMergeFfOnly);
-    const deleteIdx = records.findIndex(r => r.isBranchDelete);
-    assert.ok(mergeIdx >= 0 && deleteIdx >= 0);
-    assert.ok(mergeIdx < deleteIdx,
-      `merge must run before branch delete (merge=${mergeIdx}, delete=${deleteIdx}); otherwise commits could be lost on merge failure`);
+  test('checkout remove precedes the sentinel removal', () => {
+    const rm = block.indexOf('gsd_run checkout remove --path "$wt"');
+    const sentinel = block.indexOf('rm -f "$sentinel"');
+    assert.ok(rm !== -1 && sentinel !== -1 && rm < sentinel);
   });
 
   test('recovery sentinel JSON shape records reviewfix_branch alongside worktree_path', () => {
-    // Find the writeFileSync call that constructs the sentinel JSON.
-    // Parse the JSON.stringify argument list to extract the field names.
     // eslint-disable-next-line local/no-unbounded-quantifier -- parses maintainer-authored workflow markdown, bounded prose, not adversarial input
     const match = md.match(/fs\.writeFileSync\(sentinelPath,\s*JSON\.stringify\(\{([^}]+)\}/);
     assert.notEqual(match, null, 'expected JSON.stringify({...}) inside the sentinel write');
     const fields = match[1].split(',').map(s => s.trim().split(':')[0].trim()).filter(Boolean);
-    assert.ok(fields.includes('reviewfix_branch'),
-      `recovery sentinel must record reviewfix_branch alongside worktree_path; fields=${JSON.stringify(fields)}`);
-    assert.ok(fields.includes('worktree_path'),
-      `recovery sentinel must record worktree_path; fields=${JSON.stringify(fields)}`);
+    assert.ok(fields.includes('reviewfix_branch'), `fields=${JSON.stringify(fields)}`);
+    assert.ok(fields.includes('worktree_path'), `fields=${JSON.stringify(fields)}`);
   });
 });
 
-describe('Bug #2990 (#3001 CR): recovery code reads reviewfix_branch from sentinel and deletes the orphan branch', () => {
+describe('Bug #2990 (#3001 CR): recovery code reads reviewfix_branch from sentinel and closes the orphan branch', () => {
   const md = fs.readFileSync(AGENT_PATH, 'utf-8');
 
   test('recovery node script extracts reviewfix_branch from parsed sentinel', () => {
-    // Find the recovery `node -e '...'` block (NOT the sentinel-write one).
-    // Anchor on "recovery sentinel from a prior interrupted run".
     const headerIdx = md.indexOf('Detected pre-existing recovery sentinel');
     assert.notEqual(headerIdx, -1);
     const nodeStart = md.indexOf("node -e '", headerIdx);
@@ -1521,22 +1403,17 @@ describe('Bug #2990 (#3001 CR): recovery code reads reviewfix_branch from sentin
     const nodeEnd = md.indexOf("' \"$sentinel\"", nodeStart);
     assert.notEqual(nodeEnd, -1);
     const nodeBlock = md.slice(nodeStart, nodeEnd);
-    // Both fields must be referenced by parsed.<field>.
-    assert.ok(nodeBlock.includes('parsed.reviewfix_branch'),
-      'recovery node script must extract parsed.reviewfix_branch from the sentinel');
-    assert.ok(nodeBlock.includes('parsed.worktree_path'),
-      'recovery node script must extract parsed.worktree_path from the sentinel');
+    assert.ok(nodeBlock.includes('parsed.reviewfix_branch'));
+    assert.ok(nodeBlock.includes('parsed.worktree_path'));
   });
 
-  test('recovery shell deletes the orphan reviewfix branch when present', () => {
-    // The recovery block (between sentinel detection and `rm -f "$sentinel"`)
-    // must call `git branch -D "$prior_branch"` (best-effort, with || true).
+  test('recovery shell removes the orphan checkout and closes the orphan reviewfix branch', () => {
     const sentinelIdx = md.indexOf('Detected pre-existing recovery sentinel');
     const rmIdx = md.indexOf('rm -f "$sentinel"', sentinelIdx);
     assert.notEqual(rmIdx, -1);
     const recoveryBlock = md.slice(sentinelIdx, rmIdx);
-    assert.ok(/git\s+branch\s+-D\s+"\$prior_branch"/.test(recoveryBlock),
-      `recovery block must contain \`git branch -D "$prior_branch"\`; got: ${recoveryBlock.slice(0, 500)}`);
+    assert.match(recoveryBlock, /gsd_run checkout remove --path "\$prior_wt" --force/);
+    assert.match(recoveryBlock, /fossil branch close "\$prior_branch"/);
   });
 });
   });
@@ -1553,33 +1430,24 @@ describe('Bug #2990 (#3001 CR): recovery code reads reviewfix_branch from sentin
  * Regression test for bug #2686
  *
  * The gsd-code-fixer agent (spawned by /gsd-code-review-fix) operated directly
- * against the main working tree. When it ran concurrently with a foreground
- * session both processes raced for HEAD, the index, and on-disk files. The
- * foreground session's next commit could land on the wrong branch (whichever
- * branch the agent last checked out).
- *
- * Fix: the agent's working instructions must include `git worktree add` as the
- * FIRST git operation, run ALL subsequent git operations inside that worktree
- * path, and call `git worktree remove` for cleanup when done.
- *
- * This mirrors the pattern already used by every other per-issue GSD agent at
- * /private/tmp/sv-<n>.
+ * against the session's working tree, racing a concurrent foreground session.
+ * Fix (Fossil port): the agent creates its own executor checkout with
+ * `gsd_run checkout create` BEFORE any commit, works inside it, and removes it
+ * with `gsd_run checkout remove` when done.
  */
 
 'use strict';
 
 // allow-test-rule: source-text-is-the-product (see #2686)
 // The gsd-code-fixer agent's working instructions ARE the product — Claude
-// executes them literally at runtime. Testing the text content tests the
-// deployed contract: if the instruction is absent, the isolation guarantee
-// is absent.
+// executes them literally at runtime.
 
 const { describe, test, before } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 
-describe('bug-2686: review-fix agent worktree isolation', () => {
+describe('bug-2686: review-fix agent checkout isolation', () => {
   let agentContent;
 
   before(() => {
@@ -1588,67 +1456,25 @@ describe('bug-2686: review-fix agent worktree isolation', () => {
     agentContent = fs.readFileSync(agentPath, 'utf-8');
   });
 
-  test('agent instructions include git worktree add before any branch-switching checkout or commit', () => {
-    const worktreePos = agentContent.indexOf('git worktree add');
-
-    assert.ok(
-      worktreePos !== -1,
-      'gsd-code-fixer.md must include a "git worktree add" instruction to isolate operations from the main working tree (#2686)'
-    );
-
-    // `git checkout -- {file}` is a file-restore within the worktree — safe, not a branch switch.
-    // The dangerous operation is `git checkout <branch>` (no leading --).
-    // Find the first branch-switching checkout (pattern: "git checkout " NOT followed by "--").
-    const branchCheckoutMatch = /git checkout (?!--)/.exec(agentContent);
-    if (branchCheckoutMatch) {
-      const branchCheckoutPos = branchCheckoutMatch.index;
-      assert.ok(
-        worktreePos < branchCheckoutPos,
-        'git worktree add must appear before any branch-switching git checkout in the agent instructions'
-      );
-    }
-
-    // commit command must come after worktree setup — the fixer may use
-    // either `git commit` directly or `gsd-sdk query commit`
-    const commitMatch = /(?:git commit|gsd-sdk query commit)/.exec(agentContent);
-    if (commitMatch) {
-      const commitPos = commitMatch.index;
-      assert.ok(
-        worktreePos < commitPos,
-        'git worktree add must appear before any commit command in the agent instructions'
-      );
-    }
+  test('agent instructions create the checkout before any commit command', () => {
+    const createPos = agentContent.indexOf('gsd_run checkout create');
+    assert.ok(createPos !== -1, 'gsd-code-fixer.md must create an isolated checkout (#2686)');
+    const commitMatch = /gsd_run vcs commit /.exec(agentContent);
+    assert.ok(commitMatch, 'the fixer commits with gsd_run vcs commit');
+    assert.ok(createPos < commitMatch.index, 'checkout create must appear before any commit command');
+    assert.ok(!/gsd_run vcs update /.test(agentContent), 'the fixer never moves the session checkout to another branch');
   });
 
-  test('agent instructions include worktree cleanup after completion', () => {
-    assert.ok(
-      agentContent.includes('git worktree remove') || agentContent.includes('worktree remove'),
-      'gsd-code-fixer.md must include worktree cleanup (git worktree remove) to avoid leaking tmp directories (#2686)'
-    );
+  test('agent instructions include checkout cleanup after completion', () => {
+    assert.ok(agentContent.includes('gsd_run checkout remove'),
+      'gsd-code-fixer.md must remove its checkout (gsd_run checkout remove) to avoid leaking directories (#2686)');
   });
 
-  test('agent instructions use a repo-relative worktree path under .claude/worktrees/ (not a hardcoded /tmp path)', () => {
-    // #2647: the original #2686 fix placed the worktree at a hardcoded `/tmp/sv-`
-    // mktemp path to match sibling GSD agents. On Windows/Git Bash that landed
-    // OUTSIDE the project tree — outside the agent session's permission allowlist,
-    // so every Read inside the worktree prompted — and mktemp's MAX_PATH-avoidance
-    // substitute produced an un-removable `C:/mvwtNN` path. The worktree must now
-    // be repo-relative under `.claude/worktrees/` (the same dir the harness-managed
-    // executor worktrees use: gitignored via `.claude/`, inside the permission
-    // scope), and the agent must NOT define a `/tmp/sv-` worktree path.
-    const hasTmpWorktreePath =
-      /\/tmp\/sv-/.test(agentContent) ||
-      /\bwt\s*=\s*["']?\/tmp\/sv-/.test(agentContent);
-    assert.ok(
-      !hasTmpWorktreePath,
-      'gsd-code-fixer.md must NOT define a worktree variable at a /tmp/sv-... path (#2647 — use a repo-relative .claude/worktrees/ path instead)'
-    );
-    assert.ok(
-      /\.claude\/worktrees\//.test(agentContent),
-      'gsd-code-fixer.md must define the worktree under .claude/worktrees/ (repo-relative, gitignored, inside the permission scope) (#2647)'
-    );
+  test('agent instructions never place the checkout at a hardcoded /tmp path', () => {
+    assert.ok(!/\/tmp\/sv-/.test(agentContent), 'gsd-code-fixer.md must NOT use a /tmp/sv-... path (#2647)');
   });
 });
+
   });
 }
 

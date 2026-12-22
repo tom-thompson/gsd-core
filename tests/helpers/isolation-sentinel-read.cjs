@@ -13,7 +13,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { createFixture } = require('../fixtures/index.cjs');
+const { createFossilRepo, cleanupFossilRepo } = require('./fossil-repo.cjs');
 const { runNode, requireExited } = require('./process-seam.cjs');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -47,18 +47,23 @@ function writeFileAt(root, rel, text) {
   return file;
 }
 
-function childEnv() {
+// Fossil fixtures by project root: a hook run against one gets the fixture's FOSSIL_HOME/FOSSIL_USER.
+const FOSSIL_PROJECTS = new Map();
+
+function childEnv(root) {
   const env = { ...process.env, GSD_TEST_MODE: '1' };
+  const fx = root ? FOSSIL_PROJECTS.get(root) : null;
+  if (fx) Object.assign(env, { FOSSIL_HOME: fx.home, FOSSIL_USER: fx.user });
   delete env.GSD_RUNTIME;
   delete env.CURSOR_CONFIG_DIR;
   return env;
 }
 
-function spawnReader(args, { input, cwd }) {
+function spawnReader(args, { input, cwd, root }) {
   const r = runNode(args, {
     input,
     cwd,
-    env: childEnv(),
+    env: childEnv(root),
     killSignal: 'SIGKILL',
   });
   return { status: r.exitCode, signal: r.signal, stdout: r.stdout, stderr: r.stderr, outcome: r.outcome };
@@ -71,7 +76,7 @@ function readSentinelBounded(root, dispatchIds = null) {
     `const ids = JSON.parse(process.argv[2]);`,
     `process.stdout.write(JSON.stringify(readSentinel(process.argv[1], { dispatchIds: ids })));`,
   ].join('\n');
-  const r = spawnReader(['-e', script, root, JSON.stringify(dispatchIds)], { input: '', cwd: os.tmpdir() });
+  const r = spawnReader(['-e', script, root, JSON.stringify(dispatchIds)], { input: '', cwd: os.tmpdir(), root });
   let result = null;
   try { result = JSON.parse(r.stdout); } catch { /* a killed child leaves no output */ }
   return { ...r, result };
@@ -83,7 +88,7 @@ function runGuard(root) {
     tool_name: 'Agent',
     tool_input: { subagent_type: 'gsd-executor', prompt: MARKER },
   };
-  return requireExited(spawnReader([GUARD_HOOK], { input: JSON.stringify(payload), cwd: root }), 'agent guard');
+  return requireExited(spawnReader([GUARD_HOOK], { input: JSON.stringify(payload), cwd: root, root }), 'agent guard');
 }
 
 function runCursor(root) {
@@ -100,21 +105,38 @@ function runCursor(root) {
     subagent_model: 'auto',
     is_parallel_worker: false,
   };
-  return requireExited(spawnReader([CURSOR_HOOK], { input: JSON.stringify(payload), cwd: os.tmpdir() }), 'cursor hook');
+  return requireExited(spawnReader([CURSOR_HOOK], { input: JSON.stringify(payload), cwd: os.tmpdir(), root }), 'cursor hook');
+}
+
+/**
+ * A GSD project in the main checkout of a real Fossil repository (`.planning/` with `config.json`
+ * naming `runtime`). Production project roots are checkouts; the guards degrade to 'none' outside one.
+ */
+function makeFossilProject(prefix, runtime) {
+  const fx = createFossilRepo({ prefix });
+  const root = fx.main;
+  fs.mkdirSync(path.join(root, '.planning'), { recursive: true });
+  fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime }));
+  FOSSIL_PROJECTS.set(root, fx);
+  return root;
 }
 
 /** Project whose config resolves the agent guard to harness-worktree (a flag-less dispatch is denied). */
 function makeGuardProject() {
-  const root = createFixture({ prefix: 'gsd-5758-guard-', planning: true, git: true, projectDoc: false });
-  fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'claude' }));
-  return root;
+  return makeFossilProject('gsd-5758-guard-', 'claude');
 }
 
 /** Project whose config resolves the cursor hook to harness-worktree (main checkout -> deny). */
 function makeCursorProject() {
-  const root = createFixture({ prefix: 'gsd-5758-cursor-', planning: true, git: true, projectDoc: false });
-  fs.writeFileSync(path.join(root, '.planning', 'config.json'), JSON.stringify({ runtime: 'cursor' }));
-  return root;
+  return makeFossilProject('gsd-5758-cursor-', 'cursor');
+}
+
+/** Remove a project made by makeGuardProject/makeCursorProject, repository and all. */
+function cleanupProject(root) {
+  const fx = FOSSIL_PROJECTS.get(root);
+  if (!fx) return;
+  FOSSIL_PROJECTS.delete(root);
+  cleanupFossilRepo(fx);
 }
 
 module.exports = {
@@ -131,4 +153,5 @@ module.exports = {
   runCursor,
   makeGuardProject,
   makeCursorProject,
+  cleanupProject,
 };

@@ -8,7 +8,7 @@ Claude │ v2.0 Auth Rework · executing · state ~34 commits back │ my-projec
 ```
 
 `state ~34 commits back` means `STATE.md` was last written against a commit that is now 34
-commits behind `HEAD`. You come back to a project after two weeks, the state file still says
+check-ins behind the current check-in. You come back to a project after two weeks, the state file still says
 "Phase 4, executing", and this is the thing that tells you that sentence is stale before you
 act on it.
 
@@ -38,13 +38,13 @@ Only when **all** of these hold:
 
 1. `statusline.show_state_freshness` is `true`.
 2. `.planning/STATE.md` carries a `state_head:` stamp.
-3. The project root owns its own `.git`.
-4. The stamp is an ancestor of the current `HEAD`.
-5. `HEAD` is at least **20 commits** past the stamp.
+3. The project root is itself a Fossil checkout root (it holds `.fslckout`, or `_FOSSIL_` on Windows).
+4. The stamp is an ancestor of the current check-in.
+5. The current check-in is at least **20 check-ins** past the stamp.
 
 Twenty is the same advisory threshold `/gsd-health` uses for its `W024` warning, and it is
 deliberately not `1`. With `commit_docs: true` (the default) the commit that carries a
-`STATE.md` sync advances `HEAD` by one, so a threshold of `> 0` would show
+`STATE.md` sync advances the checkout by one check-in, so a threshold of `> 0` would show
 `state ~1 commits back` permanently on a project that is, by construction, perfectly fresh.
 
 ## I turned it on and see nothing
@@ -54,13 +54,13 @@ look" render identically — both are simply absent. Work down this table to tel
 
 | Reason | How to confirm | Is it a problem? |
 |---|---|---|
-| **Fewer than 20 commits behind** | `git rev-list --count $(grep '^state_head:' .planning/STATE.md \| cut -d' ' -f2)..HEAD` | No — this is the healthy case |
+| **Fewer than 20 check-ins behind** | `fossil timeline -n 30` and count the check-ins above the `state_head` stamp | No — this is the healthy case |
 | **No `state_head` stamp** | `grep '^state_head:' .planning/STATE.md` returns nothing | No — the stamp appears on the next state write |
-| **Project root does not own its `.git`** | `ls -d .git` at the directory holding `.planning/` | No — deliberate. See below |
+| **Project root is not a checkout root** | `ls .fslckout _FOSSIL_` at the directory holding `.planning/` | No — deliberate. See below |
 | **`planning.sub_repos` is set** | `gsd-tools config-get planning.sub_repos` | No — deliberate. See below |
-| **History was rewound past the stamp** | `git merge-base --is-ancestor <stamp> HEAD; echo $?` prints `1` | No — reported as unknown on purpose |
-| **The stamp is not a commit in this repo** | `git cat-file -e <stamp>` fails | Possibly — a hand-edited `STATE.md` |
-| **`git` unavailable, or the repo is enormous** | `git --version`; the read is abandoned after 1.5s | Rarely — the marker yields rather than stall your prompt |
+| **The checkout moved off the stamp's line** | `fossil merge-base <stamp> current` does not print the stamp | No — reported as unknown on purpose |
+| **The stamp is not a check-in in this repo** | `fossil whatis <stamp>` fails | Possibly — a hand-edited `STATE.md` |
+| **`fossil` unavailable, or the repo is enormous** | `fossil version`; the read is abandoned after 1.5s | Rarely — the marker yields rather than stall your prompt |
 | **A todo task is showing instead** | The middle segment shows a task, not GSD state | No — the whole GSD-state segment is replaced |
 
 Run `/gsd-health` for the same signal in a form that always explains itself — it reports `W024`
@@ -71,14 +71,14 @@ with the count, and it is not subject to the statusline's silence.
 Two cases deserve spelling out, because in both the marker *could* print a number and that
 number would be a confident lie:
 
-- **A GSD project nested inside an unrelated checkout.** `git` resolves `HEAD` from the nearest
-  enclosing `.git`, which might belong to a dotfiles or notes repo that has nothing to do with
+- **A GSD project nested inside an unrelated checkout.** `fossil` resolves the checkout from the nearest
+  enclosing checkout database, which might belong to a dotfiles or notes repo that has nothing to do with
   your project. Rather than report that repo's history as your project's freshness, GSD checks
-  that the directory holding `.planning/` owns its own `.git` and otherwise says nothing.
+  that the directory holding `.planning/` is itself a checkout root and otherwise says nothing.
 - **A `planning.sub_repos` workspace.** The outer directory legitimately owns both `.planning/`
-  and its own repo, while every code commit lands in a nested child. The outer `HEAD` never
+  and its own repo, while every code commit lands in a nested child. The outer checkout never
   advances, so the marker would read "fresh" forever while the code moved arbitrarily far.
-  Per-child freshness would require choosing one `HEAD` out of several unrelated histories, so
+  Per-child freshness would require choosing one current check-in out of several unrelated histories, so
   GSD declines to answer instead.
 
 The rule in both: a freshness claim the project cannot substantiate degrades to *unknown*,
@@ -86,7 +86,7 @@ never to *fresh*.
 
 ## What the number does and does not mean
 
-`~34` counts **every** commit between the stamp and `HEAD`, including commits that touched
+`~34` counts **every** commit between the stamp and the current check-in, including commits that touched
 nothing `STATE.md` describes. And because `state_head` is restamped on every state write, a
 *low* count means "something wrote `STATE.md` recently" — not "`STATE.md` is accurate."
 
@@ -99,7 +99,7 @@ Do not build automation on it. It is a proxy, deliberately rendered with a `~`.
 
 ## Cost
 
-One `git rev-list` call per statusline render, and only when the marker is enabled *and* a
+One `fossil` divergence read per statusline render, and only when the marker is enabled *and* a
 `state_head` stamp is present. With the feature off — the default — it adds no subprocess and
 no measurable work. The call is abandoned after 1.5 seconds, so a slow or huge repository
 costs you a missing marker rather than a stalled prompt.

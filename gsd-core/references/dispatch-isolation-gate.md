@@ -93,8 +93,8 @@ fresh decision and restarts the ten minutes that `--renew-held` keeps.
 
 | `ISOLATION` | Meaning | What a dispatch site does |
 |---|---|---|
-| `harness-worktree` | The host's own harness creates and binds a worktree per agent. | Pass the host's declared `harnessFlag` on the dispatch. GSD runs no git. |
-| `orchestrator-worktree` | No harness primitive, but a headless exec accepting a working directory. | GSD creates the worktree and process-spawns the agent into it. GSD performs every git operation. |
+| `harness-worktree` | The host has a subagent tool (its own isolation primitive only works for git, so it is not used). | GSD creates a Fossil checkout per agent (`gsd_run checkout create`) and dispatches through the subagent tool with a `<checkout>` block pinning the agent to it — no harness flag. GSD merges and removes the checkout. |
+| `orchestrator-worktree` | No subagent tool, but a headless exec accepting a working directory. | GSD creates the Fossil checkout and process-spawns the agent into it. GSD performs every merge and cleanup. |
 | `none` | No isolation primitive. | Run inline, sequentially. |
 
 Fail-closed is the invariant: an undeclared, unknown, or unresolvable declaration degrades to
@@ -102,8 +102,11 @@ Fail-closed is the invariant: an undeclared, unknown, or unresolvable declaratio
 
 ## Resolve the harness flag (harness-worktree only)
 
-The flag is descriptor data — never hardcode `isolation="worktree"`, which is Claude Code's
-literal and wrong on any other harness-worktree host (Cursor declares the same capability).
+For a Fossil project the harness flag is **never placed on a dispatch**: a harness can only
+isolate a git repository, so GSD creates the checkout itself and `{harnessFlag}` is substituted
+with nothing. The block below still runs because the capability record keeps the host's
+declaration, and an undeclared flag is still a sign the descriptor is broken. Never hardcode
+`isolation="worktree"` (Claude Code's git-only literal).
 It is read from `inspect-dispatch-isolation`, which answers the host's declaration and records
 nothing: a plain `query dispatch-isolation` here would report a degrade another plan recorded
 as `none` with no flag, and stop a dispatch that has nothing to do with that plan.
@@ -117,8 +120,10 @@ if [ "$ISOLATION" = "harness-worktree" ]; then
 fi
 ```
 
-Substitute `$HARNESS_FLAG` for the `{harnessFlag}` placeholder in the dispatch call. On Claude
-Code it resolves to literally `isolation="worktree"`.
+Substitute the empty string for the `{harnessFlag}` placeholder in the dispatch call, and add the
+`<checkout path="…" branch="…">` block from `execute-phase.md` step 3 for the checkout
+`gsd_run checkout create` made. (On Claude Code `$HARNESS_FLAG` would be `isolation="worktree"`,
+which cannot isolate a Fossil checkout.)
 
 ## Single-agent dispatch sites
 
@@ -146,7 +151,7 @@ dispatch.** This is not optional bookkeeping — it is what keeps the dispatch l
 `PreToolUse` isolation guards read that sentinel at the instant of the dispatch call
 (`hooks/gsd-agent-isolation-guard.js`, `hooks/gsd-cursor-subagent-start.js`, shared reader
 `hooks/lib/isolation-sentinel.js`, #3045). The resolver re-derives two of these degrades itself
-for the decision it records — the project opt-out (#3737) and the `worktree.base-check` divergence
+for the decision it records — the project opt-out (#3737) and the `checkout base-check` divergence
 (#4222) — but every other degrade in this file is decided **in shell**, where the resolver cannot
 see it. Degrade without re-recording and the sentinel still asserts
 `harness-worktree` while the dispatch correctly omits the harness flag — the guard reads that
@@ -207,6 +212,6 @@ Wave fan-out sites (`execute-phase`) implement both models — see
 
 ## Base divergence
 
-Any site that ends up with `ISOLATION != none` must also run the `worktree.base-check`
-auto-degrade before dispatch (#683, #1369, #1941), or the agent's `worktree_branch_check` guard
+Any site that ends up with `ISOLATION != none` must also run the
+`gsd_run checkout base-check --mode "$ISOLATION"` auto-degrade before dispatch (#683, #1369, #1941), or the agent's `worktree_branch_check` guard
 halts on a stale fork base. `quick.md` and `execute-phase` do this today.

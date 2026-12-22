@@ -6,7 +6,7 @@
 
 ## 概要
 
-`gsd-tools.cjs` は、設定の解析、モデル解決、フェーズ検索、git コミット、サマリー検証、状態管理、テンプレート操作を GSD コマンド・ワークフロー・エージェント全体で一元化します。
+`gsd-tools.cjs` は、設定の解析、モデル解決、フェーズ検索、Fossil コミット、サマリー検証、状態管理、テンプレート操作を GSD コマンド・ワークフロー・エージェント全体で一元化します。
 
 
 |                    |                                                                                                                                                                                                        |
@@ -412,16 +412,36 @@ node gsd-tools.cjs audit-open [--json]
 # GSD-2 プロジェクトを現在の構造にリバースマイグレーション（`/gsd-import --from-gsd2` のバックエンド）
 node gsd-tools.cjs from-gsd2 [--path <dir>] [--force] [--dry-run]
 
-# 設定チェック付き git コミット
-node gsd-tools.cjs commit <message> [--files f1 f2] [--amend] [--no-verify] [--respect-staged]
+# 設定チェック付き Fossil コミット
+node gsd-tools.cjs commit <message> [--files f1 f2] [--files-removed f3 dir/] [--amend] [--no-verify]
 ```
 
 > `--no-verify`: プリコミットフックをスキップします。ウェーブベース実行時に並列エグゼキューターエージェントがビルドロックの競合（例: Rust プロジェクトでの cargo ロック競合）を避けるために使用します。オーケストレーターは各ウェーブ完了後にフックを一度実行します。順次実行時には `--no-verify` を使用せず、フックを通常通り実行してください。
-> `--files <paths>` **ステージング動作**: デフォルトでは、`--files` はコミット前に各指定ファイルに対して `git add -- <path>` を実行します。これにより `git add -p` で設定したハンク単位のステージングが上書きされます。`git add` ステップをスキップして指定パス内のステージング済みファイルのみをコミットするには `--respect-staged` を渡してください。そのスコープ内でステージングされたファイルがない場合、コマンドはエラーなしで `{ committed: false, reason: 'nothing staged' }` を返します。コミット時の末尾 `-- <paths>` パス指定は両モードで適用されるため、`--files` スコープ外でステージングされたファイルは決して含まれません（#3061 不変条件）。
+> `--files <paths>` **ファイル指定の動作**: Fossil にはステージングインデックスがありません。新しいファイルには `fossil add` を、`--files-removed` で宣言した削除には `fossil forget` を実行し、指定したパスだけを `fossil commit` に渡します。そのため、宣言したスコープ外の変更がコミットに含まれることはありません（#3061 不変条件）。`--files` を省略した場合のスコープは `.planning/` です。`--amend` は Fossil が履歴を書き換えられないため、指定ファイルの新しいチェックインを記録します。
 
 # Web 検索（Brave API キーが必要）
 node gsd-tools.cjs websearch <query> [--limit N] [--freshness day|week|month]
 ```
+
+---
+
+## Fossil コマンド（vcs / checkout / planning / tickets）
+
+```bash
+# VCS 操作（add、commit、diff、log、status、sync、tag、ignore-local、init-project など）
+node gsd-tools.cjs vcs <op> [args]
+
+# 並列エグゼキューター用の Fossil チェックアウト（ブランチ gsd/<phase>-<plan>）
+node gsd-tools.cjs checkout create|merge|remove|list|cleanup-wave|reap-orphans ...
+
+# Fossil wiki の計画ドキュメント（planning.store: "wiki"）
+node gsd-tools.cjs planning pull|push [--check]|import|status|attach --branch <b>|--tag <t>
+
+# Fossil チケット（GSD スキーマ、担当者 clanker）
+node gsd-tools.cjs tickets check|apply|migrate|new|set|list|queue
+```
+
+`vcs init-project` は `/gsd-new-project` でリポジトリを作成します（`fossil init` + `fossil open`）。`gsd-tools git base-branch` はデフォルトブランチ取得の旧エイリアスとして残っています。
 
 ---
 
@@ -493,7 +513,7 @@ node gsd-tools.cjs config-set review.models.claude   ""   # クリア — セッ
 
 ## シークレット処理
 
-`/gsd-settings` で設定された API キー（`brave_search`、`firecrawl`、`exa_search`）は `.planning/config.json` に平文で書き込まれますが、`config-set` / `config-get` のすべての出力、確認テーブル、インタラクティブプロンプトでは（`****<last-4>` として）マスクされます。マスキングの実装は `gsd-core/bin/lib/secrets.cjs` を参照してください。`config.json` ファイル自体がセキュリティ境界です — ファイルシステムのパーミッションで保護し、git には含めないようにしてください（`.planning/` はデフォルトで gitignore されます）。
+`/gsd-settings` で設定された API キー（`brave_search`、`firecrawl`、`exa_search`）は `.planning/config.json` に平文で書き込まれますが、`config-set` / `config-get` のすべての出力、確認テーブル、インタラクティブプロンプトでは（`****<last-4>` として）マスクされます。マスキングの実装は `gsd-core/bin/lib/secrets.cjs` を参照してください。`config.json` ファイル自体がセキュリティ境界です — ファイルシステムのパーミッションで保護し、Fossil にはコミットしないでください（`config.json` は常にローカルに置かれ、wiki ストアでは `.planning/` 全体が Fossil の ignore-glob で除外されます）。
 
 ---
 

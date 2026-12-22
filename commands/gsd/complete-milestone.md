@@ -19,7 +19,7 @@ The text inside `<arguments>` is exactly what the user typed after the command n
 Mark milestone {{version}} complete, archive to milestones/, and update ROADMAP.md and REQUIREMENTS.md.
 
 Purpose: Create historical record of shipped version, archive milestone artifacts (roadmap + requirements), and prepare for next milestone.
-Output: Milestone archived (roadmap + requirements), PROJECT.md evolved, git tagged.
+Output: Milestone archived (roadmap + requirements), PROJECT.md evolved, release tagged in Fossil.
 </objective>
 
 <execution_context>
@@ -82,8 +82,8 @@ Output: Milestone archived (roadmap + requirements), PROJECT.md evolved, git tag
 2. **Gather stats:**
 
    - Count phases, plans, tasks
-   - Calculate git range, file changes, LOC
-   - Extract timeline from git log
+   - Calculate check-in range, file changes, LOC
+   - Extract timeline from `gsd_run vcs log`
    - Present summary, confirm
 
 3. **Extract accomplishments:**
@@ -114,10 +114,10 @@ Output: Milestone archived (roadmap + requirements), PROJECT.md evolved, git tag
 
 7. **Commit and tag:**
 
-   - Stage: MILESTONES.md, PROJECT.md, ROADMAP.md, STATE.md, archive files
+   - Commit the named files (Fossil has no staging): MILESTONES.md, PROJECT.md, ROADMAP.md, STATE.md, archive files
    - Commit: `chore: archive v{{version}} milestone`
-   - Tag: `git tag -a v{{version}} -m "[milestone summary]"`
-   - Ask about pushing tag
+   - Tag: `gsd_run vcs tag v{{version}} --message "[milestone summary]"`
+   - Ask about syncing to the remote (`gsd_run vcs sync`)
 
 8. **Offer next steps:**
    - `/gsd:new-milestone` — start next milestone (questioning → research → requirements → roadmap)
@@ -131,7 +131,7 @@ Output: Milestone archived (roadmap + requirements), PROJECT.md evolved, git tag
 - `{planning_root}/REQUIREMENTS.md` deleted (fresh for next milestone)
 - ROADMAP.md collapsed to one-line entry
 - PROJECT.md updated with current state
-- Git tag v{{version}} created (if `git.create_tag` enabled)
+- Git tag v{{version}} created (if `vcs.create_tag` enabled)
 - Commit successful
 - User knows next steps (including need for fresh requirements)
   </success_criteria>

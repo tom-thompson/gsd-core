@@ -215,33 +215,33 @@ const warnedMissingHooks = new Set();
 // A hook this adapter kills on timeout has no exit status, so runHook below
 // reports it as exit 0 — an ALLOW. For a guard that blocks, a bound shorter
 // than the guard's own worst case therefore silently disables the gate. The
-// two guards that probe git (worktree path, workflow force-add) run up to
+// two blocking guards (worktree path, workflow force-add) are budgeted for up to
 // BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES sequential probes of
-// BLOCKING_GUARD_PROBE_TIMEOUT_MS each (hooks/lib/git-probe.js, #5180), so
+// BLOCKING_GUARD_PROBE_TIMEOUT_MS each (hooks/lib/vcs-probe.js, #5180), so
 // their bound is that product plus a margin for node start/kill/reap. Read
 // from the staged hooks/lib so it can never drift from the guards' own budget;
 // the fallback is used only when that lib is missing from a partial install,
 // and is sized for the same worst case.
-const GIT_PROBING_GUARDS = new Set([
+const BLOCKING_GUARD_HOOKS = new Set([
   "gsd-worktree-path-guard.js",
   "gsd-workflow-guard.js",
 ]);
-const GIT_PROBING_GUARD_MARGIN_MS = 5000;
-const GIT_PROBING_GUARD_FALLBACK_TIMEOUT_MS = 20000;
+const BLOCKING_GUARD_HOOK_MARGIN_MS = 5000;
+const BLOCKING_GUARD_HOOK_FALLBACK_TIMEOUT_MS = 20000;
 
-function gitProbingGuardTimeoutMs() {
+function blockingGuardTimeoutMs() {
   try {
-    const probe = require(path.join(HOOKS_DIR, "lib", "git-probe.js"));
+    const probe = require(path.join(HOOKS_DIR, "lib", "vcs-probe.js"));
     const worstCaseMs =
       probe.BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES *
       probe.BLOCKING_GUARD_PROBE_TIMEOUT_MS;
     if (Number.isFinite(worstCaseMs) && worstCaseMs > 0) {
-      return worstCaseMs + GIT_PROBING_GUARD_MARGIN_MS;
+      return worstCaseMs + BLOCKING_GUARD_HOOK_MARGIN_MS;
     }
   } catch {
-    // hooks/lib/git-probe.js unavailable — use the fallback below.
+    // hooks/lib/vcs-probe.js unavailable — use the fallback below.
   }
-  return GIT_PROBING_GUARD_FALLBACK_TIMEOUT_MS;
+  return BLOCKING_GUARD_HOOK_FALLBACK_TIMEOUT_MS;
 }
 
 // Hooks are Node scripts. `process.execPath` is only a JS runtime when the host is Node or Bun
@@ -275,7 +275,7 @@ function runHook(hookFile, payload, opts = {}) {
   }
   const timeout =
     opts.timeout ??
-    (GIT_PROBING_GUARDS.has(hookFile) ? gitProbingGuardTimeoutMs() : 8000);
+    (BLOCKING_GUARD_HOOKS.has(hookFile) ? blockingGuardTimeoutMs() : 8000);
   let result;
   try {
     result = spawnSync(hookRuntime(), [hookPath], {
@@ -845,6 +845,23 @@ const GsdCorePlugin = async ({ directory } = {}) => {
       }
       // <<< gsd:opencode-parity
 
+      // gsd-planning-wiki-sync.js — push a written .planning/ file to its Fossil wiki page
+      // (Phase 7b). The path test runs in-process so other writes never pay a Node boot;
+      // the hook itself is a no-op on the "files" store and outside a checkout.
+      if (
+        (claudeTool === "Write" || claudeTool === "Edit" || claudeTool === "MultiEdit") &&
+        typeof toolInput.file_path === "string" &&
+        /(^|[\\/])\.planning[\\/]/.test(toolInput.file_path)
+      ) {
+        const r = runHook("gsd-planning-wiki-sync.js", {
+          hook_event_name: "PostToolUse",
+          tool_name: claudeTool,
+          tool_input: toolInput,
+          cwd,
+        }, { timeout: 30000 });
+        handleHookResult(r, output);
+      }
+
       // gsd-read-injection-scanner.js — scan Read/WebFetch/WebSearch results
       if (
         claudeTool === "Read" ||
@@ -928,6 +945,12 @@ const GsdCorePlugin = async ({ directory } = {}) => {
           session_id: currentSessionId,
           cwd: currentCwd,
         });
+        // gsd-planning-wiki-sync.js — refresh the .planning/ mirror from the Fossil wiki (Phase 7b)
+        runHook("gsd-planning-wiki-sync.js", {
+          hook_event_name: "SessionStart",
+          session_id: currentSessionId,
+          cwd: currentCwd,
+        }, { timeout: 30000 });
         // gsd-check-update.js — spawns its own background worker; no stdin
         runHook("gsd-check-update.js", {
           hook_event_name: "SessionStart",

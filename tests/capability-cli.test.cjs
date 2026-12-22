@@ -419,14 +419,14 @@ describe('capability install (trust hardening)', () => {
   test('a malformed strict_known_registries value fails closed (does not downgrade to permissive)', async () => {
     // A hand-edited string instead of an array must BLOCK an external source, not be ignored.
     const cwd = makeCwdWithStrict('github.com');
-    const r = await runGsdToolsAsync(['capability', 'install', 'https://github.com/x/y.git', '--scope', 'project'], cwd, { GSD_WORKSTREAM: '', GSD_PROJECT: '' });
+    const r = await runGsdToolsAsync(['capability', 'install', 'https://github.com/x/y/releases/download/v1/y.tgz', '--scope', 'project'], cwd, { GSD_WORKSTREAM: '', GSD_PROJECT: '' });
     assert.equal(r.success, false);
     assert.match(`${r.error}\n${r.output}`, /must be an array|blocked/i);
   });
 
   test('strict_known_registries: [] (lockdown) blocks an external source', async () => {
     const cwd = makeCwdWithStrict([]);
-    const r = await runGsdToolsAsync(['capability', 'install', 'https://github.com/x/y.git', '--scope', 'project'], cwd, { GSD_WORKSTREAM: '', GSD_PROJECT: '' });
+    const r = await runGsdToolsAsync(['capability', 'install', 'https://github.com/x/y/releases/download/v1/y.tgz', '--scope', 'project'], cwd, { GSD_WORKSTREAM: '', GSD_PROJECT: '' });
     assert.equal(r.success, false);
     assert.match(`${r.error}\n${r.output}`, /external capability installs are disabled|blocked/i);
   });
@@ -577,7 +577,7 @@ describe('capability install (config policy fail-closed)', () => {
     fs.mkdirSync(path.join(cwd, '.planning'), { recursive: true });
     fs.writeFileSync(path.join(cwd, '.planning', 'config.json'), '{ this is not valid json');
     const r = await runGsdToolsAsync(
-      ['capability', 'install', 'https://github.com/x/y.git', '--scope', 'project'],
+      ['capability', 'install', 'https://github.com/x/y/releases/download/v1/y.tgz', '--scope', 'project'],
       cwd, { GSD_WORKSTREAM: '', GSD_PROJECT: '' },
     );
     assert.equal(r.success, false, 'broken config must not silently permit an external install');

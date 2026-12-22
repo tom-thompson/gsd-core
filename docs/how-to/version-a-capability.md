@@ -58,20 +58,13 @@ When you do raise the lower bound:
 
 This entry tells GSD: "version 1.2.0 of this capability is compatible with GSD versions `>=1.6.0 <1.7.0`." When a consumer's GSD is older than the current `engines.gsd` floor (1.7.0), GSD consults `compatVersions`, picks the **newest** capability version whose range the host satisfies, and offers that instead of failing outright.
 
-Add a new entry **only when you change `engines.gsd`** — that is the only moment an older GSD version and a specific capability version become correlated. A `compatVersions` entry is not meaningful for a capability distributed as a bare tarball URL (a tarball exposes a single version and cannot be auto-selected from a table); it is only actionable for sources that enumerate versions: git tags, a registry, or npm.
+Add a new entry **only when you change `engines.gsd`** — that is the only moment an older GSD version and a specific capability version become correlated. A `compatVersions` entry is not meaningful for a capability distributed as a bare tarball URL (a tarball exposes a single version and cannot be auto-selected from a table); it is only actionable for sources that enumerate versions: a registry, or npm.
 
 ### Publish a new version
 
 How consumers receive the update depends on your distribution channel.
 
-**Git tag.** Commit the updated `capability.json` (with the new `version` field), then push a tag whose name matches the version:
-
-```bash
-git tag v1.2.0
-git push origin v1.2.0
-```
-
-GSD's git adapter fetches tags to determine what is available. Without a matching tag, the new version is invisible to `gsd capability outdated`.
+**Git tag.** No longer a distribution channel: GSD manages Fossil projects only and refuses git capability sources (a `git+…` spec, a `…repo.git` URL or a URL with a `#ref` fragment) before any fetch. Publish through npm or a tarball instead.
 
 **npm.** Publish normally. GSD uses `dist-tags` to check for updates, so the standard `npm publish` flow is sufficient:
 
@@ -98,7 +91,6 @@ GSD contacts the source of each installed capability and reports which ones have
 
 | Source | Auto-detectable? |
 |---|---|
-| Git (tags / manifest) | Yes — GSD fetches available tags. |
 | npm | Yes — GSD checks `dist-tags`. |
 | Tarball URL | **No** — a tarball exposes one version; updates must be applied manually by re-installing from a new URL. |
 | Registry (`<name>@<registry>`) | **Not yet** — the registry source kind is reserved but unimplemented today; `outdated` reports `status: unknown` for it and `update` cannot re-resolve it. |

@@ -129,12 +129,12 @@ Otherwise: Apply checkpoint-based routing below.
 - **Pattern A:** read @gsd-core/references/dispatch-isolation-gate.md and run its
   `Resolve ISOLATION`, `Single-agent dispatch sites`, and `Resolve the harness flag` blocks in
   order; they set `ISOLATION`/`HARNESS_FLAG` via `query dispatch-isolation`. `ISOLATION` — not
-  `RUNTIME` — gates the worktree decision. Substitute `{harnessFlag}` in Pattern A's `Agent()`
-  with `$HARNESS_FLAG`+comma when `ISOLATION = "harness-worktree"`, else empty.
-  `{harnessFlag}` is a template placeholder, not a shell variable.
+  `RUNTIME` — gates the checkout decision. No `Agent()` carries an isolation parameter any more:
+  when `ISOLATION` is not `none`, Pattern A creates the executor's Fossil checkout itself
+  (`gsd_run checkout create`) and pins the executor to it with a `<checkout>` block.
 - **Pattern B: segments are NOT isolated, and must record that before dispatching.** Each
-  segment subagent continues on the working tree the previous segment left behind, so putting
-  them in per-agent worktrees would break the sequence. Record `none` before the first segment
+  segment subagent continues on the checkout the previous segment left behind, so putting
+  them in per-agent checkouts would break the sequence. Record `none` before the first segment
   dispatch, or the sentinel still asserts the phase-level `harness-worktree` and the #3045
   `PreToolUse` guard denies every segment dispatch with `exit 2`:
 
@@ -143,13 +143,13 @@ Otherwise: Apply checkpoint-based routing below.
   gsd_run query dispatch-isolation --raw --force-isolation none >/dev/null 2>&1 || true
   ```
 
-  Segment dispatches therefore carry no `{harnessFlag}` and DO carry a `<sequential_execution>` block (`You are running as a SEQUENTIAL executor agent on the main working tree (set SEQUENTIAL=true in your Step 0 commit guard, #4799).`) so the segment executor's commit guard does not apply the per-agent branch allow-list in a linked phase worktree.
+  Segment dispatches therefore carry no `<checkout>` block and DO carry a `<sequential_execution>` block (`You are running as a SEQUENTIAL executor agent on the main checkout (set SEQUENTIAL=true in your Step 0 commit guard, #4799).`) so the segment executor's commit guard does not apply the executor-checkout branch allow-list in a second checkout of the repository.
 
 <!-- #2508 runtime-aware-dispatch -->
 
 > **Runtime-aware dispatch (#2508 Phase 4).** GSD workflows dispatch specialized subagents by role. Before dispatching on a built-in-only runtime (kimi-code — three built-ins only), resolve the role to a built-in via `gsd_run query resolve-dispatch-type --requested <role> --raw`. On named-dispatch runtimes (Claude/OpenCode/…) the role is returned unchanged; on kimi-code it maps to `coder`/`explore`/`plan` by role-suffix. The persona rides `${AGENT_SKILLS_<ROLE>}` (Phase 3) regardless. See @gsd-core/references/runtime-aware-dispatch.md.
 
-**Pattern A:** init_agent_tracking → capture `EXPECTED_BASE=$(git rev-parse HEAD)` → **before spawning, run the #2649 pre-dispatch worktree base-check** (mirrors execute-phase #683/#1369 and quick #1941): if `ISOLATION = "harness-worktree"`, run `gsd_run query worktree.base-check --mode "$ISOLATION" --pick shouldDegrade` (#3659/#4588: `--mode` names the creator; `"head"` suppresses the check — honored by GSD worktrees and, measured, by Claude Code); if it returns `true`, print its `--pick message` to stderr, emit the `⚠ [#2649] Worktree fork base diverged from orchestrator HEAD — auto-degrading to sequential mode for this plan to avoid a base-mismatch halt.` warning, and treat `ISOLATION` as `"none"` for this dispatch (spawn without `{harnessFlag}`), **then re-record the degrade before spawning** — run `gsd_run query dispatch-isolation --raw --force-isolation none >/dev/null 2>&1 || true`. That re-record is mandatory: the resolve step already persisted its decision to the run-scoped sentinel (since #4222 the resolver re-derives this base-check degrade for that record, so a diverged base already reads `none` there; the re-record still carries the shell's final value), and the shipped `PreToolUse` isolation guard (#3045) reads that sentinel at the instant of the `Agent()` call — a stale `harness-worktree` against a dispatch that correctly omits `{harnessFlag}` is denied with `exit 2`, so the plan does not run at all. See `Re-record after every degrade` in `gsd-core/references/dispatch-isolation-gate.md`. With `worktree.baseRef` unset, Claude Code's `isolation="worktree"` forks from `origin/HEAD`, not live local HEAD. Setting `"head"` is what changes that, and the harness is measured to honor it (#4588) — except where a `WorktreeCreate` hook creates the worktree, which the base-check detects and reports separately (#4881). → sequential-dispatch check (#6594) when `ISOLATION` is `none`: `execute-phase/steps/sequential-root-pin.md`; on `PROTECTED_SEQUENTIAL_DISPATCH` do not spawn → print `Spawning executor agent (runs in a subagent — no output until it returns, ~1–5 min; expected, not a freeze)` → spawn Agent(subagent_type="gsd-executor", model=executor_model) with prompt: execute plan at [path], `<workstream>GSD_WS="{GSD_WS}"</workstream>`, autonomous, all tasks + SUMMARY + commit, follow deviation/auth rules, honor checkpoint gate semantics (#3370) — gate="blocking" (the default) is auto-approvable in auto-mode per the executor's own checkpoint protocol, gate="blocking-human" always surfaces to a human; add no instruction overriding that protocol — report: plan name, tasks, SUMMARY path, commit hash → track agent_id → wait → update tracking → report. **Include `{harnessFlag}` only when `ISOLATION = "harness-worktree"` and the #2649 base-check did not degrade** — never hardcode `isolation="worktree"`, which is Claude Code's own literal and wrong on any other harness-worktree host. **When dispatching with `{harnessFlag}`, embed the `<worktree_branch_check>` block from `gsd-core/references/worktree-branch-check.md` into the prompt, substituting `{EXPECTED_BASE}` with the captured base SHA.** That guard is **verify-only and fail-closed** (#48) and stays active as a backstop whether or not the base-check degraded: it asserts a per-agent `agent-*` / `worktree-agent-*` branch and the exact base, forbids `git update-ref` self-recovery (#2924), and on any mismatch prints `FATAL:` and `exit 42` so the orchestrator can recover — the sub-agent never rewrites a worktree it did not create. This supersedes the former self-recovery (#2015); the base-drift it addressed affects all platforms, and base correction is now the orchestrator's responsibility.
+**Pattern A:** init_agent_tracking → capture `EXPECTED_BASE=$(gsd_run vcs head --raw)` → **before spawning, run the #2649 pre-dispatch base-check** (mirrors execute-phase #683/#1369 and quick #1941): if `ISOLATION` is not `none`, run `gsd_run checkout base-check --mode "$ISOLATION" --pick shouldDegrade`; if it returns anything but `false`, print its `--pick message` to stderr, emit the `⚠ [#2649] Main checkout is not on the default-branch tip — auto-degrading to sequential mode for this plan to avoid a base-mismatch halt.` warning, and treat `ISOLATION` as `"none"` for this dispatch (no checkout, no `<checkout>` block), **then re-record the degrade before spawning** — run `gsd_run query dispatch-isolation --raw --force-isolation none >/dev/null 2>&1 || true`. It is mandatory: the `PreToolUse` isolation guard (#3045) reads the run-scoped sentinel at the `Agent()` call. See `Re-record after every degrade` in `gsd-core/references/dispatch-isolation-gate.md`. → **when `ISOLATION` is still not `none`, create the checkout:** `CHECKOUT_BRANCH="gsd/{plan_id}"; CHECKOUT_PATH=$(gsd_run checkout create --plan "{plan_id}" --branch "$CHECKOUT_BRANCH" --base "$EXPECTED_BASE" --pick checkout_path)` (a non-zero exit or an empty `CHECKOUT_PATH` stops the plan: never dispatch unisolated in its place) → sequential-dispatch check (#6594) when `ISOLATION` is `none`: `execute-phase/steps/sequential-root-pin.md`; on `PROTECTED_SEQUENTIAL_DISPATCH` do not spawn → print `Spawning executor agent (runs in a subagent — no output until it returns, ~1–5 min; expected, not a freeze)` → spawn Agent(subagent_type="gsd-executor", model=executor_model) with prompt: execute plan at [path], `<workstream>GSD_WS="{GSD_WS}"</workstream>`, autonomous, all tasks + SUMMARY + commit, follow deviation/auth rules, honor checkpoint gate semantics (#3370) — gate="blocking" (the default) is auto-approvable in auto-mode per the executor's own checkpoint protocol, gate="blocking-human" always surfaces to a human; add no instruction overriding that protocol — report: plan name, tasks, SUMMARY path, commit hash → track agent_id → wait → **checkout mode: merge and remove** — from the main checkout, `gsd_run checkout merge --path "$CHECKOUT_PATH"` (stops on a conflict and keeps the checkout: report it, never resolve by editing the main checkout), then `gsd_run checkout remove --path "$CHECKOUT_PATH" --close-branch` → update tracking → report. **In checkout mode, embed the `<checkout path="{checkout_path}" branch="{checkout_branch}">` block from `execute-phase.md` step 3 and the `<worktree_branch_check>` block from `gsd-core/references/worktree-branch-check.md` into the prompt, substituting `{EXPECTED_BASE}`, `{checkout_path}` and `{checkout_branch}`.** Never pass a harness isolation parameter (`isolation="worktree"` is a git-only primitive). The guard is **verify-only and fail-closed** (#48) and stays active as a backstop whether or not the base-check degraded: it asserts the executor is inside its `.gsd-checkout.json`-marked checkout on its `gsd/<plan>` branch with the exact base as an ancestor, forbids moving the checkout to another check-in (`fossil update`/`checkout`) as self-recovery (#2924), and on any mismatch prints `FATAL:` and `exit 42` so the orchestrator can recover — the sub-agent never rewrites a checkout it did not create. Base correction is the orchestrator's responsibility.
 
 <!-- #2517 model-omit-on-inherit -->
 
@@ -157,7 +157,7 @@ Otherwise: Apply checkpoint-based routing below.
 value through as an argument fails the spawn on runtimes without native tier aliases. See
 @gsd-core/references/model-profile-resolution.md.
 
-**Pattern B:** Execute segment-by-segment. Autonomous segments: spawn subagent for assigned tasks only (no SUMMARY/commit). Checkpoints: main context. After all segments: aggregate, create SUMMARY, commit. See segment_execution. **Segments run unisolated on the main working tree by design** — each continues where the previous one stopped — so dispatch them WITHOUT `{harnessFlag}`, and only after the `ISOLATION=none` re-record above has run (#2652/#3045).
+**Pattern B:** Execute segment-by-segment. Autonomous segments: spawn subagent for assigned tasks only (no SUMMARY/commit). Checkpoints: main context. After all segments: aggregate, create SUMMARY, commit. See segment_execution. **Segments run unisolated on the main checkout by design** — each continues where the previous one stopped — so dispatch them WITHOUT a `<checkout>` block, and only after the `ISOLATION=none` re-record above has run (#2652/#3045).
 
 **Pattern C:** Execute in main using standard flow (step name="execute").
 
@@ -235,7 +235,7 @@ Deviations are normal — handle via rules below.
 1. Read @context files from prompt; a STATE.md `@`-reference is covered by the #6388 section reads
 2. **MCP tools:** If CLAUDE.md or project instructions reference MCP tools (e.g. jCodeMunch for code navigation), prefer them over Grep/Glob when available. Fall back to Grep/Glob if MCP tools are not accessible.
 3. Per task:
-   - **Task-content resolution:** If this task is NOT `type="checkpoint:*"` AND it carries a `tracker-id` attribute, run `gsd_run task resolve-content --plan "<plan path>" --task-id "<tracker-id>" --raw` BEFORE anything else for this task — before the read_first gate below, since read_first is itself a field this call can resolve. A `type="checkpoint:*"` task NEVER enters this resolution — its interactive structure always stays sourced from PLAN.md (ADR-3646 Decision 1); see the `type="checkpoint:*"` bullet below. A **non-zero exit is a HARD HALT**: surface the tracker-id, the tracker prefix, and the command's stderr, and STOP — do NOT proceed to read this task's inline PLAN.md content as a fallback (that defeats the point of the seam: see ADR-3646). On exit 0 with `resolved: true`, the returned `content` object SUPERSEDES this task's `<read_first>`/`<action>`/`<verify>`/`<acceptance_criteria>`/`<done>` for every remaining bullet in this step — every gate below reads from the resolved content instead of PLAN.md. On exit 0 with `resolved: false` (for any `reason`), proceed exactly as today and read the task's inline PLAN.md content. A task with no `tracker-id` attribute, or a checkpoint task, is unaffected — this step is unconditional but resolves to a no-op instantly for the common case.
+   - **Task-content resolution:** a non-checkpoint task with a `tracker-id` attribute: read and execute `execute-plan/steps/task-content-resolution.md` BEFORE anything else for this task (a non-zero exit is a HARD HALT; resolved content supersedes the PLAN.md fields below).
    - **MANDATORY read_first gate:** If the task has a `<read_first>` field (or the resolved content carries one), you MUST read every listed file BEFORE making any edits. Do not skip files because you "already know" what's in them. The read_first files establish ground truth for the task.
    - `type="auto"`: if `tdd="true"` → TDD execution. Implement with deviation rules + auth gates. Verify done criteria. Commit (see task_commit). Track hash for Summary.
    - `type="tracer"`: execute like `type="auto"` (production-quality, real `<verify>`, commit), then run the tracer feedback gate BEFORE any expansion task — an early integration checkpoint. Evaluate in order (#3299). First, `gate="blocking-human"` → STOP → return a `checkpoint:human-verify` via checkpoint_protocol — every mode, auto included (golden rule 6, checkpoints.md). Next, Auto mode active (`AUTO_CHAIN` or `AUTO_CFG`): re-run the tracer `<verify>`; on failure HALT and surface (deviation) — do NOT start expansion tasks. Next, `HUMAN_VERIFY_MODE` is `end-of-phase` (default) AND the tracer's `<verify>` carries only `<automated>` (no `<human-check>`) → re-run the tracer `<verify>`; on failure HALT and surface as a deviation exactly as in the auto-mode branch — never a checkpoint; on success log `⚡ Tracer verified end-to-end — expanding` and continue to expansion, do NOT synthesize a checkpoint. Otherwise (`mid-flight`, or the tracer carries genuine human-observable evidence) → STOP → return a `checkpoint:human-verify` for the tracer via checkpoint_protocol before expansion.
@@ -318,23 +318,24 @@ variant.
 <precommit_failure_handling>
 ## Pre-commit Hook Failure Handling
 
-Your commits may trigger pre-commit hooks. Auto-fix hooks handle themselves transparently — files get fixed and re-staged automatically.
+Your commits may trigger pre-commit hooks. Auto-fix hooks rewrite files in place; Fossil has no staging index, so the rewritten files are simply in the next commit's file list.
 
 **If running as a parallel executor agent (spawned by execute-phase):**
-Run commits normally — let pre-commit hooks run. Do NOT use `--no-verify` by default
+Run commits normally (`gsd_run vcs commit`) — let the repository's before-commit hooks run. Do NOT bypass them by default
 (#2924). Hooks should run so issues surface at the introducing commit, and silent
-bypass violates project CLAUDE.md guidance. If a project explicitly opts out via
-`workflow.worktree_skip_hooks=true`, the orchestrator will surface that flag in the
-prompt; absent that signal, hooks run normally. If a hook fails, follow the
+bypass violates project CLAUDE.md guidance. If a project explicitly opts out with
+`workflow.worktree_skip_hooks=true` (`gsd_run query config-get workflow.worktree_skip_hooks --raw --default false`
+prints `true`), pass `--no-verify` to `gsd_run vcs commit` and `gsd_run vcs commit-merge`; when it
+prints `false`, hooks run normally. If a hook fails, follow the
 sequential-mode handling below.
 
 **If running as the sole executor (sequential mode):**
 If a commit is BLOCKED by a hook:
 
-1. The `git commit` command fails with hook error output
+1. The `gsd_run vcs commit` command fails with hook error output
 2. Read the error — it tells you exactly which hook and what failed
 3. Fix the issue (type error, lint violation, secret leak, etc.)
-4. `git add` the fixed files
+4. Include the fixed files in the retry's `--files` list (no staging step)
 5. Retry the commit
 6. Budget 1-2 retry cycles per commit
 </precommit_failure_handling>
@@ -443,14 +444,14 @@ Next: more plans → "Ready for {next-plan}" | last → "Phase complete, ready f
 
 <step name="update_current_position">
 **Skip this step if running in parallel mode** (the orchestrator in execute-phase.md
-handles STATE.md/ROADMAP.md updates centrally after merging worktrees to avoid
+handles STATE.md/ROADMAP.md updates centrally after merging executor checkouts to avoid
 merge conflicts).
 
 Update STATE.md using gsd_run query (or legacy gsd-tools) state mutations:
 
 ```bash
-# Auto-detect parallel mode: .git is a file in worktrees, a directory in main repo
-IS_WORKTREE=$([ -f .git ] && echo "true" || echo "false")
+# Auto-detect parallel mode: a GSD executor checkout carries .gsd-checkout.json at its root; the main checkout does not
+IS_WORKTREE=$([ -f .gsd-checkout.json ] && echo "true" || echo "false")
 
 # Skip in parallel mode — orchestrator handles STATE.md centrally
 if [ "$IS_WORKTREE" != "true" ]; then
@@ -499,16 +500,16 @@ If SUMMARY "Issues Encountered" ≠ "None": yolo → log and continue. Interacti
 </step>
 
 <step name="update_roadmap">
-Run this step only when NOT executing inside a git worktree (i.e.
-`use_worktrees: false`, the bug #2661 reproducer). In worktree mode each
-worktree has its own ROADMAP.md, so per-plan writes here would diverge
+Run this step only when NOT executing inside a GSD executor checkout (i.e.
+`use_worktrees: false`, the bug #2661 reproducer). In checkout mode each
+executor checkout has its own ROADMAP.md, so per-plan writes here would diverge
 across siblings; the orchestrator owns the post-merge sync centrally
 (see execute-phase.md §5.7, single-writer contract from #1486 / dcb50396).
 
 ```bash
-# Auto-detect worktree mode: .git is a file in worktrees, a directory in main repo.
+# Auto-detect checkout mode: a GSD executor checkout carries .gsd-checkout.json at its root.
 # This mirrors the use_worktrees config flag for the executing handler.
-IS_WORKTREE=$([ -f .git ] && echo "true" || echo "false")
+IS_WORKTREE=$([ -f .gsd-checkout.json ] && echo "true" || echo "false")
 
 if [ "$IS_WORKTREE" != "true" ]; then
   # use_worktrees: false → this handler is the sole post-plan sync point (#2661)
@@ -545,8 +546,8 @@ execute-phase.md step 5.5).
 Task code already committed per-task. Commit plan metadata:
 
 ```bash
-# Auto-detect parallel mode: .git is a file in worktrees, a directory in main repo
-IS_WORKTREE=$([ -f .git ] && echo "true" || echo "false")
+# Auto-detect parallel mode: a GSD executor checkout carries .gsd-checkout.json at its root; the main checkout does not
+IS_WORKTREE=$([ -f .gsd-checkout.json ] && echo "true" || echo "false")
 
 # In parallel mode: exclude STATE.md and ROADMAP.md (orchestrator commits these)
 if [ "$IS_WORKTREE" = "true" ]; then
@@ -563,7 +564,7 @@ If .planning/codebase/ doesn't exist: skip.
 ```bash
 # #5164: the files this phase changed come from the evaluation-scope resolver (ADR-5057 §4):
 # the union of the phase's own commits' file sets (planning artifacts and lockfiles excluded),
-# on THIS branch only. A `base..HEAD` range would also fold in every unrelated commit landed
+# on THIS branch only. A base-to-current check-in range would also fold in every unrelated commit landed
 # in the window (#3926, #4459). The resolver widens to the phase-directory range, and says so
 # in its `status`/`reason`, when the phase has no recorded task commits.
 # Exit 69 (UNAVAILABLE) is "could not look", not "no files changed": say so rather than print nothing.
@@ -574,7 +575,8 @@ if [ "$SCOPE_RC" -ne 0 ]; then echo "Warning: evaluation scope unavailable (exit
 Update only structural changes: new src/ dir → STRUCTURE.md | deps → STACK.md | file pattern → CONVENTIONS.md | API client → INTEGRATIONS.md | config → STACK.md | renamed → update paths. Skip code-only/bugfix/content changes.
 
 ```bash
-gsd_run query commit "" --files .planning/codebase/*.md --amend
+# Fossil cannot amend a check-in: record the map update as its own commit.
+gsd_run query commit "docs({phase}-{plan}): update codebase map" --files .planning/codebase/*.md
 ```
 </step>
 

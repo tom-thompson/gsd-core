@@ -19,7 +19,7 @@
     "confirm_transition": true,
     "confirm_milestone_scope": true
   },
-  "git": {
+  "vcs": {
     "branching_strategy": "none",
     "create_tag": true,
     "commit_timeout_ms": 30000,

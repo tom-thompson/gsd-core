@@ -83,8 +83,10 @@ describe('settings-json hook registration table', () => {
     for (const row of SETTINGS_JSON_HOOK_ROWS) {
       assert.match(row.file, /^gsd-[a-z-]+\.(js|sh)$/);
       assert.ok(events.has(row.event), `${row.file}: unknown event ${row.event}`);
-      assert.ok(!seen.has(row.file), `${row.file}: duplicate row`);
-      seen.add(row.file);
+      // One row per (file, event): a hook may register on several events (gsd-planning-wiki-sync.js: post + SessionStart).
+      const key = `${row.file}@${row.event}`;
+      assert.ok(!seen.has(key), `${row.file}: duplicate row for ${row.event}`);
+      seen.add(key);
       assert.equal(typeof row.configuredMessage, 'string');
       assert.equal(typeof row.skipLabel, 'string');
       assert.ok(row.command && (row.command.opts || row.command.build), `${row.file}: no command source`);

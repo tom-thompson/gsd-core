@@ -207,26 +207,14 @@ const CAP_MARKER = '_gsdCapability';
 /**
  * #3514 (epic #1900 F21c): what KIND of pin (if any) the source content was pinned with — shared
  * by the install and upgrade verdicts so the two cannot drift. Reaching the verdict with a
- * supplied `--integrity` pin means the pin VERIFIED (the resolver throws on mismatch). A git
- * `#sha:<40-hex-commit>` ref is the git analog of a hash pin — a commit checkout, verified by
- * spelling: `/^sha:[0-9a-f]{7,40}$/i` accepts only a hex commit id, so a mutable ref
- * (`#sha:main`, `#sha:v1`) is NOT counted as a pin (isolated review finding — a moving ref must
- * never render as pinned). Everything else stages with no pin and must say so in the consent
- * prompt.
+ * supplied `--integrity` pin means the pin VERIFIED (the resolver throws on mismatch).
+ * Everything else stages with no pin and must say so in the consent prompt. (Git sources, and
+ * with them the commit pin, were removed in the Fossil port, ADR-XXXX.)
  */
-type IntegrityPin = 'sha512' | 'git-commit' | 'none';
+type IntegrityPin = 'sha512' | 'none';
 
-const GIT_SHA_PIN_RE = /^sha:[0-9a-f]{7,40}$/i;
-
-function resolveIntegrityPin(
-  integrity: unknown,
-  parsed: { kind?: string; ref?: unknown },
-): IntegrityPin {
-  if (typeof integrity === 'string' && integrity.length > 0) return 'sha512';
-  if (parsed.kind === 'git' && typeof parsed.ref === 'string' && GIT_SHA_PIN_RE.test(parsed.ref)) {
-    return 'git-commit';
-  }
-  return 'none';
+function resolveIntegrityPin(integrity: unknown): IntegrityPin {
+  return typeof integrity === 'string' && integrity.length > 0 ? 'sha512' : 'none';
 }
 
 /** Keys that must never be used as object indices (prototype-pollution guard). */
@@ -549,7 +537,7 @@ function isSafeHookScriptPath(script: string): boolean {
 /**
  * #1634: build the emitted hook `command` for an ABSOLUTE confined script path. For `.js`-family
  * hooks (`.js`/`.cjs`/`.mjs`) prefix with `node` so the hook runs regardless of the source's
- * executable bit — a `git`/tarball source that lost `+x` would otherwise yield
+ * executable bit — a tarball source that lost `+x` would otherwise yield
  * `/bin/sh: Permission denied` on every matching call (defect #2). This mirrors first-party hooks
  * (`node "${CLAUDE_PLUGIN_ROOT}/hooks/x.js"`). The path stays POSIX single-quoted (#1460 (R) HIGH)
  * so a space-containing install prefix cannot word-split or inject. Non-JS scripts (e.g. `.sh`)
@@ -1159,7 +1147,7 @@ async function installCapability(spec: string, opts: LifecycleOptions): Promise<
       stagedDir,
       strictKnownRegistries,
       hostVersion,
-      integrityPin: resolveIntegrityPin(opts.integrity, parsedPre),
+      integrityPin: resolveIntegrityPin(opts.integrity),
     });
 
     if (!verdict.allowed) {
@@ -1368,7 +1356,7 @@ async function upgradeCapability(spec: string, opts: LifecycleOptions): Promise<
       stagedDir,
       strictKnownRegistries,
       hostVersion,
-      integrityPin: resolveIntegrityPin(opts.integrity, parsedPre),
+      integrityPin: resolveIntegrityPin(opts.integrity),
     });
     if (!verdict.allowed) {
       return { status: 'blocked', disclosure: verdict.disclosure, blockReasons: verdict.blockReasons };
@@ -1894,7 +1882,7 @@ function reconcileCapabilities(opts: { runtimeDir: string; scope?: 'global' | 'p
 /** One row of the `outdated` report: the installed capability vs. its source's latest version. */
 interface OutdatedRecord {
   id: string;
-  /** Source kind discriminant (git | npm | local | tarball | registry | unknown). */
+  /** Source kind discriminant (npm | local | tarball | registry | unknown). */
   sourceKind: string;
   /** Installed version (from the ledger entry). */
   current: string | null;
@@ -1914,7 +1902,7 @@ interface OutdatedRecord {
  * module's metadata-only peek); it NEVER throws on a single bad entry — that entry is reported with
  * status 'unknown'. Status rules:
  *   - peek 'ok'      → compare latest vs current (compareSemverCore): latest > current ⇒ 'outdated', else 'current'.
- *   - peek 'pinned'  → 'pinned'   (#1463: source pinned to an immutable/explicit git ref or exact npm
+ *   - peek 'pinned'  → 'pinned'   (#1463: source pinned to an exact npm
  *                      version — `update` re-resolves the SAME ref/version, so it is NEVER outdated; the
  *                      peek's optional `version` is informational only).
  *   - peek 'manual'  → 'manual'   (tarball: not auto-detectable per D6).
@@ -1924,7 +1912,7 @@ interface OutdatedRecord {
  * corrupt-present ledger; the `outdated` report is read-only and degrades to "nothing to report").
  *
  * @param opts.runtimeDir   the scope root holding `.gsd-capabilities.json`.
- * @param opts.execOverrides threaded to the source peek (test seam — mock git ls-remote / npm view).
+ * @param opts.execOverrides threaded to the source peek (test seam — mock npm view).
  */
 function outdatedCapabilities(opts: {
   runtimeDir: string;
@@ -1960,10 +1948,9 @@ function outdatedCapabilities(opts: {
     let status: OutdatedRecord['status'];
     let latest: string | null = peek.version;
     if (peek.status === 'pinned') {
-      // #1463: the recorded source is pinned (immutable/explicit git ref or exact npm version). `update`
-      // re-resolves the SAME ref/version, so it can never be outdated. `latest` carries the peek's
-      // informational version when one is known (exact-pinned npm), else null (a pinned git ref is not
-      // peeked for a tag).
+      // #1463: the recorded source is pinned (an exact npm version). `update` re-resolves the SAME
+      // version, so it can never be outdated. `latest` carries the peek's informational version
+      // when one is known, else null.
       status = 'pinned';
     } else if (peek.status === 'manual') {
       status = 'manual';

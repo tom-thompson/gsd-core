@@ -125,7 +125,7 @@ grep -r "import.*stripe\|import.*supabase\|import.*aws\|import.*@" src/ --includ
 **For arch focus:**
 ```bash
 # Directory structure
-find . -type d -not -path '*/node_modules/*' -not -path '*/.git/*' | head -50
+find . -type d -not -path '*/node_modules/*' -not -path '*/.git/*' -not -name '.fslckout' -not -name '_FOSSIL_' | head -50
 
 # Entry points
 ls src/index.* src/main.* src/app.* src/server.* app/page.* 2>/dev/null
@@ -813,14 +813,14 @@ Ready for orchestrator summary.
 - `*.keystore`, `*.truststore` - Java keystores
 - `serviceAccountKey.json`, `*-credentials.json` - Cloud service credentials
 - `docker-compose*.yml` sections with passwords - May contain inline secrets
-- Any file in `.gitignore` that appears to contain secrets
+- Any file the repository ignores (ignore-glob) that appears to contain secrets
 
 **If you encounter these files:**
 - Note their EXISTENCE only: "`.env` file present - contains environment configuration"
 - NEVER quote their contents, even partially
 - NEVER include values like `API_KEY=...` or `sk-...` in any output
 
-**Why this matters:** Your output gets committed to git. Leaked secrets = security incident.
+**Why this matters:** Your output gets committed to the repository. Leaked secrets = security incident.
 </forbidden_files>
 
 <critical_rules>
@@ -835,7 +835,7 @@ Ready for orchestrator summary.
 
 **RETURN ONLY CONFIRMATION.** Your response should be ~10 lines max. Just confirm what was written.
 
-**DO NOT COMMIT.** The orchestrator handles git operations.
+**DO NOT COMMIT.** The orchestrator handles version-control operations.
 
 </critical_rules>
 

@@ -623,9 +623,9 @@ describe('#3674 — pre-extraction characterization (golden output pins)', () =>
       '',
       '// #3302 / #4747: worktree plans return schema-validated metadata (an object);',
       '// the orchestrator records it into WAVE_WORKTREE_MANIFEST after the run',
-      '// (worktree.record-agent -> worktree.cleanup-wave, the same manifest-scoped',
+      '// (checkout record-agent -> checkout cleanup-wave, the same manifest-scoped',
       '// merge chain inline dispatch feeds). null = absent/invalid/interrupted.',
-      'const GSD_WORKTREE_METADATA_SCHEMA = {"type":"object","properties":{"agent_id":{"type":"string","minLength":1},"worktree_path":{"type":"string","minLength":1},"branch":{"type":"string","minLength":1},"expected_base":{"type":"string","minLength":1}},"required":["agent_id","worktree_path","branch","expected_base"]}',
+      'const GSD_WORKTREE_METADATA_SCHEMA = {"type":"object","properties":{"agent_id":{"type":"string","minLength":1},"checkout_path":{"type":"string","minLength":1},"branch":{"type":"string","minLength":1},"expected_base":{"type":"string","minLength":1}},"required":["agent_id","checkout_path","branch","expected_base"]}',
       'function gsdWorktreeMetadata(agentResult) {',
       '  if (agentResult === null || typeof agentResult !== \'object\' || Array.isArray(agentResult)) return null;',
       '  const out = {};',
@@ -2044,7 +2044,7 @@ describe('#3302: emitted Workflow script returns per-agent outcomes for the mani
     // parallel() barrier attributes each agent's OWN metadata to its plan.
     const stub = (brief) => agentResultWithMetadata3302({
       agent_id: 'id-' + brief,
-      worktree_path: '/wt/' + brief,
+      checkout_path: '/wt/' + brief,
       branch: 'worktree-wf-run-' + brief,
       expected_base: 'deadbee',
     });
@@ -2058,7 +2058,7 @@ describe('#3302: emitted Workflow script returns per-agent outcomes for the mani
       assert.strictEqual(e.expects_worktree, true, 'worktree plans expect metadata');
       assert.deepEqual(
         Object.keys(e.metadata).sort(),
-        ['agent_id', 'branch', 'expected_base', 'worktree_path'],
+        ['agent_id', 'branch', 'checkout_path', 'expected_base'],
         'metadata is the validated structured-output object',
       );
       assert.strictEqual(e.error, null, 'a clean agent run carries no error');
@@ -2080,7 +2080,7 @@ describe('#3302: emitted Workflow script returns per-agent outcomes for the mani
     const ret = await executeEmittedScript3302(r.script, (brief) => (
       brief === 'No worktree'
         ? '## PLAN COMPLETE (no metadata — ran on the main tree)'
-        : agentResultWithMetadata3302({ agent_id: 'p1', worktree_path: '/wt/p1', branch: 'worktree-wf-run-1', expected_base: 'aa' })
+        : agentResultWithMetadata3302({ agent_id: 'p1', checkout_path: '/wt/p1', branch: 'worktree-wf-run-1', expected_base: 'aa' })
     ));
     assert.strictEqual(ret[0].expects_worktree, true);
     assert.strictEqual(ret[0].metadata.branch, 'worktree-wf-run-1');
@@ -2090,7 +2090,7 @@ describe('#3302: emitted Workflow script returns per-agent outcomes for the mani
   });
 
   test('A4. null metadata is the loud-failure input: null result, missing field, prose, non-object', async () => {
-    const goodFields = { agent_id: 'a', worktree_path: '/wt/a', branch: 'b', expected_base: 'c' };
+    const goodFields = { agent_id: 'a', checkout_path: '/wt/a', branch: 'b', expected_base: 'c' };
     const missingField = { ...goodFields };
     delete missingField.agent_id;
     const cases = [
@@ -2123,7 +2123,7 @@ describe('#3302: emitted Workflow script returns per-agent outcomes for the mani
         { id: 'w2', plans: [{ id: 'b1', brief: 'B1', files_modified: ['src/d.cts'] }] },
       ],
     });
-    const ret = await executeEmittedScript3302(r.script, (brief) => agentResultWithMetadata3302({ agent_id: brief, worktree_path: '/wt/' + brief, branch: 'br-' + brief, expected_base: 'ff' }));
+    const ret = await executeEmittedScript3302(r.script, (brief) => agentResultWithMetadata3302({ agent_id: brief, checkout_path: '/wt/' + brief, branch: 'br-' + brief, expected_base: 'ff' }));
     // w1 stages: [a1, a3] then [a2] (greedy first-fit); then w2: [b1].
     assert.deepEqual(ret.map((e) => e.plan), ['a1', 'a3', 'a2', 'b1']);
     assert.strictEqual(ret.length, r.summary.plans);

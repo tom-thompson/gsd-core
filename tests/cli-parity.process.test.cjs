@@ -20,10 +20,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
-  createTempDir, createTempGitProject, cleanup, TOOLS_PATH, SPAWNED_MAX_BUFFER_BYTES,
+  createTempDir, cleanup, TOOLS_PATH, SPAWNED_MAX_BUFFER_BYTES,
 } = require('./helpers.cjs');
 const { runInProcessSync } = require('../gsd-core/bin/lib/in-process-cli.cjs');
-const { runGit } = require('./helpers/process-seam.cjs');
+const { createFossilProject, cleanupFossilProject, commitFiles, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
 const { isolatedEnv } = require('./helpers/isolated-env.cjs');
 const { runNode, OUTCOME } = require('./helpers/process-seam.cjs');
 const { GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
@@ -279,10 +280,10 @@ test('output overflows at the same size in-process as spawned (#6333)', () => {
   assert.deepEqual(overflows(SPAWNED_MAX_BUFFER_BYTES + 1), { spawned: true, inProcess: true });
 });
 
-// A command that reads git and writes a file. It finished asynchronously
+// A command that reads the Fossil checkout and writes a file. It finished asynchronously
 // until #6333, and a synchronous call that was refused after the write and
 // then spawned ran it twice: the second run found nothing left to restore.
-test('uat.complete-session restores once, in-process as spawned (#6333)', (t) => {
+test('uat.complete-session restores once, in-process as spawned (#6333)', { skip: skipUnless('fossil') }, (t) => {
   const committed = [
     '---', 'status: complete', 'phase: 01-foo', 'updated: 2026-01-01T00:00:00Z', '---', '',
     '## Current Test', '', '[testing complete]', '', '## Tests', '', '### 1. One', 'expected: it works', 'result: pass', '',
@@ -291,20 +292,17 @@ test('uat.complete-session restores once, in-process as spawned (#6333)', (t) =>
   const argv = ['query', 'uat.complete-session', '.planning/phases/01-foo/01-UAT.md'];
 
   function run(call) {
-    const dir = canonical(createTempGitProject());
-    t.after(() => cleanup(dir));
+    const fx = createFossilProject({ prefix: 'gsd-parity-uat-' });
+    t.after(() => cleanupFossilProject(fx));
+    const dir = canonical(fx.dir);
     const file = path.join(dir, '.planning', 'phases', '01-foo', '01-UAT.md');
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, committed);
-    for (const args of [['add', '-A'], ['commit', '-q', '-m', 'seed']]) {
-      assert.equal(runGit(args, { cwd: dir }).exitCode, 0);
-    }
+    commitFiles(fx, 'seed', { '.planning/phases/01-foo/01-UAT.md': committed });
     fs.writeFileSync(file, reopened);
-    const result = call(dir);
+    const result = withFossilEnv(fx, () => call(dir));
     return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr, file: fs.readFileSync(file, 'utf8') };
   }
 
-  const spawned = run((dir) => runNode([TOOLS_PATH, ...argv], { cwd: dir, timeoutMs: GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS }));
+  const spawned = run((dir) => runNode([TOOLS_PATH, ...argv], { cwd: dir, env: { ...process.env }, timeoutMs: GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS }));
   const inProcess = run((dir) => runCliSync({ argv, cwd: dir }));
 
   assert.deepEqual(inProcess, spawned);

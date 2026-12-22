@@ -10,20 +10,21 @@ This guide exempts that one file and keeps every other secret file blocked.
 
 ## Before you start
 
-- The file must be **committed** in git. The guard checks `HEAD`, not your working tree
-  or the index: an untracked, staged-only or ignored file is never exempted. That is
+- The file must be **committed** to the Fossil repository, in the version your checkout is on.
+  The guard reads the checkout database, not your working files: an unmanaged file, one only
+  scheduled with `fossil add`, or an ignored file is never exempted. That is
   what keeps a real secret from being unlocked by an edit to the project config.
 - The file must be a regular file. A symlink, committed or not, is never exempted.
 - You need a GSD project (`.planning/config.json` at the repository root).
-- This is a guardrail, not a sandbox. The guard vouches for the path, not for working-tree bytes that differ from `HEAD`, and an agent with Bash can rewrite local repository state (force-add and commit, `update-ref`) to make a file count as committed. A file inside a submodule cannot be exempted: the submodule's `.git` file is not followed.
+- This is a guardrail, not a sandbox. The guard vouches for the path, not for working-file bytes that differ from the checked-out version, and an agent with Bash can change local repository state (`fossil add --force` and commit) to make a file count as committed.
 
 ## Steps
 
 1. Commit the template if it is not committed yet:
 
    ```sh
-   git add .env.production
-   git commit -m "chore: track the production env template"
+   fossil add .env.production
+   fossil commit -m "chore: track the production env template" .env.production
    ```
 
 2. List it in the project config, as a path relative to the project root:
@@ -60,15 +61,13 @@ Bash also honors an exemption only when every command in the line is one of `cat
 
 | Situation | Why | What to do |
 |---|---|---|
-| Not committed, or only staged | the guard checks `HEAD` | commit the file |
+| Not committed, or only scheduled with `fossil add` | the guard checks the checked-out version | commit the file |
 | Committed as a symlink, or replaced by one on disk | a symlink can point at a real secret | commit and keep a regular file |
 | Path in config does not match | matching is exact and case-sensitive (case-insensitive on Windows only) | list the path exactly as it is in the repository |
 | `config-set` changed a workstream config | the guard reads only the root `.planning/config.json` | set the key in the root config |
-| Not a git repository | the guard cannot confirm the file is committed | run inside the repository |
-| The repository is SHA-256, shallow/partial and missing the object, or its objects live only in alternates | the guard reads git's own files and cannot confirm the file | run in a normal clone |
+| Not a Fossil checkout, or its checkout database (`.fslckout` / `_FOSSIL_`) is unreadable | the guard cannot confirm the file is committed | run inside the checkout |
 | Bash with a relative name | see above | use the absolute path, or the Read tool |
 | Bash line that also runs a command outside the read-only list | any other command withdraws the exemption for the line | run the read alone, or use the Read tool |
-| File inside a submodule | the submodule's `.git` file is not followed | not supported |
 
 ## Removing an exemption
 

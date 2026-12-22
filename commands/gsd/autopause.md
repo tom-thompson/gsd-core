@@ -25,7 +25,7 @@ Operate the opt-in autopause capability (Claude Code only; `autopause.enabled`, 
 
 ```bash
 # fence=autopause-run
-AP_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
+AP_ROOT=$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)
 AP_HOOK=""
 AP_HOME_HOOKS="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/hooks"
 if [ -f "$AP_HOME_HOOKS/gsd-pause-hook.js" ]; then

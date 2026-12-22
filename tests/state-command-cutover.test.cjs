@@ -179,7 +179,7 @@ describe('HOST_COMMAND_ROUTERS registry', async () => {
       'agent-skills', 'skill-manifest', 'history-digest', 'phases',
       'assumption-delta', 'requirements', 'gap-analysis', 'milestone', 'progress',
       'uat', 'stats', 'todo', 'scaffold', 'loop', 'phase-plan-index',
-      'state-snapshot', 'summary-extract', 'websearch', 'workstream', 'worktree',
+      'state-snapshot', 'summary-extract', 'websearch', 'workstream', 'checkout',
       'docs-init', 'learnings', 'teams-status', 'detect-custom-files',
       'from-gsd2', 'prompt-budget', 'update-context', 'classify-confidence',
       'package-legitimacy', 'effort', 'user-story', 'drift-guard',

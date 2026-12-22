@@ -1175,10 +1175,10 @@ describe('the shipped contracts hold on the real files, and fail when a contract
       (text) => text.split('\n').map((line) => (/^tools:/.test(line) ? line.split('mcp__plugin_context7_context7__*').join('') : line)).join('\n'),
       'context7-plugin-grant-parity', /grants mcp__context7__\* but not mcp__plugin_context7_context7__\*/],
     // execute-phase-branch-base-ahead-warning
-    ['the rev-list --count check gone from execute-phase (#2639)', 'gsd-core/workflows/execute-phase.md',
-      erase(/rev-list[^\n]{0,500}--count[^\n]{0,500}DEFAULT_BRANCH/gi), 'execute-phase-branch-base-ahead-warning', /must check if local \$DEFAULT_BRANCH is ahead of origin/],
-    ['the ahead/unpushed warning gone from execute-phase (#2639)', 'gsd-core/workflows/execute-phase.md',
-      erase(/ahead[^\n]{0,500}origin[^\n]{0,500}DEFAULT_BRANCH|unpushed/gi), 'execute-phase-branch-base-ahead-warning', /must warn that local commits are ahead\/unpushed/],
+    ['the local-base fork gone from execute-phase (#2639)', 'gsd-core/workflows/execute-phase.md',
+      erase(/fossil branch new "\$BRANCH_NAME" "\$DEFAULT_BRANCH"/g), 'execute-phase-branch-base-ahead-warning', /must fork the phase branch off the local \$DEFAULT_BRANCH/],
+    ['the not-yet-synced note gone from execute-phase (#2639)', 'gsd-core/workflows/execute-phase.md',
+      erase(/not yet synced/gi), 'execute-phase-branch-base-ahead-warning', /must state that check-ins not yet synced/],
     // verifier-mvp-section
     ['the MVP Mode Verification section gone from the verifier', VERIFIER, erase(/mvp[ -]mode verification/gi), 'verifier-mvp-section', /must define an MVP Mode Verification section/],
     ['verify-mvp-mode.md no longer referenced by the verifier', VERIFIER, erase(/verify-mvp-mode\.md/gi), 'verifier-mvp-section', /must reference verify-mvp-mode\.md/],
@@ -1381,8 +1381,12 @@ describe('the shipped contracts hold on the real files, and fail when a contract
       });
     }
   };
-  gapCases('rev-list and --count', 'gsd-core/workflows/execute-phase.md', 'execute-phase-branch-base-ahead-warning',
-    (text, gap) => `${text.replace(/rev-list[^\n]{0,500}--count[^\n]{0,500}DEFAULT_BRANCH/gi, '')}\nrev-list${'x'.repeat(gap)}--count DEFAULT_BRANCH\n`, 500, /must check if local \$DEFAULT_BRANCH is ahead/);
+  // #2639: both gaps of #2639 ... LOCAL $DEFAULT_BRANCH ... not yet synced.
+  const withoutSyncNote = (text) => text.replace(/#2639[^\n]{0,500}LOCAL \$DEFAULT_BRANCH[^\n]{0,500}not yet synced/gi, '');
+  gapCases('#2639 and LOCAL $DEFAULT_BRANCH', 'gsd-core/workflows/execute-phase.md', 'execute-phase-branch-base-ahead-warning',
+    (text, gap) => `${withoutSyncNote(text)}\n#2639${'x'.repeat(gap)}LOCAL $DEFAULT_BRANCH not yet synced\n`, 500, /must state that check-ins not yet synced/);
+  gapCases('LOCAL $DEFAULT_BRANCH and not yet synced', 'gsd-core/workflows/execute-phase.md', 'execute-phase-branch-base-ahead-warning',
+    (text, gap) => `${withoutSyncNote(text)}\n#2639 LOCAL $DEFAULT_BRANCH${'y'.repeat(gap)}not yet synced\n`, 500, /must state that check-ins not yet synced/);
   gapCases('"recorded verdict" and "is not a reason to omit"', VERIFIER, 'verifier-harvest-recorded-verdict',
     (text, gap) => text.replace(/recorded verdict[^\n]{0,500}is not a reason to omit/gi, `recorded verdict${'x'.repeat(gap)}is not a reason to omit`), 500, /must not be a reason to omit the check/);
   gapCases('<expected> and "unmodified"', VERIFIER, 'verifier-harvest-recorded-verdict',
@@ -1407,15 +1411,6 @@ describe('the shipped contracts hold on the real files, and fail when a contract
     });
   }
 
-  // The other gap of rev-list ... --count ... DEFAULT_BRANCH, and both gaps of the ahead ... origin ... DEFAULT_BRANCH alternative
-  // (with its `unpushed` alternative removed, so only the ahead pattern can satisfy the warning assertion).
-  gapCases('--count and DEFAULT_BRANCH', 'gsd-core/workflows/execute-phase.md', 'execute-phase-branch-base-ahead-warning',
-    (text, gap) => `${text.replace(/rev-list[^\n]{0,500}--count[^\n]{0,500}DEFAULT_BRANCH/gi, '')}\nrev-list x--count${'y'.repeat(gap)}DEFAULT_BRANCH\n`, 500, /must check if local \$DEFAULT_BRANCH is ahead/);
-  const withoutUnpushed = (text) => text.replace(/unpushed/gi, 'unp').replace(/ahead[^\n]{0,500}origin[^\n]{0,500}DEFAULT_BRANCH/gi, '');
-  gapCases('ahead and origin', 'gsd-core/workflows/execute-phase.md', 'execute-phase-branch-base-ahead-warning',
-    (text, gap) => `${withoutUnpushed(text)}\nrev-list x--count y DEFAULT_BRANCH\nahead${'x'.repeat(gap)}origin y DEFAULT_BRANCH\n`, 500, /must warn that local commits are ahead\/unpushed/);
-  gapCases('origin and DEFAULT_BRANCH (ahead pattern)', 'gsd-core/workflows/execute-phase.md', 'execute-phase-branch-base-ahead-warning',
-    (text, gap) => `${withoutUnpushed(text)}\nrev-list x--count y DEFAULT_BRANCH\nahead x origin${'y'.repeat(gap)}DEFAULT_BRANCH\n`, 500, /must warn that local commits are ahead\/unpushed/);
 
   // Each of the four whitespace gaps of "not a standalone accuracy guarantee" is bounded at 20.
   for (const slot of [1, 2, 3, 4]) {

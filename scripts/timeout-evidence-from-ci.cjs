@@ -77,7 +77,6 @@ const HARNESS_ONLY = new Set(['SCAN_USAGE_ERROR_TIMEOUT_MS', 'MALFORMED_INPUT_HO
 const HISTORICAL_VALUES = { LOOP_HOOK_POINT_CLI_TIMEOUT_MS: [60000], GSD_TOOLS_CLI_MODERATE_TIMEOUT_MS: [30000] };
 
 const EXCLUSION_KINDS = ['UNDER_TEST', 'EXEMPT'];
-const GIT_OR_THROW = 'tests/helpers/git-fixture.cjs gitOrThrow forwards options.timeoutMs to runGit (process seam)';
 
 /**
  * Sites the callee resolver cannot classify, resolved by reading the source. An entry applies to
@@ -95,13 +94,7 @@ const GIT_OR_THROW = 'tests/helpers/git-fixture.cjs gitOrThrow forwards options.
  * that property (e.g. `stdio`), so one deliberate site does not swallow its file's other sites.
  */
 const MANUAL_RESOLUTIONS = [
-  { file: 'tests/commit-docs-bypass.test.cjs', callee: 'gitOrThrow', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: GIT_OR_THROW },
-  { file: 'tests/gsd-statusline.test.cjs', callee: 'gitOrThrow', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: GIT_OR_THROW },
-  { file: 'tests/worktree-cleanup.test.cjs', callee: 'gitOrThrow', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: GIT_OR_THROW },
   { file: 'tests/fixtures/index.cjs', callee: '(not-direct-arg) var=gitOpts', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: 'gitOpts variable is passed to gitOrThrow' },
-  { file: 'tests/gsd-agent-isolation-guard.test.cjs', callee: '(not-direct-arg) var=gitOpts', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: 'gitOpts variable is passed to gitOrThrow' },
-  { file: 'tests/state.test.cjs', callee: '(not-direct-arg) var=gitOpts', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: 'gitOpts variable is passed to gitOrThrow' },
-  { file: 'tests/verification-status.test.cjs', callee: '(not-direct-arg) var=gitOpts', cls: 'SEAM', resolvedCallee: 'gitOrThrow', note: 'gitOpts variable is passed to gitOrThrow' },
   { file: 'tests/hooks-crash-policy.test.cjs', callee: '(not-direct-arg)', cls: 'SEAM', resolvedCallee: 'runHookSeam', note: 'default parameter of runHook, forwarded as opts.timeoutMs to runHookSeam' },
   { file: 'tests/code-review-fix-pipeline-regression.test.cjs', callee: '(not-direct-arg) var=T6_GIT_OPTS', cls: 'SEAM', resolvedCallee: 'gitOrThrow|runGit', note: 'T6_GIT_OPTS is passed to gitOrThrow and runGit' },
   { file: 'tests/install-regressions.test.cjs', callee: '(not-direct-arg) var=runOpts', cls: 'SEAM', resolvedCallee: 'runNode', note: 'runOpts is passed to runNode' },

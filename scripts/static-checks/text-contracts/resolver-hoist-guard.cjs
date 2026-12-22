@@ -19,7 +19,7 @@ const SAFE_READ = /^gsd-core\/workflows\/(?:[A-Za-z0-9._-]{1,100}\/){0,6}[A-Za-z
 // The resolver invocation each atom's fact is hoisted FROM: a step file gated on the atom must never contain it.
 const ATOM_FORBIDDEN_RESOLVER_SUBSTRINGS = {
   'state:fallow-enabled': ['code_quality.fallow.enabled'],
-  'state:git-create-tag': ['git.create_tag'],
+  'state:git-create-tag': ['vcs.create_tag'],
   'state:chunked-mode': ['workflow.plan_chunked'],
   'state:worktrees-enabled': ['workflow.use_worktrees'],
   'state:reviewer-instances-configured': ['review.reviewer_instances'],

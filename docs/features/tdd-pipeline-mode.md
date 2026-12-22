@@ -26,7 +26,7 @@ dispatch, so running the gates on different models means two dispatches. When th
 differ, `execute-phase` (`gsd-core/workflows/execute-phase/steps/tdd-gate-split-dispatch.md`) dispatches the
 executor for the RED gate only, checks that the RED commit exists, then dispatches it again for GREEN
 and REFACTOR. The second dispatch writes `SUMMARY.md`. A split plan runs in the orchestrator's own
-tree rather than a worktree, because a worktree is removed when its executor returns and GREEN must
+checkout rather than a separate executor checkout, because an executor checkout is removed when its executor returns and GREEN must
 start from the RED commit. Effort is not switched per gate; per-gate effort needs an amendment to
 ADR-443 first. See [Configuration](../CONFIGURATION.md#tdd-gate-models-executortdd-red-executortdd-green-refactor).
 
@@ -73,7 +73,7 @@ two together): `*.test.*`, `*.spec.*`, `tests/` or `test/` and `__tests__/` dire
 `*_test.go`, `test_*.py`, `*_test.py`, `*_test.exs`, `*_spec.rb` and `*_test.rb`. The gate also
 matches a nested twin of each root-anchored entry (`tests/`, `__tests__/`, `test_*.py`), as the
 router does (#5181). Letter case is ignored on both sides: the router folds case itself and the
-gate passes the list behind git's `:(icase)` pathspec magic, so a RED commit made only of
+gate passes the list behind the `:(icase)` pathspec magic (git's syntax, which `check evaluation-scope` evaluates itself over Fossil's changed-file lists), so a RED commit made only of
 `Tests/foo.rs` or `Foo.TEST.js` is found (#5766).
 
 The upstream parsers (`tap-parser` and `saxes`) ship as reproducible bundles,

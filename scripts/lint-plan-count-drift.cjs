@@ -150,7 +150,7 @@ const CORE_UTILS_EXEMPT_FUNCTIONS = new Set([
 //     (`- [ ] 01-01-PLAN.md — …`), not a filesystem directory listing — it
 //     can never diverge from scanPhasePlans's file-existence rule because it
 //     never tests file existence at all.
-//   - worktree-safety.cts defaultFindSummaryFiles: a recursive walk of the
+//   - checkout-safety.cts defaultFindSummaryFiles: a recursive walk of the
 //     ENTIRE `.planning/` tree (not a single phase directory) for a
 //     pre-merge rescue of any `*SUMMARY.md` artifact, deliberately mirroring
 //     the shell fallback's own `find … -name "*SUMMARY.md"` glob (quick.md,
@@ -172,7 +172,7 @@ const FUNCTION_SCOPED_EXEMPTIONS = new Map([
   [path.join('src', 'gsd2-import.cts'), new Set(['readTasksDir'])],
   [path.join('src', 'estimate-cli.cts'), new Set(['collectCalibrationSamples'])],
   [path.join('src', 'roadmap.cts'), new Set(['cmdRoadmapAnnotateDependencies'])],
-  [path.join('src', 'worktree-safety.cts'), new Set(['defaultFindSummaryFiles'])],
+  [path.join('src', 'checkout-safety.cts'), new Set(['defaultFindSummaryFiles'])],
   [path.join('src', 'planning-snapshot.cts'), new Set(['buildPerPhasePlanScanFields'])],
 ]);
 

@@ -8,7 +8,8 @@
 // proceeds. The warning nudges Claude to use /gsd:quick or /gsd:fast instead
 // of making direct edits that bypass state tracking.
 //
-// ONE hard block lives here: `git add -f` on an agent/worktree-agent branch
+// ONE hard block lives here: `fossil add --force` (or `--ignore`, which
+// overrides the ignore-glob) inside a GSD executor checkout
 // (WORKTREE_AGENT_FORCE_ADD_FORBIDDEN) — and that block leg fails CLOSED on
 // internal error (#3504): when the guard is enabled and the blocking context
 // holds, a thrown error exits 2 (block), not 0. The advisory legs keep the
@@ -19,16 +20,14 @@
 
 const fs = require('fs');
 const path = require('path');
-const { spawnSync } = require('child_process');
-const { tokenize, skipToSubcommand } = require('./lib/git-cmd.js');
+const { tokenize, skipToSubcommand, resolveFossilCommand, chdirArgument } = require('./lib/vcs-cmd.js');
 const { HOOK_ON_CRASH, allow, deny, crash } = require('./lib/hook-exit.js');
 const { readConfigFileBounded, projectConfigPath } = require('./lib/config-read.js');
-const { reportIfUndetermined, gitEnv, BLOCKING_GUARD_PROBE_TIMEOUT_MS } = require('./lib/git-probe.js');
 const { normalizeShellToolPayload } = require('./lib/shell-tool-command.js');
 
 // This guard is almost entirely advisory (fail open — a broken advisory must
-// never wedge every tool call), with ONE hard block (#3504 force-add-on-
-// agent-branch) that fails CLOSED on internal error instead. That split is
+// never wedge every tool call), with ONE hard block (#3504 force-add-in-
+// executor-checkout) that fails CLOSED on internal error instead. That split is
 // re-derived dynamically inside the outer catch (failClosedBlockContext), not
 // a fixed per-hook policy, so ON_CRASH names only the FINAL, unconditional
 // fallback reached when the fail-closed context does not apply — i.e. the
@@ -36,19 +35,25 @@ const { normalizeShellToolPayload } = require('./lib/shell-tool-command.js');
 // explicitly rather than inheriting a default (#3911).
 const ON_CRASH = HOOK_ON_CRASH.ALLOW;
 
-function forceGitAddCwds(command, defaultCwd) {
-  // #6242: split glued operators too (`echo hi;git add -f x`, `a&&git add -f x`), else the
+// Options of `fossil add` / `fossil addremove` that put ignored files under
+// version control: `-f|--force` adds an explicitly named file that matches the
+// ignore-glob without the confirmation prompt (which reads EOF and skips the
+// file when stdin is closed, as it is for an agent), and `--ignore CSG`
+// replaces the ignore-glob for the call. Either one defeats the executor
+// contract of leaving ignored files untracked.
+function isForceAddOption(tok) {
+  return tok === '-f' || tok === '--force' || tok === '--ignore' || tok.startsWith('--ignore=');
+}
+
+function forceAddCwds(command, defaultCwd) {
+  // #6242: split glued operators too (`echo hi;fossil add -f x`, `a&&fossil add -f x`), else the
   // statement after a separator that touches a word is never examined.
   const tokens = tokenize(command || '', { splitOperators: true });
   const separators = new Set(['&&', '||', ';', '|', '&']);
   const cwdList = [];
-  // #3504: per-segment walk driven by git-cmd.js's canonical skipToSubcommand.
-  // The previous inline walk knew six global flags and silently missed the
-  // rest — `git -c core.hooksPath=/tmp/x add -f x`, `git --no-optional-locks
-  // add -f x`, `--literal-pathspecs`, `--namespace=…` and friends all fell
-  // through to a silent exit 0, a no-crash bypass the fail-closed catch is
-  // structurally blind to (it only fires on throws). Sharing the classifier
-  // makes the block's flag knowledge exactly the classifier's.
+  // #3504: per-segment walk driven by vcs-cmd.js's canonical skipToSubcommand,
+  // so the block's knowledge of fossil's global options (`--user`, `--chdir`,
+  // `-q`, ...) and of command prefixes/aliases is exactly the classifier's.
   const segments = [];
   let start = 0;
   for (let i = 0; i <= tokens.length; i++) {
@@ -59,24 +64,19 @@ function forceGitAddCwds(command, defaultCwd) {
   }
   for (const seg of segments) {
     const subIdx = skipToSubcommand(seg);
-    if (subIdx === -1 || subIdx >= seg.length || seg[subIdx] !== 'add') continue;
+    if (subIdx === -1 || subIdx >= seg.length) continue;
+    const cmd = resolveFossilCommand(seg[subIdx]);
+    if (cmd !== 'add' && cmd !== 'addremove') continue;
 
-    // Resolve a `-C <dir>` (separate-arg form) preceding the subcommand so
-    // the branch is probed at the repository the add targets.
-    let gitCwd = defaultCwd;
-    for (let k = 0; k < subIdx; ) {
-      if (seg[k] === '-C' && k + 1 < subIdx) {
-        gitCwd = path.resolve(gitCwd, seg[k + 1]);
-        k += 2;
-        continue;
-      }
-      k++;
-    }
+    // Fossil honors `--chdir DIR` anywhere on the line, so the add targets
+    // the checkout there; resolve it so that checkout is the one examined.
+    const chdir = chdirArgument(seg);
+    const fossilCwd = chdir ? path.resolve(defaultCwd, chdir) : defaultCwd;
 
     for (let k = subIdx + 1; k < seg.length; k++) {
       if (seg[k] === '--') break;
-      if (seg[k] === '--force' || seg[k] === '-f' || /^-[A-Za-z]*f[A-Za-z]*$/.test(seg[k])) {
-        cwdList.push(gitCwd);
+      if (isForceAddOption(seg[k])) {
+        cwdList.push(fossilCwd);
         break;
       }
     }
@@ -84,36 +84,45 @@ function forceGitAddCwds(command, defaultCwd) {
   return cwdList;
 }
 
-function currentBranch(cwd) {
-  const result = spawnSync('git', ['branch', '--show-current'], { // allow-index-refresh: reads HEAD only, never opens the index
-    cwd,
-    env: gitEnv(),
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    windowsHide: true,
-    // #3504: bounded — this ran unbounded before, an indefinite hang under a
-    // wedged git would hang every PreToolUse call. The probe gets the shared
-    // blocking-guard budget (hooks/lib/git-probe.js, #5180), well inside the
-    // 120s host budget this guard is registered with (#3981); a timeout
-    // returns '' (branch unknown), which both the block decision and the
-    // fail-closed re-check treat as "cannot establish agent branch".
-    timeout: BLOCKING_GUARD_PROBE_TIMEOUT_MS,
-    killSignal: 'SIGTERM',
-  });
-  // #3911: a timeout/spawn-failure here previously degraded to '' exactly
-  // like a clean "not on a branch" answer — indistinguishable from the
-  // caller's point of view. reportIfUndetermined is a no-op on a genuine
-  // negative and only emits a diagnostic when the probe itself could not
-  // run; the '' fallback (and therefore this hook's exit code) is unchanged.
-  reportIfUndetermined('gsd-workflow-guard', 'git branch --show-current', result);
-  if (result.status !== 0) return '';
-  return result.stdout.trim();
+// gsd-core/bin/lib/vcs.cjs, or null when the build artifact is absent (#3582).
+// Loaded on first use: the advisory legs never need it.
+let vcsModule;
+function loadVcs() {
+  if (vcsModule !== undefined) return vcsModule;
+  try {
+    const { ensureRuntimeBuild } = require('../gsd-core/bin/ensure-runtime-build.cjs');
+    ensureRuntimeBuild();
+  } catch {
+    // not buildable here: the require below decides
+  }
+  try {
+    vcsModule = require('../gsd-core/bin/lib/vcs.cjs');
+  } catch {
+    vcsModule = null;
+  }
+  return vcsModule;
 }
 
-// Agent-branch predicate, shared by the happy-path detector and the fail-closed
-// re-check so the block's scope cannot drift between the two paths (#3504).
-function isAgentBranch(branch) {
-  return /^(worktree-)?agent-/.test(branch);
+// Executor-checkout predicate, shared by the happy-path detector and the
+// fail-closed re-check so the block's scope cannot drift between the two paths
+// (#3504). A GSD executor checkout holds the `.gsd-checkout.json` marker at its
+// root naming the main checkout; it is read from disk with no process started,
+// so there is no probe to time out. When the vcs library is absent the answer
+// is "cannot establish" (false) with a stderr note (#3911): the same posture
+// the git-era guard took when its branch probe could not run.
+function isExecutorCheckout(cwd) {
+  const vcs = loadVcs();
+  if (!vcs) {
+    try {
+      process.stderr.write('gsd-workflow-guard: could not load gsd-core/bin/lib/vcs.cjs — cannot tell whether ' +
+        `'${cwd}' is a GSD executor checkout, so the force-add block does not apply to this call (#3911).\n`);
+    } catch { /* stderr closed */ }
+    return false;
+  }
+  const root = vcs.findCheckoutRoot(cwd);
+  if (root === null) return false;
+  const marker = vcs.readCheckoutMarker(root);
+  return marker !== null && path.resolve(marker.main) !== path.resolve(root);
 }
 
 // Typed cwd read, shared by both paths for the same reason: a non-string cwd
@@ -130,8 +139,8 @@ function payloadCwd(data) {
 function emitForceAddBlock(origin) {
   const failClosed = origin === 'fail-closed';
   const reason = failClosed
-    ? 'workflow guard internal error on an agent branch - failing closed. The command was NOT analyzed and was NOT confirmed to be a force-add. Retry the call or inspect the guard.'
-    : 'agent/worktree-agent branches must not run git add -f or git add --force. Respect the SDK skipped_gitignored/skipped_commit_docs_false contract and leave gitignored files untracked.';
+    ? 'workflow guard internal error in a GSD executor checkout - failing closed. The command was NOT analyzed and was NOT confirmed to be a force-add. Retry the call or inspect the guard.'
+    : 'GSD executor checkouts must not run fossil add --force or --ignore. Respect the SDK skipped_gitignored/skipped_commit_docs_false contract and leave ignored files unmanaged.';
   const output = {
     decision: 'block',
     code: 'WORKTREE_AGENT_FORCE_ADD_FORBIDDEN',
@@ -149,10 +158,10 @@ function emitForceAddBlock(origin) {
 // context of the force-add guard hold for this payload? Each stage is guarded —
 // a re-derivation that itself throws must degrade to "cannot establish" (false),
 // never take down the catch. Deliberately does NOT re-detect the force-add: the
-// error may live in the detector itself, and on an agent branch with the guard
+// error may live in the detector itself, and in an executor checkout with the guard
 // enabled, a Bash call under an internal error is conservative-correct to block.
 // Anything it cannot establish (unparseable payload, non-Bash tool, guard
-// disabled, branch not determinably agent-*) fails open, preserving the
+// disabled, cwd not determinably an executor checkout) fails open, preserving the
 // advisory legs' fail-open posture.
 function failClosedBlockContext(rawInput) {
   let data;
@@ -170,13 +179,11 @@ function failClosedBlockContext(rawInput) {
     return false;
   }
   if (!enabled) return false;
-  let branch;
   try {
-    branch = currentBranch(cwd);
+    return isExecutorCheckout(cwd);
   } catch {
     return false;
   }
-  return isAgentBranch(branch);
 }
 
 function workflowGuardEnabled(cwd) {
@@ -311,9 +318,8 @@ process.stdin.on('end', () => {
         allow(undefined);
       }
       const command = data.tool_input?.command || '';
-      for (const gitCwd of forceGitAddCwds(command, cwd)) {
-        const branch = currentBranch(gitCwd);
-        if (/^(worktree-)?agent-/.test(branch)) {
+      for (const fossilCwd of forceAddCwds(command, cwd)) {
+        if (isExecutorCheckout(fossilCwd)) {
           emitForceAddBlock();
         }
       }
@@ -349,7 +355,7 @@ process.stdin.on('end', () => {
 
     // Allow edits to common config/docs files that don't need GSD tracking
     const allowedPatterns = [
-      /\.gitignore$/,
+      /\.fossil-settings[\\/]/,
       /\.env/,
       /CLAUDE\.md$/,
       /AGENTS\.md$/,
@@ -381,9 +387,9 @@ process.stdin.on('end', () => {
     process.stdout.write(JSON.stringify(output));
   } catch {
     // #3504: split posture on internal error. The ONE hard block in this hook
-    // (force-add on agent branches) fails CLOSED — if the blocking context can
-    // be re-derived from the payload (Bash tool + guard enabled + determinably
-    // an agent branch), deny rather than silently allowing. Everything else
+    // (force-add in executor checkouts) fails CLOSED — if the blocking context
+    // can be re-derived from the payload (Bash tool + guard enabled +
+    // determinably an executor checkout), deny rather than silently allowing. Everything else
     // keeps the historical fail-open posture: a broken advisory guard must
     // never wedge the session's tool calls. ON_CRASH is declared ALLOW at
     // module top for exactly that unconditional fallback (#3911).

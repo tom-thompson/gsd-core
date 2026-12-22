@@ -114,9 +114,9 @@ const SPEC_FIELDS = {
     { key: 'workflow.cross_ai_timeout',   default: '300' },
   ],
   git: [
-    { key: 'git.base_branch',                default: 'main' },
-    { key: 'git.phase_branch_template',      default: 'gsd/phase-{phase}-{slug}' },
-    { key: 'git.milestone_branch_template',  default: 'gsd/{milestone}-{slug}' },
+    { key: 'vcs.base_branch',                default: 'main' },
+    { key: 'vcs.phase_branch_template',      default: 'gsd/phase-{phase}-{slug}' },
+    { key: 'vcs.milestone_branch_template',  default: 'gsd/{milestone}-{slug}' },
   ],
   runtime: [
     { key: 'response_language',     default: 'null' },
@@ -188,7 +188,7 @@ describe('gsd-settings-advanced — workflow structure', () => {
     'Execution Tuning',
     'Discussion Tuning',
     'Cross-AI Execution',
-    'Git Customization',
+    'Version Control (Fossil) Customization',
     'Runtime / Output',
   ];
   for (const section of requiredSections) {
@@ -278,7 +278,7 @@ describe('/gsd-settings advertises /gsd-settings-advanced', () => {
 // ─── Sibling-preservation via config-set ──────────────────────────────────────
 
 describe('gsd-settings-advanced — config merge preserves unrelated keys', () => {
-  test('setting workflow.plan_bounce_passes does not clobber model_profile or git.branching_strategy', (t) => {
+  test('setting workflow.plan_bounce_passes does not clobber model_profile or vcs.branching_strategy', (t) => {
     const tmpDir = createTempProject();
     t.after(() => cleanup(tmpDir));
 
@@ -286,7 +286,7 @@ describe('gsd-settings-advanced — config merge preserves unrelated keys', () =
     const configPath = path.join(tmpDir, '.planning', 'config.json');
     const initial = {
       model_profile: 'quality',
-      git: {
+      vcs: {
         branching_strategy: 'phase',
         phase_branch_template: 'feature/{phase}-{slug}',
       },
@@ -309,8 +309,8 @@ describe('gsd-settings-advanced — config merge preserves unrelated keys', () =
 
     const updated = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     assert.strictEqual(updated.model_profile, 'quality', 'model_profile clobbered');
-    assert.strictEqual(updated.git.branching_strategy, 'phase', 'git.branching_strategy clobbered');
-    assert.strictEqual(updated.git.phase_branch_template, 'feature/{phase}-{slug}', 'git.phase_branch_template clobbered');
+    assert.strictEqual(updated.vcs.branching_strategy, 'phase', 'vcs.branching_strategy clobbered');
+    assert.strictEqual(updated.vcs.phase_branch_template, 'feature/{phase}-{slug}', 'vcs.phase_branch_template clobbered');
     assert.strictEqual(updated.workflow.research, true, 'workflow.research clobbered');
     assert.strictEqual(updated.workflow.plan_check, false, 'workflow.plan_check clobbered');
     assert.strictEqual(updated.hooks.context_warnings, true, 'hooks.context_warnings clobbered');

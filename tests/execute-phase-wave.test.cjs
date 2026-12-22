@@ -766,8 +766,8 @@ describe('execute-phase: inter-wave worktree base re-check (#1369)', () => {
   test('workflow contains step 0.5 inter-wave base re-check section', () => {
     const content = fs.readFileSync(WAVE_GUARD_PATH, 'utf-8');
     assert.ok(
-      content.includes('0.5.') && content.includes('Inter-wave worktree base re-check'),
-      'execute-phase-wave-guard.md must have step 0.5 "Inter-wave worktree base re-check"'
+      content.includes('0.5.') && content.includes('Inter-wave checkout base re-check'),
+      'execute-phase-wave-guard.md must have step 0.5 "Inter-wave checkout base re-check"'
     );
   });
 
@@ -785,9 +785,9 @@ describe('execute-phase: inter-wave worktree base re-check (#1369)', () => {
     assert.ok(refIdx > forEachIdx, 'wave-guard @-reference must appear AFTER "For each wave:" so step 0.5 runs per-wave');
   });
 
-  test('step 0.5 runs worktree.base-check command', () => {
+  test('step 0.5 runs the checkout base-check command', () => {
     const content = fs.readFileSync(WAVE_GUARD_PATH, 'utf-8');
-    assert.ok(content.includes('worktree.base-check'), 'step 0.5 must invoke worktree.base-check');
+    assert.ok(content.includes('gsd_run checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER"'), 'step 0.5 must invoke checkout base-check with the resolved mode and the phase');
   });
 
   test('step 0.5 sets USE_WORKTREES=false when shouldDegrade is true', () => {
@@ -813,8 +813,8 @@ describe('execute-phase: inter-wave worktree base re-check (#1369)', () => {
   test('step 0.5 guards on the negotiated capability, not a runtime id', () => {
     const content = fs.readFileSync(WAVE_GUARD_PATH, 'utf-8');
     assert.ok(
-      content.includes('ISOLATION') && content.includes('harness-worktree'),
-      'step 0.5 must guard on ISOLATION = harness-worktree'
+      content.includes('[ "$ISOLATION" != "none" ]'),
+      'step 0.5 must guard on the negotiated ISOLATION (either checkout mode)'
     );
     assert.ok(
       !/\[\s*"\$RUNTIME"\s*=/.test(content),
@@ -826,9 +826,9 @@ describe('execute-phase: inter-wave worktree base re-check (#1369)', () => {
     );
   });
 
-  test('step 0.5 explains root cause: wave merges advance HEAD past origin/HEAD', () => {
+  test('step 0.5 explains root cause: executor checkouts fork from the main checkout, which must be on the default-branch tip', () => {
     const content = fs.readFileSync(WAVE_GUARD_PATH, 'utf-8');
-    assert.ok(content.includes('origin/HEAD'), 'step 0.5 must name origin/HEAD as the stale fork base');
+    assert.ok(content.includes("main checkout's current check-in") && content.includes('default-branch tip'), 'step 0.5 must name the fork point and the default-branch tip');
   });
 
   test('step 0.5 cross-references #683 for worktree.baseRef configuration', () => {
@@ -836,11 +836,11 @@ describe('execute-phase: inter-wave worktree base re-check (#1369)', () => {
     assert.ok(content.includes('#683'), 'step 0.5 must cross-reference #683');
   });
 
-  test('step 0.5 mentions worktree.baseRef:"head" as permanent fix', () => {
+  test('step 0.5 names the recovery: merge into the default branch and update the main checkout to it', () => {
     const content = fs.readFileSync(WAVE_GUARD_PATH, 'utf-8');
     assert.ok(
-      content.includes('worktree.baseRef') && content.includes('head'),
-      'step 0.5 must mention worktree.baseRef:"head"'
+      content.includes('gsd_run vcs update trunk'),
+      'step 0.5 must name `gsd_run vcs update trunk` as the way back to parallel checkouts'
     );
   });
 });
@@ -866,9 +866,9 @@ describe('execute-phase: between-wave manifest reset (#1369, #3384)', () => {
     );
   });
 
-  test('step 7c unsets WAVE_WORKTREE_MANIFEST between waves', () => {
+  test('step 7c unsets WAVE_CHECKOUT_MANIFEST between waves', () => {
     const content = fs.readFileSync(BETWEEN_WAVE_PATH, 'utf-8');
-    assert.ok(content.includes('unset WAVE_WORKTREE_MANIFEST'), 'step 7c must unset WAVE_WORKTREE_MANIFEST');
+    assert.ok(content.includes('unset WAVE_CHECKOUT_MANIFEST'), 'step 7c must unset WAVE_CHECKOUT_MANIFEST');
   });
 
   test('step 7c references #1369 and #3384 for traceability', () => {
@@ -885,8 +885,9 @@ describe('execute-phase: between-wave manifest reset (#1369, #3384)', () => {
     // already in place needs no re-write between waves, and one deliberately
     // absent must not be re-imposed. The between-wave re-check threads --mode.
     const content = fs.readFileSync(BETWEEN_WAVE_PATH, 'utf-8');
-    assert.ok(content.includes('worktree.base-check --mode "$ISOLATION"'),
-      'step 7c must thread the isolation mode through the base-check');
+    // The re-check threads the resolved mode and the phase, so it compares against the phase's merge target.
+    assert.ok(content.includes('checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER"'),
+      'step 7c must run the checkout base-check');
     assert.ok(!content.includes('worktree.set-baseref'),
       'step 7c must not re-assert set-baseref — a re-write between waves changes nothing (#3659/#4588)');
   });
@@ -910,8 +911,8 @@ describe('execute-phase: between-wave manifest reset (#1369, #3384)', () => {
   test('step 7c guards on the negotiated capability, not a runtime id', () => {
     const content = fs.readFileSync(BETWEEN_WAVE_PATH, 'utf-8');
     assert.ok(
-      content.includes('ISOLATION') && content.includes('harness-worktree'),
-      'step 7c must guard on ISOLATION = harness-worktree'
+      content.includes('[ "$ISOLATION" != "none" ]'),
+      'step 7c must guard on the negotiated ISOLATION (either checkout mode)'
     );
     assert.ok(
       !/\[\s*"\$RUNTIME"\s*=/.test(content),
@@ -1376,7 +1377,9 @@ describe('execute-phase: stall surveillance must not steer a working executor (#
 // real `requirements ready-ids` / `mark-complete` / `commit`, with only `jq` replaced (the Tester Image has none).
 {
 const { spawnSync: spawnPostWave } = require('node:child_process');
-const { createTempGitProject: postWaveProject, cleanup: postWaveCleanup, TOOLS_PATH: POST_WAVE_TOOLS } = require('./helpers.cjs');
+const { TOOLS_PATH: POST_WAVE_TOOLS } = require('./helpers.cjs');
+const { createFossilRepo: postWaveRepo, cleanupFossilRepo: postWaveCleanup, fossilOrThrow: postWaveFossil } = require('./helpers/fossil-repo.cjs');
+const { skipUnless: postWaveSkipUnless } = require('./helpers/bash-probe.cjs');
 const { HOOK_FANOUT_TIMEOUT_MS: POST_WAVE_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { splitLines: postWaveSplitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
 
@@ -1411,9 +1414,19 @@ const POST_WAVE_LAYOUTS = {
   },
 };
 
+// A real Fossil project. The fence's gsd_run calls and fossil commands inherit FOSSIL_HOME/FOSSIL_USER
+// from process.env, set for the fixture's lifetime (the tests in this file run one at a time).
 function waveFixture(t, { summaries, layout = 'root' }) {
-  const proj = postWaveProject();
-  t.after(() => postWaveCleanup(proj));
+  const fx = postWaveRepo({ prefix: 'gsd-6102-' });
+  const saved = { home: process.env.FOSSIL_HOME, user: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fx.home;
+  process.env.FOSSIL_USER = fx.user;
+  t.after(() => {
+    if (saved.home === undefined) delete process.env.FOSSIL_HOME; else process.env.FOSSIL_HOME = saved.home;
+    if (saved.user === undefined) delete process.env.FOSSIL_USER; else process.env.FOSSIL_USER = saved.user;
+    postWaveCleanup(fx);
+  });
+  const proj = fx.main;
   const phaseDir = path.join(proj, '.planning', 'phases', '01-alpha');
   fs.mkdirSync(path.join(phaseDir, 'plans'), { recursive: true });
   const { one, two } = POST_WAVE_LAYOUTS[layout];
@@ -1428,14 +1441,12 @@ function waveFixture(t, { summaries, layout = 'root' }) {
   ].join('\n'));
   fs.writeFileSync(path.join(proj, '.planning', 'ROADMAP.md'), '# Roadmap\n\n### Phase 1: Alpha\n\n**Goal**: g\n');
   fs.writeFileSync(path.join(proj, '.planning', 'config.json'), '{}');
-  gitInProject(proj, ['add', '-A']);
-  gitInProject(proj, ['commit', '-q', '-m', 'seed']);
-  return { proj, phaseDir };
+  postWaveFossil(fx, ['add', '--dotfiles', '.planning']);
+  postWaveFossil(fx, ['commit', '-m', 'seed', '--no-warnings']);
+  return { proj, phaseDir, fx };
 }
-function gitInProject(proj, args) {
-  const r = spawnPostWave('git', args, { cwd: proj, encoding: 'utf8', timeout: POST_WAVE_TIMEOUT_MS });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
-  return r.stdout;
+function lastComment(fx) {
+  return postWaveFossil(fx, ['timeline', '-n', '1', '-t', 'ci', '-F', '%c']).split(/\r?\n/)[0].trim();
 }
 
 function runFence(proj, phaseDir, testExit, wavePlanIds = '01-01 01-02') {
@@ -1453,14 +1464,14 @@ function runFence(proj, phaseDir, testExit, wavePlanIds = '01-01 01-02') {
   return (id) => new RegExp(`- \\[x\\] \\*\\*${id}\\*\\*`).test(text);
 }
 
-describe('#6102: the orchestrator marks shared requirements complete once the wave has merged', () => {
+describe('#6102: the orchestrator marks shared requirements complete once the wave has merged', { skip: postWaveSkipUnless('fossil') }, () => {
   test('two plans declaring the same ID, both summarized: the shared ID and the single-plan ID are marked and committed', (t) => {
-    const { proj, phaseDir } = waveFixture(t, { summaries: ['01', '02'] });
+    const { proj, phaseDir, fx } = waveFixture(t, { summaries: ['01', '02'] });
     const marked = runFence(proj, phaseDir, 0);
     assert.equal(marked('REQ-01'), true, 'the shared ID is complete');
     assert.equal(marked('REQ-02'), true, 'the single-plan ID is complete');
-    assert.match(gitInProject(proj, ['log', '-1', '--format=%s']), /mark shared requirements complete after wave 1/);
-    assert.equal(gitInProject(proj, ['status', '--porcelain', '--', '.planning/REQUIREMENTS.md']).trim(), '', 'the marked file is committed');
+    assert.match(lastComment(fx), /mark shared requirements complete after wave 1/);
+    assert.equal(postWaveFossil(fx, ['changes', '.planning/REQUIREMENTS.md']), '', 'the marked file is committed');
   });
 
   test('an ID with a declaring plan that has no summary is not marked; the ready ID still is', (t) => {
@@ -1487,10 +1498,10 @@ describe('#6102: the orchestrator marks shared requirements complete once the wa
 
   test('nothing is marked when the post-merge tests failed or timed out', (t) => {
     for (const testExit of [1, 124]) {
-      const { proj, phaseDir } = waveFixture(t, { summaries: ['01', '02'] });
+      const { proj, phaseDir, fx } = waveFixture(t, { summaries: ['01', '02'] });
       const marked = runFence(proj, phaseDir, testExit);
       assert.equal(marked('REQ-01') || marked('REQ-02'), false, `TEST_EXIT=${testExit}`);
-      assert.equal(gitInProject(proj, ['log', '-1', '--format=%s']).trim(), 'seed', 'no commit either');
+      assert.equal(lastComment(fx), 'seed', 'no commit either');
     }
   });
 
@@ -1524,12 +1535,14 @@ describe('#6102: the orchestrator marks shared requirements complete once the wa
 // depends on the clock.
 {
 const { spawnSync: spawnStall } = require('node:child_process');
-const { createTempGitProject: stallProject, cleanup: stallCleanup, TOOLS_PATH: STALL_TOOLS } = require('./helpers.cjs');
+const { TOOLS_PATH: STALL_TOOLS } = require('./helpers.cjs');
+const { createFossilRepo: stallRepo, cleanupFossilRepo: stallCleanup } = require('./helpers/fossil-repo.cjs');
+const { skipUnless: stallSkipUnless } = require('./helpers/bash-probe.cjs');
 const { HOOK_FANOUT_TIMEOUT_MS: STALL_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
 const { splitLines: stallSplitLines } = require('../gsd-core/bin/lib/text-lines.cjs');
 
 const POLICY = path.join(__dirname, '..', 'gsd-core', 'workflows', 'execute-phase', 'steps', 'executor-progress-policy.md');
-const POLICY_HEADING = "## A `harness-worktree` executor's commits are not on the expected branch (#6117)";
+const POLICY_HEADING = "## A checkout-isolated executor's commits are not on the expected branch (#6117)";
 
 function probeFence() {
   const text = fs.readFileSync(POLICY, 'utf8');
@@ -1541,17 +1554,18 @@ function probeFence() {
   return stallSplitLines(text.slice(open + 8, text.indexOf('\n```', open + 8))).filter((line) => !line.startsWith('_GSD_SHIM_NAME=')).join('\n');
 }
 
-function stallGit(proj, args, env = {}) {
-  const r = spawnStall('git', args, { cwd: proj, encoding: 'utf8', timeout: STALL_TIMEOUT_MS, env: { ...process.env, ...env } });
-  assert.equal(r.status, 0, `git ${args.join(' ')}: ${r.stderr}`);
+function stallFossil(proj, args) {
+  const r = spawnStall('fossil', args, { cwd: proj, encoding: 'utf8', timeout: STALL_TIMEOUT_MS });
+  assert.equal(r.status, 0, `fossil ${args.join(' ')}: ${r.stderr}`);
   return r.stdout;
 }
 
-/** A commit on `branch` (created off the current HEAD when new) with `subject`, dated `iso` (always explicit). */
+/** A check-in on `branch` (forked from the current check-in when new) with `subject`, dated `iso` (always explicit). */
 function commitOn(proj, branch, subject, iso) {
-  const exists = spawnStall('git', ['rev-parse', '--verify', '-q', branch], { cwd: proj, timeout: STALL_TIMEOUT_MS }).status === 0;
-  stallGit(proj, exists ? ['checkout', '-q', branch] : ['checkout', '-q', '-b', branch]);
-  stallGit(proj, ['commit', '-q', '--allow-empty', '-m', subject], { GIT_AUTHOR_DATE: iso, GIT_COMMITTER_DATE: iso });
+  // `fossil update <branch>` succeeds exactly when the branch exists (and moves the checkout onto its tip).
+  const exists = spawnStall('fossil', ['update', branch], { cwd: proj, encoding: 'utf8', timeout: STALL_TIMEOUT_MS }).status === 0;
+  const when = iso.replace('T', ' ').replace('Z', '');
+  stallFossil(proj, ['commit', '--allow-empty', '--allow-older', '--date-override', when, '-m', subject, '--no-warnings', ...(exists ? [] : ['--branch', branch])]);
 }
 
 const epoch = (iso) => Math.floor(Date.parse(iso) / 1000);
@@ -1569,66 +1583,75 @@ function runProbe(proj, { dispatchTs = DISPATCH, plan = '01', phase = '08', gsdR
   return r.stdout.trim();
 }
 
-describe('#6117: the stall probe counts a worktree executor\'s unmerged commits as progress', () => {
+describe('#6117: the stall probe counts a checkout executor\'s unmerged commits as progress', { skip: stallSkipUnless('fossil') }, () => {
+  // A real Fossil project; the probe's gsd_run and fossil calls inherit FOSSIL_HOME/FOSSIL_USER from process.env.
   function repo(t) {
-    const proj = stallProject();
-    t.after(() => stallCleanup(proj));
-    stallGit(proj, ['checkout', '-q', '-b', 'orchestrator']);
-    return proj;
+    const fx = stallRepo({ prefix: 'gsd-6117-' });
+    const saved = { home: process.env.FOSSIL_HOME, user: process.env.FOSSIL_USER };
+    process.env.FOSSIL_HOME = fx.home;
+    process.env.FOSSIL_USER = fx.user;
+    t.after(() => {
+      if (saved.home === undefined) delete process.env.FOSSIL_HOME; else process.env.FOSSIL_HOME = saved.home;
+      if (saved.user === undefined) delete process.env.FOSSIL_USER; else process.env.FOSSIL_USER = saved.user;
+      stallCleanup(fx);
+    });
+    stallFossil(fx.main, ['branch', 'new', 'orchestrator', 'trunk', '--nosync']);
+    stallFossil(fx.main, ['update', 'orchestrator']);
+    return fx.main;
   }
 
   test('a commit for the plan on an unmerged agent branch after dispatch is progress, at exactly its commit time', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'test(08-01): add failing tests', AFTER);
-    stallGit(proj, ['checkout', '-q', 'orchestrator']);
+    commitOn(proj, 'gsd/08-01', 'test(08-01): add failing tests', AFTER);
+    stallFossil(proj, ['update', 'orchestrator']);
     assert.equal(runProbe(proj), String(epoch(AFTER)));
-    assert.equal(stallGit(proj, ['log', 'orchestrator', `--since=${DISPATCH}`, '--grep=(08-01)', '-F', '--oneline']).trim(), '', 'the expected-branch probe alone reads nothing');
+    assert.doesNotMatch(stallFossil(proj, ['timeline', '-n', '50', '-t', 'ci', '-b', 'orchestrator', '-F', '%c']), /\(08-01\)/, 'the expected-branch probe alone reads nothing');
   });
 
   test('the latest of several commits, on several agent branches, wins', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'test(08-01): first', AFTER);
-    commitOn(proj, 'worktree-agent-def', 'feat(08-01): second', LATER);
-    stallGit(proj, ['checkout', '-q', 'orchestrator']);
+    commitOn(proj, 'gsd/08-01', 'test(08-01): first', AFTER);
+    commitOn(proj, 'gsd/08-01-cont', 'feat(08-01): second', LATER);
+    stallFossil(proj, ['update', 'orchestrator']);
     assert.equal(runProbe(proj), String(epoch(LATER)));
   });
 
   test('no commit for the plan on any branch is no progress', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-02): a different plan', AFTER);
+    commitOn(proj, 'gsd/08-01', 'feat(08-02): a different plan', AFTER);
     assert.equal(runProbe(proj), '');
   });
 
   test('commits that predate dispatch are no progress', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-01): earlier work', BEFORE);
+    commitOn(proj, 'gsd/08-01', 'feat(08-01): earlier work', BEFORE);
     assert.equal(runProbe(proj), '');
   });
 
   test('a commit made after dispatch is progress and one made before it is not, across the dispatch instant', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-01): one second before', '2026-03-10T09:59:59Z');
+    commitOn(proj, 'gsd/08-01', 'feat(08-01): one second before', '2026-03-10T09:59:59Z');
     assert.equal(runProbe(proj), '', 'one second before dispatch');
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-01): one second after', '2026-03-10T10:00:01Z');
+    commitOn(proj, 'gsd/08-01', 'feat(08-01): one second after', '2026-03-10T10:00:01Z');
     assert.equal(runProbe(proj), String(epoch('2026-03-10T10:00:01Z')), 'one second after dispatch');
   });
 
   test('the plan token is matched as the whole plan: another phase and a longer plan number are not progress', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'feat(18-01): another phase', AFTER);
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-011): a longer plan number', AFTER);
+    commitOn(proj, 'gsd/08-01', 'feat(18-01): another phase', AFTER);
+    commitOn(proj, 'gsd/08-01', 'feat(08-011): a longer plan number', AFTER);
     assert.equal(runProbe(proj), '', 'only `(08-01)` itself counts');
   });
 
   test('an unpadded phase number finds the padded subject', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-01): padded subject', AFTER);
+    commitOn(proj, 'gsd/08-01', 'feat(08-01): padded subject', AFTER);
     assert.equal(runProbe(proj, { phase: '8' }), String(epoch(AFTER)), 'phase 8 finds the (08-01) subject');
   });
 
   test('a scope the resolver cannot read is no progress and never an error exit', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'feat(08-01): work', AFTER);
+    commitOn(proj, 'gsd/08-01', 'feat(08-01): work', AFTER);
     assert.equal(runProbe(proj, { gsdRun: 'gsd_run() { return 69; }' }), '', 'the resolver reports unavailable');
     assert.equal(runProbe(proj, { gsdRun: 'gsd_run() { echo not-json; }' }), '', 'a non-JSON answer');
     assert.equal(runProbe(proj, { gsdRun: 'gsd_run() { return 127; }' }), '', 'a missing gsd_run');
@@ -1638,8 +1661,8 @@ describe('#6117: the stall probe counts a worktree executor\'s unmerged commits 
 
   test('the resolver keeps the reachable-from-ref contract without --all-branches, and the flag is for plan and quick units only', (t) => {
     const proj = repo(t);
-    commitOn(proj, 'worktree-agent-abc', 'test(08-01): add failing tests', AFTER);
-    stallGit(proj, ['checkout', '-q', 'orchestrator']);
+    commitOn(proj, 'gsd/08-01', 'test(08-01): add failing tests', AFTER);
+    stallFossil(proj, ['update', 'orchestrator']);
     const scope = (...args) => {
       const r = spawnStall('node', [STALL_TOOLS, 'check', 'evaluation-scope', ...args, '--raw'], { cwd: proj, encoding: 'utf8', timeout: STALL_TIMEOUT_MS });
       return { status: r.status, json: r.stdout.trim() === '' ? null : JSON.parse(r.stdout) };
@@ -1661,7 +1684,7 @@ describe('#6117: the stall probe counts a worktree executor\'s unmerged commits 
 
   test('the step names the probe and the policy keeps the sequential probe and the three-option pause', () => {
     const host = fs.readFileSync(WORKFLOW_PATH, 'utf-8');
-    assert.ok(host.includes('`harness-worktree` plan: plan commits on any branch, #6117'), 'step 4 names the worktree-isolation probe');
+    assert.ok(host.includes('checkout-isolated plan: plan commits on any branch, #6117'), 'step 4 names the worktree-isolation probe');
     assert.ok(host.includes('`continue waiting`, `kill and retry`, or'), 'the three-option pause is unchanged');
     const policy = fs.readFileSync(POLICY, 'utf8');
     assert.ok(policy.includes('plans on `none` (sequential) keep the `${EXPECTED_BRANCH}` probe'), 'sequential and none isolation keep the expected-branch probe');

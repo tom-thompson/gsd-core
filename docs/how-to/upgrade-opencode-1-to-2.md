@@ -34,16 +34,16 @@ GSD supports OpenCode 1.x and 2.x side by side while both are current. From the 
 
 | Area | OpenCode 1.x | OpenCode 2.x |
 |---|---|---|
-| Guards (secret read, injection, workflow, worktree, write) | enforced | enforced, same scripts |
+| Guards (secret read, injection, workflow, executor-checkout path, write) | enforced | enforced, same scripts |
 | Guard advisories (read-before-write, injection findings, phase boundary) | now appended to the tool result the model reads | same |
 | Opt-in community hooks (`hooks.community`): commit validation, phase boundary, session state, graphify auto-update | run through the plugin | run through the same plugin |
 | Statusline and update banner | not available | footer of the terminal client, from `plugins/gsd-statusline/` |
 | Slash commands | `opencode run --command` | in the terminal client, or the session command API; `opencode run` has no `--command` |
-| Worktree dispatch | `--dir` | the spawned process's working directory (`$PWD`) |
+| Executor-checkout dispatch | `--dir` | the spawned process's working directory (`$PWD`) |
 | Reasoning effort | `--variant` | `provider/model#variant` |
 | `TodoWrite` | `todowrite` tool | no equivalent tool; GSD workflows do not depend on it |
 | Background subagents | not available | `subagent` with `background: true` |
-| Agent-isolation guard | not available (OpenCode uses orchestrator-managed worktrees, which the guard does not enforce) | not available |
+| Agent-isolation guard | not available (OpenCode uses orchestrator-managed executor checkouts, which the guard does not enforce) | not available |
 | LSP-backed features | not available | the `lsp` setting is kept but 2.x runs no language servers |
 
 ## Going back

@@ -67,7 +67,7 @@ const { ExitError, runMain } = require('./lib/cli-exit.cjs');
 // path under gsd-pristine/ (e.g. without the gsd-core/ prefix an earlier
 // release's writer dropped). Same module the installer's preserve-check uses,
 // so the two readers cannot drift apart again.
-const { findPristineByHash, findPristineInGit } = require('./lib/pristine-baseline.cjs');
+const { findPristineByHash, findPristineInHistory: findPristineInGit } = require('./lib/pristine-baseline.cjs');
 // #4435: line matcher (Myers, edit-distance capped) used to split a backup into
 // per-hunk user/stock regions and to locate upstream changes over the baseline.
 const { matchLines } = require('./lib/markdown-line-diff.cjs');

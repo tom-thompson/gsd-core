@@ -10,8 +10,7 @@
 // fix-3722 cases). The old `.*` between the worktree-list command and the agent path (dot-all) is one linear scan.
 
 const WORKFLOW = 'gsd-core/workflows/execute-phase.md';
-const WORKTREE_LIST = 'git worktree list --porcelain';
-const AGENT_WORKTREES = '.claude/worktrees/agent-';
+const CLEANUP_TAIL = 'gsd-core/workflows/execute-phase/steps/checkout-cleanup-tail.md';
 
 module.exports = {
   id: 'execute-phase-step-5-5-deviation-doc',
@@ -22,18 +21,18 @@ module.exports = {
     workflow.slice('\n5.5.', '\n5.6.')
       .has('Standard wave contract', 'step 5.5 must name the standard wave contract explicitly')
       .has('Cross-wave dependency deviation', 'step 5.5 must name the cross-wave dependency deviation as a supported mode')
-      .has('git worktree prune', 'the step 5.5 cleanup-tail snippet must include git worktree prune')
-      .satisfies((text) => text.includes('git worktree remove') && text.includes('--force'), 'the step 5.5 cleanup-tail snippet must include git worktree remove --force')
-      .has('git worktree unlock', 'the step 5.5 cleanup-tail snippet must include git worktree unlock')
-      .has('git branch -D', 'the step 5.5 cleanup-tail snippet must include git branch -D')
+      .has('gsd_run checkout cleanup-wave --manifest "$WAVE_CHECKOUT_MANIFEST"', 'the standard wave path must merge and remove through checkout cleanup-wave over the wave manifest')
+      .has('execute-phase/steps/checkout-cleanup-tail.md', 'step 5.5 must point the cross-wave deviation at the cleanup-tail fragment')
       .has('WAVE_WORKTREE_PLANS', 'step 5.5 must document the empty-WAVE_WORKTREE_PLANS skip condition')
       .has('cleanup-tail', 'step 5.5 must document the custom-merge-deviation skip condition with a pointer to the cleanup-tail')
-      .has('WAVE_WORKTREE_MANIFEST', 'the cleanup-tail must consume the current wave manifest')
+      ;
+
+    ctx.doc(CLEANUP_TAIL)
+      .has('gsd_run checkout remove --path "$WT" --close-branch', 'the cleanup-tail must remove each manifest checkout and close its branch')
+      .has('gsd_run checkout reap-orphans', 'the cleanup-tail must reap orphaned checkout registrations')
+      .has('WAVE_CHECKOUT_MANIFEST', 'the cleanup-tail must consume the current wave manifest')
       .has('avoid touching unrelated active agents', 'the cleanup-tail must document why manifest-scoped cleanup is required')
-      .satisfies((text) => {
-        const list = text.indexOf(WORKTREE_LIST);
-        return list === -1 || text.indexOf(AGENT_WORKTREES, list + WORKTREE_LIST.length) === -1;
-      }, 'the cleanup-tail must not parse global git worktree list output for agent worktrees')
+      .lacks('gsd_run checkout list', 'the cleanup-tail must not discover checkouts globally: it removes only the wave manifest entries')
       .has('IFS= read -r', 'the cleanup-tail must still read manifest paths line by line to preserve paths with whitespace');
 
     workflow

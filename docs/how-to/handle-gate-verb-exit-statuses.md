@@ -64,16 +64,16 @@ A gate can end three ways when it has nothing to flag. Only the first is clean:
 | `"error": "File not found"` | the plan or document path does not exist |
 | `"error": "File unreadable"`, `"read_error": "EISDIR"` | the path exists but cannot be read as a file; `EACCES` and `EIO` are reported the same way |
 | `"error": "Phase not found"` | the phase argument did not resolve |
-| `"error": "Not a git repository"` | `verify commits` outside a git work tree |
+| `"error": "Not a Fossil checkout"` | `verify commits` outside a Fossil checkout |
 | `"status": "unresolvable"` with `readError` | a `check verify-command-paths` / `verify-failure-directions` probe could not resolve its phase |
 | `"scopeStatus": "unresolvable"` with `scopeReason` | `check ui-safety-gate` could not establish its evaluation scope |
 | `scope_read_error` / `documents_unreadable` | a plan scan did not see every plan (an unreadable nested `plans/`), or a codebase-map document could not be read |
 
-Run in a directory that is not a git work tree, the probe produced exit `69`:
+Run in a directory that is not a Fossil checkout, the probe produced exit `69`:
 
 ```bash
 OUT=$(gsd_run check ui-safety-gate 99) && C_EXIT=0 || C_EXIT=$?
-# C_EXIT=69; OUT has "scopeStatus": "unresolvable", "scopeReason": "git-failed:rev-parse", "block": false
+# C_EXIT=69; OUT has "scopeStatus": "unresolvable", "scopeReason": "not-a-checkout", "block": false
 ```
 
 Note `"block": false` beside exit `69`: the gate's blocking policy is unchanged, so do not read `.block` alone. Check the status first.

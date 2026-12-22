@@ -18,7 +18,7 @@
  * loads the copied file via jiti, which handles CommonJS and ESM alike, so the
  * suffix gates discovery, not parsing. The engine is resolved from the installed
  * GSD tree (walk-up like the OpenCode plugin). pi's shared hooks/ bundle
- * (hooks/*.js + hooks/lib/git-cmd.js) is installed alongside the extension —
+ * (hooks/*.js + hooks/lib/vcs-cmd.js) is installed alongside the extension —
  * capabilities/pi/capability.json does NOT set
  * `hostBehaviors.skipSharedHooksInstall` (#2102 Stage 2 fix; pi is
  * architecturally identical to OpenCode here: `hooksSurface: 'none'` +  a
@@ -134,12 +134,12 @@ function getArgumentCompletions(prefix) {
 /**
  * Tokenize the raw `/gsd <args>` string into { family, subcommand, args }.
  * Reuses the quote-aware whitespace tokenizer already shipped for hooks
- * (the staged shared-hook bundle's `lib/git-cmd.js`'s `tokenize`) rather than
+ * (the staged shared-hook bundle's `lib/vcs-cmd.js`'s `tokenize`) rather than
  * re-implementing shell-word splitting a second time. #2102 Stage 2: pi's capability descriptor no
  * longer sets `hostBehaviors.skipSharedHooksInstall` (adversarial-review
  * finding #1/#2 — pi ships NO hooks/ with that flag set, so this require was
  * dead in a real install), so the shared hooks/ bundle — including
- * hooks/lib/git-cmd.js — is installed alongside the extension for real
+ * hooks/lib/vcs-cmd.js — is installed alongside the extension for real
  * (mirrors OpenCode, whose native plugin also spawns the staged hooks/*.js
  * bundle). The require below is therefore the PRIMARY, live path in an
  * installed pi tree; the whitespace-split fallback stays as defense-in-depth
@@ -152,7 +152,7 @@ function parseGsdCommandArgs(rawArgs) {
   let tokenize;
   try {
     if (!SHARED_HOOKS_DIR) throw new Error('no staged hook bundle');
-    ({ tokenize } = require(path.join(SHARED_HOOKS_DIR, 'lib', 'git-cmd.js')));
+    ({ tokenize } = require(path.join(SHARED_HOOKS_DIR, 'lib', 'vcs-cmd.js')));
   } catch {
     tokenize = (s) => String(s || '').split(/\s+/).filter(Boolean);
   }
@@ -447,14 +447,14 @@ function runShellHook(hookFile, payload, opts = {}) {
 }
 
 /**
- * Bound for the two blocking guards that probe git. A hook killed on timeout reports exit 0 (an
+ * Bound for the two blocking guards (worktree path, workflow force-add). A hook killed on timeout reports exit 0 (an
  * allow), so a bound below the guard's own worst case silently disables the gate; read the
  * guards' budget from the staged hooks/lib so it cannot drift.
  */
-const PI_GIT_PROBING_GUARDS = new Set(['gsd-worktree-path-guard.js', 'gsd-workflow-guard.js']);
-function gitProbingGuardTimeoutMs() {
+const PI_BLOCKING_GUARDS = new Set(['gsd-worktree-path-guard.js', 'gsd-workflow-guard.js']);
+function blockingGuardTimeoutMs() {
   try {
-    const probe = require(path.join(SHARED_HOOKS_DIR, 'lib', 'git-probe.js'));
+    const probe = require(path.join(SHARED_HOOKS_DIR, 'lib', 'vcs-probe.js'));
     const worst = probe.BLOCKING_GUARD_MAX_SEQUENTIAL_PROBES * probe.BLOCKING_GUARD_PROBE_TIMEOUT_MS;
     if (Number.isFinite(worst) && worst > 0) return worst + 5000;
   } catch { /* partial install: use the fallback */ }
@@ -502,7 +502,7 @@ function sanitizeAdvisory(text) {
   return String(text).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').slice(0, PI_ADVISORY_MAX_CHARS);
 }
 const PI_CONFIG_MAX_BYTES = 1024 * 1024;
-/** Blocking guards that must not read a timeout as an allow (they never probe git, so a timeout is not their normal worst case). */
+/** Blocking guards that must not read a timeout as an allow (they never probe the VCS, so a timeout is not their normal worst case). */
 const PI_FAIL_CLOSED_ON_TIMEOUT = new Set(['gsd-secret-read-guard.js']);
 
 /**
@@ -536,6 +536,10 @@ const PI_HOOK_DISPOSITIONS = Object.freeze({
   ],
   'gsd-pause-hook.js': [{ claude: 'Stop', status: 'unsupported', reason: 'rides on the Claude Code Stop event and the statusline bridge file; autopause is a Claude-only capability' }],
   'gsd-resume-hook.js': [{ claude: 'SessionStart', status: 'unsupported', reason: 'rides on the Claude Code SessionStart(clear) event and the host sessions file; autopause is a Claude-only capability' }],
+  'gsd-planning-wiki-sync.js': [
+    { claude: 'SessionStart', status: 'unsupported', reason: 'the Fossil wiki pull is not bridged to Pi yet; run `gsd-tools planning pull` to refresh the .planning/ mirror' },
+    { claude: 'PostToolUse', status: 'unsupported', reason: 'the per-page Fossil wiki push is not bridged to Pi yet; run `gsd-tools planning push` after editing .planning/ files' },
+  ],
   'gsd-config-reload.js': [{ claude: 'FileChanged', status: 'unsupported', reason: 'Pi 1.3.0 has no file-change event for extensions' }],
   'gsd-node-runner.sh': [{ claude: null, status: 'internal', reason: 'portable node resolver for managed Claude hook commands; Pi runs hooks through its own bridge' }],
   'gsd-cursor-post-tool.js': [{ claude: null, status: 'not-applicable', reason: 'Cursor-specific hook' }],
@@ -582,7 +586,7 @@ function createHookBridge(deps = {}) {
     for (const [file, tools, kind, gate] of table) {
       if (!tools.includes(claudeTool) || !gateOpen(gate, cwd)) continue;
       const opts = { cwd };
-      if (PI_GIT_PROBING_GUARDS.has(file)) opts.timeout = gitProbingGuardTimeoutMs();
+      if (PI_BLOCKING_GUARDS.has(file)) opts.timeout = blockingGuardTimeoutMs();
       const raw = kind === 'sh' ? runSh(file, payload, opts) : run(file, payload, opts);
       let outcome = interpretHookResult(raw);
       if (raw && raw.timedOut) {

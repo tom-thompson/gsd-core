@@ -221,13 +221,13 @@ GSD uses a multi-agent architecture where thin orchestrators (workflow files) sp
 | **Tools** | Read, Write, Edit, Bash, Grep, Glob, Skill, mcp__context7__*, mcp__plugin_context7_context7__* |
 | **Model (balanced)** | Sonnet |
 | **Color** | Yellow |
-| **Produces** | Code changes, git commits, `{phase}-{N}-SUMMARY.md` |
+| **Produces** | Code changes, Fossil commits, `{phase}-{N}-SUMMARY.md` |
 
 **Key behaviors:**
 - Fresh 200K context window per plan
 - Loads only the STATE.md sections it uses (Current Position, Decisions, Blockers) through `state.get`, never the whole file, so the Quick Tasks table stays out of its context; it reads the whole STATE.md only when a task names it or a section other than those three (#6388). Spawn prompts no longer list STATE.md as required reading — see [STATE.md schema reference](state-md.md#accumulated-context)
 - Follows XML task instructions precisely
-- Atomic git commit per completed task
+- Atomic commit per completed task (`fossil commit` with an explicit file list, through `gsd-tools vcs commit`)
 - Handles task types: auto, tracer, checkpoint (human-verify, decision, human-action)
 - Tracer feedback gate: after a `tracer` slice, verifies it end-to-end before expansion tasks — autonomous runs halt on failure; interactive runs honor `workflow.human_verify_mode` (under the `end-of-phase` default an automated-only `<verify>` continues with no checkpoint; otherwise a human-verify checkpoint is emitted, #3299)
 - Reports deviations from plan in SUMMARY.md
@@ -347,7 +347,7 @@ Three further dimensions carry no number: **Verify Command Format Sanity**,
 - **Coincidental-reliance advisory (#1955):** a truth that reaches `✓ VERIFIED` is additionally asked *why* it holds. When the recorded evidence shows the truth holding for an incidental reason — `undeclared-precondition`, `incidental-ordering`, or `fixture-only` — the verdict is qualified as `✓ VERIFIED (coincidental-reliance)` and the truth is listed in the `coincidental_reliance_items` frontmatter field with what to harden. This is **advisory**: the base `✓ VERIFIED` token is unchanged, the truth still counts toward `verified_truths`, the overall `status` is unaffected, and no human-verification item is emitted — a passing phase still passes. It classifies evidence the verifier already gathered rather than asking it to rate its own confidence — but it is honestly an **endogenous** check, and `gsd-core/references/honest-verifier.md` records that endogenous gates are measurably weaker than the exogenous `backstop` tag it routes on. Advisory status is the consequence, not a coincidence: a miss costs exactly today's behaviour (a plain `✓ VERIFIED`) and a false positive costs one line of prose, never a failed phase, so a weaker mechanism is affordable here in a way it would not be on a pass/fail axis. Its precision is unmeasured. It complements the two existing axes: `PRESENT_BEHAVIOR_UNVERIFIED` is *no* behavioral evidence, `insufficient_spec` is an under-specified truth, and this is evidence that exists and passes for the wrong reason.
 
   The advisory is carried by two surfaces. `agents/gsd-verifier.md` (Step 3, sub-step 5c) holds the detection rule, and the verifier's eagerly-imported `gsd-core/references/verifier-phase-gates.md` points at the canonical report template `@~/.claude/gsd-core/templates/verification-report.md`, whose `## Guidelines` carry the same instruction. (The former third surface, the retired `verify-phase` workflow, was deleted as an orphan in #1892 — every verification path is subagent-shaped today.)
-- **Convergence evidence gate (#3304):** during re-verification (after a `/gsd-plan-phase --gaps` cycle), Step 7's anti-pattern scan re-runs at full, unbounded scope — by design — but a 🛑 Blocker it finds no longer auto-reverts a completed gap-closure round on its own judgment alone. A blocker other than the self-evidencing debt-marker check (`TBD`/`FIXME`/`XXX`) blocks unconditionally only if it is a carried-forward gap from the prior `VERIFICATION.md` or its file was git-modified since the prior pass (a regression, fail-closed toward blocking when history is unresolvable); otherwise it predates the gap-closure round unflagged and needs deterministic evidence — a named test run red, or another concrete reproducible artifact — to stay blocking. Unevidenced, it downgrades to the `advisory:` frontmatter list and the report's "Advisory (New Scope, Unevidenced)" section instead of setting `status: gaps_found`. Full algorithm in `gsd-core/references/verifier-evidence-gate.md`.
+- **Convergence evidence gate (#3304):** during re-verification (after a `/gsd-plan-phase --gaps` cycle), Step 7's anti-pattern scan re-runs at full, unbounded scope — by design — but a 🛑 Blocker it finds no longer auto-reverts a completed gap-closure round on its own judgment alone. A blocker other than the self-evidencing debt-marker check (`TBD`/`FIXME`/`XXX`) blocks unconditionally only if it is a carried-forward gap from the prior `VERIFICATION.md` or its file was modified in a check-in since the prior pass (a regression, fail-closed toward blocking when history is unresolvable); otherwise it predates the gap-closure round unflagged and needs deterministic evidence — a named test run red, or another concrete reproducible artifact — to stay blocking. Unevidenced, it downgrades to the `advisory:` frontmatter list and the report's "Advisory (New Scope, Unevidenced)" section instead of setting `status: gaps_found`. Full algorithm in `gsd-core/references/verifier-evidence-gate.md`.
 
 ---
 
@@ -455,7 +455,7 @@ This is the **only** GSD agent carrying browser MCP tools. `gsd-executor` is del
 | **Produces** | `{phase}-DEEP-VERIFY.md` (full results), `DEEP-VERIFY-CHECKPOINTS.md` (human checkpoints only; rewritten every run) |
 | **Gated by** | `workflow.deep_verify` (default `false`); `workflow.deep_verify_all_phases` widens it beyond UI phases |
 
-It carries no `Bash`: it does not start dev servers, run git or shell out, so the diff it works from is the SUMMARY's "Files Changed" list plus the files it names. Chrome-family servers are driven only while `workflow.live_dom_uat` is also `true` (an instruction the agent follows, read from `.planning/config.json`; the `tools:` line grants all three families); `mcp__playwright__*` is driven whenever it responds. Only the checkpoint artefact is declared in `produces`, so passed behaviors never reach the human.
+It carries no `Bash`: it does not start dev servers, run fossil or shell out, so the diff it works from is the SUMMARY's "Files Changed" list plus the files it names. Chrome-family servers are driven only while `workflow.live_dom_uat` is also `true` (an instruction the agent follows, read from `.planning/config.json`; the `tools:` line grants all three families); `mcp__playwright__*` is driven whenever it responds. Only the checkpoint artefact is declared in `produces`, so passed behaviors never reach the human.
 
 **Outcome codes** (`nothing_to_report` and `could_not_look` are never conflated):
 
@@ -700,7 +700,7 @@ Thirteen additional agents ship under `agents/gsd-*.md` and are used by specialt
 | **Tools** | Read, Edit, Write, Bash, Grep, Glob, Skill |
 | **Model (balanced)** | Sonnet |
 | **Color** | Green |
-| **Produces** | `REVIEW-FIX.md`; one atomic git commit per applied fix |
+| **Produces** | `REVIEW-FIX.md`; one atomic Fossil commit per applied fix |
 
 **Key behaviors:**
 - Treats `REVIEW.md` suggestions as guidance, not a patch to apply literally

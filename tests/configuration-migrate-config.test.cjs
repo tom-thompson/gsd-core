@@ -47,7 +47,7 @@ describe('migrate-config — no-op on already-canonical config', () => {
     fs.writeFileSync(
       configPath,
       JSON.stringify({
-        git: { branching_strategy: 'phase', base_branch: 'main' },
+        vcs: { branching_strategy: 'phase', base_branch: 'main' },
         workflow: { research: true },
       }, null, 2),
       'utf-8'
@@ -86,7 +86,7 @@ describe('migrate-config — migrates legacy branching_strategy', () => {
       configPath,
       JSON.stringify({
         branching_strategy: 'milestone',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
@@ -103,17 +103,17 @@ describe('migrate-config — migrates legacy branching_strategy', () => {
     const parsed = JSON.parse(result.stdout);
     assert.equal(parsed.migrated, true, 'migrated must be true when legacy key present');
     assert.ok(
-      parsed.normalizations.some(n => n.from === 'branching_strategy' && n.to === 'git.branching_strategy'),
-      `normalizations must include branching_strategy→git.branching_strategy entry. Got: ${JSON.stringify(parsed.normalizations)}`
+      parsed.normalizations.some(n => n.from === 'branching_strategy' && n.to === 'vcs.branching_strategy'),
+      `normalizations must include branching_strategy→vcs.branching_strategy entry. Got: ${JSON.stringify(parsed.normalizations)}`
     );
     assert.ok(typeof parsed.wrote === 'string', 'wrote must be a file path string');
 
     // Verify on-disk result
     const onDisk = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     assert.equal(
-      onDisk.git?.branching_strategy,
+      onDisk.vcs?.branching_strategy,
       'milestone',
-      'On-disk config must have git.branching_strategy = "milestone" after migration'
+      'On-disk config must have vcs.branching_strategy = "milestone" after migration'
     );
     assert.equal(
       onDisk.branching_strategy,
@@ -140,7 +140,7 @@ describe('migrate-config — idempotent (running twice produces no-op)', () => {
       configPath,
       JSON.stringify({
         branching_strategy: 'phase',
-        git: { base_branch: 'main' },
+        vcs: { base_branch: 'main' },
       }, null, 2),
       'utf-8'
     );
@@ -261,10 +261,10 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
 
   __d3760('regressions — #3760 normalizeLegacyKeys non-object section', () => {
     __t3760('block 1 — a string git section is preserved, never expanded into character keys', () => {
-      const { parsed, normalizations, skipped } = __normalize3760({ git: 'main', branching_strategy: 'none' });
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: 'main', branching_strategy: 'none' });
 
       __assert3760.strictEqual(
-        parsed.git, 'main',
+        parsed.vcs, 'main',
         'the string section must survive verbatim, not become {0:"m",1:"a",...}',
       );
       __assert3760.strictEqual(
@@ -278,8 +278,8 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
       __assert3760.strictEqual(skipped.length, 1, 'the refusal must be reported, not silent');
       __assert3760.deepStrictEqual(skipped[0], {
         from: 'branching_strategy',
-        to: 'git.branching_strategy',
-        section: 'git',
+        to: 'vcs.branching_strategy',
+        section: 'vcs',
         reason: 'non_object_section',
         value: 'none',
         sectionType: 'string',
@@ -307,8 +307,8 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     __t3760('a number section is preserved, not silently dropped', () => {
       // `{...7}` is `{}` — the pre-fix code dropped the 7 without a trace, which
       // is the SAME data loss as the character-key expansion, only quieter.
-      const { parsed, normalizations, skipped } = __normalize3760({ git: 7, branching_strategy: 'none' });
-      __assert3760.strictEqual(parsed.git, 7);
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: 7, branching_strategy: 'none' });
+      __assert3760.strictEqual(parsed.vcs, 7);
       __assert3760.strictEqual(parsed.branching_strategy, 'none');
       __assert3760.deepStrictEqual(normalizations, []);
       __assert3760.strictEqual(skipped.length, 1);
@@ -317,16 +317,16 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     __t3760('an array section is preserved verbatim', () => {
       // typeof [] === 'object', so a plain typeof guard would let an array
       // through and `{...['a','b']}` is `{0:'a',1:'b'}` — the same expansion.
-      const { parsed, normalizations, skipped } = __normalize3760({ git: ['a', 'b'], branching_strategy: 'none' });
-      __assert3760.deepStrictEqual(parsed.git, ['a', 'b']);
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: ['a', 'b'], branching_strategy: 'none' });
+      __assert3760.deepStrictEqual(parsed.vcs, ['a', 'b']);
       __assert3760.strictEqual(parsed.branching_strategy, 'none');
       __assert3760.deepStrictEqual(normalizations, []);
       __assert3760.strictEqual(skipped.length, 1);
     });
 
     __t3760('a boolean section is preserved', () => {
-      const { parsed, normalizations, skipped } = __normalize3760({ git: true, branching_strategy: 'none' });
-      __assert3760.strictEqual(parsed.git, true);
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: true, branching_strategy: 'none' });
+      __assert3760.strictEqual(parsed.vcs, true);
       __assert3760.deepStrictEqual(normalizations, []);
       __assert3760.strictEqual(skipped.length, 1);
     });
@@ -334,8 +334,8 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     __t3760('an empty-string section is preserved (falsy but still a non-object)', () => {
       // Boundary: '' is falsy, so a truthiness-based guard would treat it as
       // absent and overwrite it. It is a value the user wrote; it survives.
-      const { parsed, normalizations, skipped } = __normalize3760({ git: '', branching_strategy: 'none' });
-      __assert3760.strictEqual(parsed.git, '');
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: '', branching_strategy: 'none' });
+      __assert3760.strictEqual(parsed.vcs, '');
       __assert3760.strictEqual(parsed.branching_strategy, 'none');
       __assert3760.deepStrictEqual(normalizations, []);
       __assert3760.strictEqual(skipped.length, 1);
@@ -344,33 +344,33 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     // ── negative space: these must keep working exactly as before ──────────
 
     __t3760('an empty-object section still hoists (limit: {} IS a valid section)', () => {
-      const { parsed, normalizations, skipped } = __normalize3760({ git: {}, branching_strategy: 'none' });
-      __assert3760.deepStrictEqual(parsed.git, { branching_strategy: 'none' });
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: {}, branching_strategy: 'none' });
+      __assert3760.deepStrictEqual(parsed.vcs, { branching_strategy: 'none' });
       __assert3760.strictEqual(parsed.branching_strategy, undefined);
       __assert3760.strictEqual(normalizations.length, 1);
       __assert3760.deepStrictEqual(skipped, []);
     });
 
     __t3760('a null section is treated as absent and still hoists (limit-1)', () => {
-      const { parsed, normalizations, skipped } = __normalize3760({ git: null, branching_strategy: 'none' });
-      __assert3760.deepStrictEqual(parsed.git, { branching_strategy: 'none' });
+      const { parsed, normalizations, skipped } = __normalize3760({ vcs: null, branching_strategy: 'none' });
+      __assert3760.deepStrictEqual(parsed.vcs, { branching_strategy: 'none' });
       __assert3760.strictEqual(normalizations.length, 1);
       __assert3760.deepStrictEqual(skipped, []);
     });
 
     __t3760('an absent section is created and the legacy key hoisted', () => {
       const { parsed, normalizations, skipped } = __normalize3760({ branching_strategy: 'none' });
-      __assert3760.deepStrictEqual(parsed.git, { branching_strategy: 'none' });
+      __assert3760.deepStrictEqual(parsed.vcs, { branching_strategy: 'none' });
       __assert3760.strictEqual(normalizations.length, 1);
       __assert3760.deepStrictEqual(skipped, []);
     });
 
     __t3760('a canonical nested value still wins over the stale top-level', () => {
       const { parsed, normalizations, skipped } = __normalize3760({
-        git: { branching_strategy: 'x' },
+        vcs: { branching_strategy: 'x' },
         branching_strategy: 'y',
       });
-      __assert3760.deepStrictEqual(parsed.git, { branching_strategy: 'x' });
+      __assert3760.deepStrictEqual(parsed.vcs, { branching_strategy: 'x' });
       __assert3760.strictEqual(parsed.branching_strategy, undefined);
       __assert3760.strictEqual(normalizations.length, 1);
       __assert3760.deepStrictEqual(skipped, []);
@@ -391,8 +391,8 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
       );
       __fc3760.assert(
         __fc3760.property(sectionArb, __fc3760.string(), (section, legacy) => {
-          const { parsed } = __normalize3760({ git: section, branching_strategy: legacy });
-          const out = parsed.git;
+          const { parsed } = __normalize3760({ vcs: section, branching_strategy: legacy });
+          const out = parsed.vcs;
           if (section === null || (typeof section === 'object' && !Array.isArray(section))) {
             // Absent-or-object: the hoist is legitimate and must still happen.
             __assert3760.ok(out !== null && typeof out === 'object' && !Array.isArray(out));
@@ -439,7 +439,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     function track(dir) { dirs.push(dir); return dir; }
 
     __t3760('a non-object git section leaves the file byte-identical', () => {
-      const text = JSON.stringify({ git: 'main', branching_strategy: 'none' }, null, 2);
+      const text = JSON.stringify({ vcs: 'main', branching_strategy: 'none' }, null, 2);
       const dir = track(__project3760(text));
       try {
         let result;
@@ -457,7 +457,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     });
 
     __t3760('a CRLF-formatted config with a non-object section is equally untouched', () => {
-      const text = JSON.stringify({ git: 'main', branching_strategy: 'none' }, null, 2).replace(/\n/g, '\r\n');
+      const text = JSON.stringify({ vcs: 'main', branching_strategy: 'none' }, null, 2).replace(/\n/g, '\r\n');
       const dir = track(__project3760(text));
       try {
         let result;
@@ -478,7 +478,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
       const text = JSON.stringify({ planning: 'docs', multiRepo: true }, null, 2);
       const dir = track(__project3760(text));
       // A real sub-repo, so detectSubRepos() returns a non-empty list.
-      __fs3760.mkdirSync(__path3760.join(dir, 'sub', '.git'), { recursive: true });
+      __fs3760.mkdirSync(__path3760.join(dir, 'sub'), { recursive: true }); __fs3760.writeFileSync(__path3760.join(dir, 'sub', '.fslckout'), '');
       try {
         let result;
         __emissionsDuring3760(() => { result = __migrate3760(stubProjectContext(dir), require('node:path').join(dir, '.planning', 'config.json')); });
@@ -498,7 +498,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     __t3760('multiRepo still migrates normally when planning is a usable section', () => {
       // Negative space: the block-3 guard must not break the ordinary path.
       const dir = track(__project3760(JSON.stringify({ planning: { commit_docs: true }, multiRepo: true }, null, 2)));
-      __fs3760.mkdirSync(__path3760.join(dir, 'sub', '.git'), { recursive: true });
+      __fs3760.mkdirSync(__path3760.join(dir, 'sub'), { recursive: true }); __fs3760.writeFileSync(__path3760.join(dir, 'sub', '.fslckout'), '');
       try {
         let result;
         __emissionsDuring3760(() => { result = __migrate3760(stubProjectContext(dir), require('node:path').join(dir, '.planning', 'config.json')); });
@@ -514,7 +514,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
 
     __t3760('multiRepo still migrates normally when planning is absent', () => {
       const dir = track(__project3760(JSON.stringify({ multiRepo: true }, null, 2)));
-      __fs3760.mkdirSync(__path3760.join(dir, 'sub', '.git'), { recursive: true });
+      __fs3760.mkdirSync(__path3760.join(dir, 'sub'), { recursive: true }); __fs3760.writeFileSync(__path3760.join(dir, 'sub', '.fslckout'), '');
       try {
         let result;
         __emissionsDuring3760(() => { result = __migrate3760(stubProjectContext(dir), require('node:path').join(dir, '.planning', 'config.json')); });
@@ -533,7 +533,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
       // The refusal is reported in-band here; the CALLERS do the emitting. If this
       // ever starts emitting, configuration.cjs has grown a sibling require and the
       // install layout will fail at load time with MODULE_NOT_FOUND.
-      const dir = track(__project3760(JSON.stringify({ git: 'main', branching_strategy: 'none' }, null, 2)));
+      const dir = track(__project3760(JSON.stringify({ vcs: 'main', branching_strategy: 'none' }, null, 2)));
       try {
         let result;
         const emitted = __emissionsDuring3760(() => { result = __migrate3760(stubProjectContext(dir), require('node:path').join(dir, '.planning', 'config.json')); });
@@ -556,7 +556,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     __be3760(() => { dirs = []; });
 
     __t3760('--json carries the skipped entry and no section value', () => {
-      const dir = __project3760(JSON.stringify({ git: 'main', branching_strategy: 'none' }, null, 2));
+      const dir = __project3760(JSON.stringify({ vcs: 'main', branching_strategy: 'none' }, null, 2));
       dirs.push(dir);
       try {
         const res = runMigrateConfig(dir);
@@ -577,7 +577,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
     __t3760('--raw does NOT claim the config is already canonical', () => {
       // The refusal is the one thing only the user can fix. Telling them there
       // is nothing to fix is worse than saying nothing.
-      const dir = __project3760(JSON.stringify({ git: 'main', branching_strategy: 'none' }, null, 2));
+      const dir = __project3760(JSON.stringify({ vcs: 'main', branching_strategy: 'none' }, null, 2));
       dirs.push(dir);
       try {
         const res = runMigrateConfig(dir, ['--raw']);
@@ -597,7 +597,7 @@ test('mergeDefaults clones defaults without JSON serialization fragility (#321)'
 
     __t3760('--raw still reports an already-canonical config as canonical', () => {
       // Negative space: the new branch must not swallow the ordinary no-op message.
-      const dir = __project3760(JSON.stringify({ git: { branching_strategy: 'none' } }, null, 2));
+      const dir = __project3760(JSON.stringify({ vcs: { branching_strategy: 'none' } }, null, 2));
       dirs.push(dir);
       try {
         const res = runMigrateConfig(dir, ['--raw']);

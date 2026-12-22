@@ -9,7 +9,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { execGit, retryRenameSync, toPosixPath } from './shell-command-projection.cjs';
+import { retryRenameSync, toPosixPath } from './shell-command-projection.cjs';
+import { isClean as vcsIsClean } from './vcs.cjs';
 import { phaseEntryPrefixSrc, stripInsertedMarker } from './phase-entry-grammar.cjs';
 // eslint-disable-next-line @typescript-eslint/no-require-imports -- config-file-read.cjs is an export= CommonJS module
 import configFileReadMod = require('./config-file-read.cjs');
@@ -2387,54 +2388,15 @@ function applyMigration(ctx: ProjectContext, plan: MigrationPlan, options: { dry
     return { dryRun: true };
   }
 
-  // ── Real run: verify clean working tree ───────────────────────────────────
-  let gitStatus: string;
-  try {
-    // #5048: this is a read-only spawn, but git still refreshes the index under
-    // it and takes the optional `.git/index.lock` to write the refreshed copy
-    // back — which can lose a race against a real `git add` / `git commit` in
-    // the same repo. Routing through the shared execGit seam (CONTEXT.md, OS
-    // Shell Projection) is what gets GIT_OPTIONAL_LOCKS=0 here; a bare execSync
-    // bypassed the seam and therefore the opt-out, so this call site was the one
-    // read-only `git status` the seam change did not reach. shell-free, so no
-    // argv quoting or PATH-resolution policy is introduced.
-    const statusTimeoutMs = 10_000;
-    const result = execGit(['status', '--porcelain'], { cwd, timeout: statusTimeoutMs });
-    // #5048: execSync carried the cause on the thrown error. execGit reports a
-    // timeout, a spawn/buffer failure or a signal through `timedOut`/`error`/
-    // `signal` with an exit code of `status ?? 1` and often an empty stderr.
-    // Order matters: a maxBuffer overflow returns signal SIGTERM *and*
-    // error.code ENOBUFS — check `error` before `signal` so the real cause is
-    // not reported as "killed by SIGTERM". Only a genuine non-zero exit falls
-    // through. (ENOENT is rewritten by `_spawnResult` to exit 127 + stderr.)
-    if (result.timedOut) {
-      throw new Error(`git status timed out after ${statusTimeoutMs} ms`);
-    }
-    if (result.error) {
-      // The cause is not always a failed spawn: ENOBUFS and EPERM reach this
-      // branch with the process already started (a maxBuffer overflow returns
-      // signal SIGTERM *and* error.code ENOBUFS). So the message stays neutral
-      // about starting and names the code instead of inferring a cause from it.
-      const code = (result.error as { code?: string }).code;
-      const why = code === 'ENOBUFS' ? 'output exceeded the buffer' : code;
-      const detail =
-        why && !result.error.message.includes(why)
-          ? `${result.error.message} (${why})`
-          : result.error.message;
-      throw new Error(detail);
-    }
-    if (result.signal) {
-      throw new Error(`git status was killed by ${result.signal}`);
-    }
-    if (result.exitCode !== 0) {
-      throw new Error(result.stderr || `git exited ${result.exitCode}`);
-    }
-    gitStatus = result.stdout;
-  } catch (err) {
-    throw new Error(`git status failed: ${(err as Error).message}`);
+  // ── Real run: verify a clean checkout ─────────────────────────────────────
+  // vcs.isClean never throws: a timeout, a missing fossil or a non-checkout
+  // comes back as a failure whose reason names the cause (#5048).
+  const clean = vcsIsClean(cwd, { timeout: 10_000 });
+  if (!clean.ok) {
+    throw new Error(`fossil status failed: ${clean.reason}`);
   }
-  if (gitStatus.trim().length > 0) {
-    throw new Error('Working tree is dirty. Commit or stash changes before migrating.');
+  if (!clean.value) {
+    throw new Error('Checkout has uncommitted changes. Commit or stash them before migrating.');
   }
 
   const pDir = planningDir(ctx);
@@ -2445,12 +2407,12 @@ function applyMigration(ctx: ProjectContext, plan: MigrationPlan, options: { dry
   const renamedDirs: string[] = [];
   const editedFiles: string[] = [];
 
-  // Surgical, git-independent rollback state (#1542). A `git reset --hard` +
-  // `git clean` rollback restores NOTHING for a gitignored `.planning/`
-  // (commit_docs:false — the default) and is a whole-repo operation besides.
-  // Instead, record the exact renames performed and snapshot each file before
-  // rewriting it, then undo precisely those on failure — correct whether
-  // `.planning/` is git-tracked or ignored.
+  // Surgical, VCS-independent rollback state (#1542). A `fossil revert` rollback
+  // restores NOTHING for an unmanaged `.planning/` (commit_docs:false — the
+  // default) and is a whole-checkout operation besides. Instead, record the
+  // exact renames performed and snapshot each file before rewriting it, then
+  // undo precisely those on failure — correct whether `.planning/` is managed
+  // or not.
   const performedRenames: Array<{ oldPath: string; newPath: string }> = [];
   const fileBackups = new Map<string, { existed: boolean; content: string }>();
   // #6351: what the migration itself wrote to each snapshotted file (keyed like `fileBackups`). Rollback restores a
@@ -2640,7 +2602,7 @@ function applyMigration(ctx: ProjectContext, plan: MigrationPlan, options: { dry
   } catch (err) {
     // Surgical rollback: reverse the renames (newest first) and restore every
     // file we snapshotted (deleting files that did not previously exist). This
-    // actually restores `.planning/` regardless of git tracking — so the
+    // actually restores `.planning/` whether or not fossil manages it — so the
     // "rolled back" claim is truthful — and never touches anything else.
     const notReversed: string[] = [];
     for (let i = performedRenames.length - 1; i >= 0; i--) {

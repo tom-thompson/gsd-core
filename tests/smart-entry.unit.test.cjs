@@ -17,7 +17,17 @@ const os = require('node:os');
 const path = require('node:path');
 const { cleanup } = require('./helpers.cjs');
 const { runNode } = require('./helpers/process-seam.cjs');
-const { gitOrThrow, throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { throwIfFailed } = require('./helpers/git-fixture.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const {
+  createFossilRepo,
+  cleanupFossilRepo,
+  writeFile: fossilWrite,
+  commitAll: fossilCommit,
+  fossilOrThrow,
+  withFossilEnv,
+} = require('./helpers/fossil-repo.cjs');
+const fossilSkip = skipUnless('fossil');
 
 const smartEntry = require('../gsd-core/bin/lib/smart-entry.cjs');
 const { stubProjectContext } = require('./helpers/project-context-stub.cjs');
@@ -30,7 +40,7 @@ const TOOLS = path.join(__dirname, '..', 'gsd-core', 'bin', 'gsd-tools.cjs');
  * Create a temp dir with a `.planning/` and optional STATE.md / ROADMAP.md.
  * @returns {string} tmpDir path
  */
-function makeProject({ state, roadmap = false, git = false, verifyFail = false } = {}) {
+function makeProject({ state, roadmap = false, verifyFail = false } = {}) {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-se-'));
   fs.mkdirSync(path.join(tmpDir, '.planning', 'phases'), { recursive: true });
   if (state !== undefined) {
@@ -43,11 +53,6 @@ function makeProject({ state, roadmap = false, git = false, verifyFail = false }
     // check.
     const content = typeof roadmap === 'string' ? roadmap : '# Roadmap\n';
     fs.writeFileSync(path.join(tmpDir, '.planning', 'ROADMAP.md'), content);
-  }
-  if (git) {
-    gitOrThrow(['init'], { cwd: tmpDir });
-    gitOrThrow(['config', 'user.email', 't@t.com'], { cwd: tmpDir });
-    gitOrThrow(['config', 'user.name', 'T'], { cwd: tmpDir });
   }
   if (verifyFail) {
     const phaseDir = path.join(tmpDir, '.planning', 'phases', '01-feat');
@@ -370,30 +375,70 @@ describe('smart-entry: situation coverage', () => {
   });
 });
 
-describe('smart-entry: idle-stranded (git-dependent)', () => {
-  afterEach(removeAll);
+describe('smart-entry: VCS signals and idle-stranded (Fossil checkout)', { skip: fossilSkip }, () => {
+  const repos = [];
+  afterEach(() => { while (repos.length) cleanupFossilRepo(repos.pop()); removeAll(); });
 
-  test('clean tree + unpushed commits → idle-stranded, recommended ship', () => {
+  /** A Fossil checkout whose .planning files are committed (a clean checkout). */
+  function fossilProject() {
+    const repo = createFossilRepo({ prefix: 'gsd-se-fossil-' });
+    repos.push(repo);
+    fossilWrite(repo, '.planning/STATE.md', state({ status: '', total_phases: 5, current_phase: 2 }));
+    fossilWrite(repo, '.planning/ROADMAP.md', '# Roadmap\n');
+    fossilCommit(repo, 'init', ['.planning/STATE.md', '.planning/ROADMAP.md']);
+    return repo;
+  }
+  const signals = (repo, dir = repo.main) => withFossilEnv(repo, () => detectSignals(stubProjectContext(dir)));
+
+  test('clean checkout, no remote → has_git, not dirty, not unpushed; forced unpushed → idle-stranded', () => {
     // idle-stranded is the fallback AFTER the status predicates: it fires for an
-    // ambiguous status (matches none of planning/executing/verify/complete) with
-    // unpushed committed work. Use an empty status to land here deterministically.
-    const dir = track(makeProject({
-      state: state({ status: '', total_phases: 5, current_phase: 2 }),
-      roadmap: true,
-      git: true,
-    }));
-    // Commit the .planning files so the working tree is clean (untracked files
-    // would make git_dirty true and mask the stranded signal).
-    gitOrThrow(['add', '-A'], { cwd: dir });
-    gitOrThrow(['commit', '-m', 'init'], { cwd: dir });
-    const base = detectSignals(stubProjectContext(dir));
+    // ambiguous status with unpushed committed work.
+    const repo = fossilProject();
+    const base = signals(repo);
+    assert.equal(base.has_git, true);
     assert.equal(base.git_dirty, false);
-    assert.equal(base.git_unpushed, false);
+    assert.equal(base.git_unpushed, false, 'a repository with no remote has nothing to push');
 
-    // Force the stranded signal and assert the situation + recommendation.
     const forced = { ...base, git_unpushed: true };
     assert.equal(classify(forced), 'idle-stranded');
   });
+
+  test('an edited managed file or an unmanaged file makes the checkout dirty', () => {
+    const repo = fossilProject();
+    fossilWrite(repo, 'README.md', '# changed\n');
+    assert.equal(signals(repo).git_dirty, true, 'an edited managed file is dirty');
+    fossilOrThrow(repo, ['revert', 'README.md']);
+    assert.equal(signals(repo).git_dirty, false);
+    fossilWrite(repo, 'notes.txt', 'new\n');
+    assert.equal(signals(repo).git_dirty, true, 'an unmanaged, unignored file is dirty');
+  });
+
+  test('a clone with a check-in its remote has not received is unpushed', () => {
+    const repo = fossilProject();
+    const cloneRepo = path.join(repo.root, 'clone.fossil');
+    const cloneDir = path.join(repo.root, 'clone');
+    fossilOrThrow(repo, ['clone', repo.repository, cloneRepo], repo.root);
+    fs.mkdirSync(cloneDir);
+    fossilOrThrow(repo, ['open', cloneRepo, '--nosync'], cloneDir);
+    assert.equal(signals(repo, cloneDir).git_unpushed, false, 'a fresh clone has nothing unsent');
+    fossilWrite(repo, 'work.txt', 'w\n', cloneDir);
+    fossilCommit(repo, 'local work', ['work.txt'], { checkout: cloneDir });
+    const s = signals(repo, cloneDir);
+    assert.equal(s.git_unpushed, true, 'a local check-in the remote lacks is unpushed');
+    assert.equal(s.git_dirty, false);
+  });
+
+  test('outside a checkout → has_git false, no dirty or unpushed signal', () => {
+    const dir = track(makeProject({ state: state({ status: 'executing' }) }));
+    const s = detectSignals(stubProjectContext(dir));
+    assert.equal(s.has_git, false);
+    assert.equal(s.git_dirty, false);
+    assert.equal(s.git_unpushed, false);
+  });
+});
+
+describe('smart-entry: idle-stranded actions', () => {
+  afterEach(removeAll);
 
   test('idle-stranded action set recommends ship', () => {
     const dir = track(makeProject({
@@ -1296,61 +1341,55 @@ describe('smart-entry: stale_activity honors the template\'s "date — descripti
 
 // ─── #2573: STATE.md commit-age freshness signal ─────────────────────────────
 
-describe('detectSignals — state_head commit-age freshness (#2573)', () => {
-  const { runGit } = require('./helpers/process-seam.cjs');
-
+describe('detectSignals — state_head commit-age freshness (#2573)', { skip: fossilSkip }, () => {
+  const repos = [];
   const dirs = [];
   const track = (d) => { dirs.push(d); return d; };
-  afterEach(() => { while (dirs.length) cleanup(dirs.pop()); });
+  afterEach(() => {
+    while (repos.length) cleanupFossilRepo(repos.pop());
+    while (dirs.length) cleanup(dirs.pop());
+  });
 
-  function gitProject(stateHead) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2573-se-'));
-    fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
-    runGit(['init', '-q'], { cwd: dir });
-    runGit(['config', 'user.email', 't@t.com'], { cwd: dir });
-    runGit(['config', 'user.name', 'T'], { cwd: dir });
-    runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-    fs.writeFileSync(path.join(dir, 'seed.txt'), 'seed\n');
-    runGit(['add', '-A'], { cwd: dir });
-    runGit(['commit', '-q', '-m', 'seed'], { cwd: dir });
-    const base = runGit(['rev-parse', 'HEAD'], { cwd: dir }).stdout.trim();
-
-    fs.writeFileSync(
-      path.join(dir, '.planning', 'STATE.md'),
-      [
-        '---',
-        'status: executing',
-        ...(stateHead === null ? [] : [`state_head: ${stateHead === 'BASE' ? base : stateHead}`]),
-        '---',
-        '',
-        '# Project State',
-        '',
-        'Phase: 1',
-        '',
-      ].join('\n'),
-    );
-    return { dir: track(dir), base };
+  /** A Fossil checkout whose STATE.md carries `stateHead` ('BASE' = the current check-in, null = none). */
+  function fossilProject(stateHead, extraFrontmatter = []) {
+    const repo = createFossilRepo({ prefix: 'gsd-2573-se-' });
+    repos.push(repo);
+    const base = /artifact:\s*([0-9a-f]+)/.exec(fossilOrThrow(repo, ['whatis', 'current']))[1];
+    fossilWrite(repo, '.planning/STATE.md', [
+      '---',
+      'status: executing',
+      ...extraFrontmatter,
+      ...(stateHead === null ? [] : [`state_head: ${stateHead === 'BASE' ? base : stateHead}`]),
+      '---',
+      '',
+      '# Project State',
+      '',
+      'Phase: 1',
+      '',
+    ].join('\n'));
+    return { repo, dir: repo.main, base };
   }
 
-  function advance(dir, n) {
+  function advance(repo, n) {
     for (let i = 0; i < n; i++) {
-      fs.writeFileSync(path.join(dir, `c${i}.txt`), `${i}\n`);
-      runGit(['add', '-A'], { cwd: dir });
-      runGit(['commit', '-q', '-m', `c${i}`], { cwd: dir });
+      fossilWrite(repo, `c${i}.txt`, `${i}\n`);
+      fossilCommit(repo, `c${i}`, [`c${i}.txt`]);
     }
   }
 
+  const signalsOf = (repo) => withFossilEnv(repo, () => detectSignals(stubProjectContext(repo.main)));
+
   test('state_head at HEAD → commits_behind 0, commit_stale false (known fresh)', () => {
-    const { dir } = gitProject('BASE');
-    const s = detectSignals(stubProjectContext(dir));
+    const { repo } = fossilProject('BASE');
+    const s = signalsOf(repo);
     assert.strictEqual(s.state_commits_behind, 0);
     assert.strictEqual(s.state_commit_stale, false);
   });
 
   test('state_head N commits back → commits_behind N', () => {
-    const { dir } = gitProject('BASE');
-    advance(dir, 3);
-    const s = detectSignals(stubProjectContext(dir));
+    const { repo } = fossilProject('BASE');
+    advance(repo, 3);
+    const s = signalsOf(repo);
     assert.strictEqual(s.state_commits_behind, 3,
       'commits_behind must count commits between state_head and HEAD');
     assert.strictEqual(s.state_commit_stale, true);
@@ -1360,24 +1399,24 @@ describe('detectSignals — state_head commit-age freshness (#2573)', () => {
     // Mirrors graphify's shipped commit_stale contract (src/graphify.cts:446):
     // null = unknown, distinct from false = known fresh. Collapsing unknown to
     // false would assert freshness the engine cannot actually vouch for.
-    const { dir } = gitProject(null);
-    const s = detectSignals(stubProjectContext(dir));
+    const { repo } = fossilProject(null);
+    const s = signalsOf(repo);
     assert.strictEqual(s.state_commits_behind, null);
     assert.strictEqual(s.state_commit_stale, null);
   });
 
   test('malformed / unreachable state_head → null, never throws', () => {
     for (const bad of ['not-a-sha', 'zzzz', 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeef']) {
-      const { dir } = gitProject(bad);
+      const { repo } = fossilProject(bad);
       let s;
-      assert.doesNotThrow(() => { s = detectSignals(stubProjectContext(dir)); }, `${bad} must not throw`);
+      assert.doesNotThrow(() => { s = signalsOf(repo); }, `${bad} must not throw`);
       assert.strictEqual(s.state_commits_behind, null, `${bad} → null`);
       assert.strictEqual(s.state_commit_stale, null, `${bad} → null`);
     }
   });
 
-  test('non-git project → null (no signal), never throws', () => {
-    const dir = track(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2573-nogit-')));
+  test('project outside a checkout → null (no signal), never throws', () => {
+    const dir = track(fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2573-plain-')));
     fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
     fs.writeFileSync(
       path.join(dir, '.planning', 'STATE.md'),
@@ -1400,33 +1439,8 @@ describe('detectSignals — state_head commit-age freshness (#2573)', () => {
       _unusableInputEmissionCountForTests,
     } = require('../gsd-core/bin/lib/unusable-input.cjs');
     _resetUnusableInputWarningsForTests();
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gsd-2573-compose-'));
-    fs.mkdirSync(path.join(dir, '.planning'), { recursive: true });
-    runGit(['init', '-q'], { cwd: dir });
-    runGit(['config', 'user.email', 't@t.com'], { cwd: dir });
-    runGit(['config', 'user.name', 'T'], { cwd: dir });
-    runGit(['config', 'commit.gpgsign', 'false'], { cwd: dir });
-    fs.writeFileSync(path.join(dir, 'seed.txt'), 'seed\n');
-    runGit(['add', '-A'], { cwd: dir });
-    runGit(['commit', '-q', '-m', 'seed'], { cwd: dir });
-    const base = runGit(['rev-parse', 'HEAD'], { cwd: dir }).stdout.trim();
-    track(dir);
-    fs.writeFileSync(
-      path.join(dir, '.planning', 'STATE.md'),
-      [
-        '---',
-        'status: executing',
-        'last_activity: not-a-real-date at all',
-        `state_head: ${base}`,
-        '---',
-        '',
-        '# Project State',
-        '',
-        'Phase: 1',
-        '',
-      ].join('\n'),
-    );
-    const s = detectSignals(stubProjectContext(dir));
+    const { repo } = fossilProject('BASE', ['last_activity: not-a-real-date at all']);
+    const s = signalsOf(repo);
     // last_activity is unusable → its diagnostic fires (its own field), exactly once.
     assert.strictEqual(_unusableInputEmissionCountForTests(), 1,
       'unparseable last_activity must emit exactly one LAST_ACTIVITY_UNPARSEABLE — the freshness path adds none');

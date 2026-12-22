@@ -10,12 +10,12 @@ resolution and its fail-closed guard.
 The resolution rule is shared with every other dispatch site — see
 @gsd-core/references/dispatch-isolation-gate.md, the canonical statement of the
 `ISOLATION`-not-`RUNTIME` contract (#2652). This fragment keeps the wave-specific
-extras (`worktree.reap-orphans`, the `worktree.base-check` auto-degrade) inline below.
+extras (`checkout reap-orphans`, the `checkout base-check` auto-degrade) inline below.
 
 Run this in the config-gate step, right after `RUNTIME`/`USE_WORKTREES` are read.
 
 ```bash
-_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(git -C "$_GSD_RUNTIME_ROOT" worktree list --porcelain 2>/dev/null | LC_ALL=C sed -n '1s/^worktree //p')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
+_GSD_SHIM_NAME="gsd-tools.cjs"; _GSD_RUNTIME_ROOT="${RUNTIME_DIR:-$(_r="$(fossil info 2>/dev/null | LC_ALL=C sed -n 's/^local-root: *//p')"; if [ -n "$_r" ]; then printf '%s' "${_r%/}"; else pwd; fi)}"; GSD_TOOLS="${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}"; _gsd_at() { for _p; do if [ -f "$_p" ]; then GSD_TOOLS="$_p"; return 0; fi; done; return 1; }; _gsd_main() { _G="$(LC_ALL=C sed -n 's/^ *"main": *"\(.*\)",\{0,1\}$/\1/p' "$_GSD_RUNTIME_ROOT/.gsd-checkout.json" 2>/dev/null | LC_ALL=C sed 's:\\\\:/:g')"; [ -n "$_G" ] || return 1; for _h in "" /.claude /.codex; do _gsd_at "$_G$_h/gsd-core/bin/$_GSD_SHIM_NAME" && return 0; done; return 1; }; _gsd_id_ok() { case "$("$1" runtime-identity --raw 2>/dev/null || true)" in '{"packageName":"@opengsd/gsd-core"'*'}') return 0;; *) return 1;; esac; }; _gsd_homes() { set -- "${CLAUDE_CONFIG_DIR:-$HOME/.claude}" "${ANTIGRAVITY_CONFIG_DIR:-$HOME/.gemini/antigravity}" "$HOME/.gemini/antigravity-ide" "$HOME/.gemini/antigravity-cli" "${AUGMENT_CONFIG_DIR:-$HOME/.augment}" "${CLINE_CONFIG_DIR:-$HOME/.cline}" "${CODEBUDDY_CONFIG_DIR:-$HOME/.codebuddy}" "${CODEX_HOME:-$HOME/.codex}" "${COPILOT_CONFIG_DIR:-${COPILOT_HOME:-$HOME/.copilot}}" "${CURSOR_CONFIG_DIR:-$HOME/.cursor}" "${HERMES_HOME:-$HOME/.hermes}" "${KILO_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/kilo}" "${KIMI_CONFIG_DIR:-$HOME/.config/agents}" "$HOME/.agents" "${KIMI_CODE_HOME:-$HOME/.kimi-code}" "${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}" "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}" "${QWEN_CONFIG_DIR:-$HOME/.qwen}" "${TRAE_CONFIG_DIR:-$HOME/.trae}" "${WINDSURF_CONFIG_DIR:-$HOME/.codeium/windsurf}" "${ZCODE_CONFIG_DIR:-$HOME/.zcode}" "${GROK_AGENTS_HOME:-$HOME/.agents}"; for _h; do _gsd_at "$_h/gsd-core/bin/${_GSD_SHIM_NAME}" && return 0; done; return 1; }; if _gsd_at "${_GSD_RUNTIME_ROOT}/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.claude/gsd-core/bin/${_GSD_SHIM_NAME}" "${_GSD_RUNTIME_ROOT}/.codex/gsd-core/bin/${_GSD_SHIM_NAME}" || _gsd_main; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif _gsd_homes; then gsd_run() { node "$GSD_TOOLS" "$@"; }; elif unset -f gsd_run; _G="$(command -v gsd_run)"; [ -n "$_G" ] && _gsd_id_ok "$_G"; then GSD_TOOLS="$_G"; gsd_run() { "$GSD_TOOLS" "$@"; }; else echo "ERROR: gsd-tools.cjs not found at $GSD_TOOLS and no identity-proving gsd_run is on PATH. Run: npx -y @opengsd/gsd-core@latest --claude --local" >&2; exit 1; fi; GSD_IDENTITY_STATUS=unverified; _gsd_id_ok gsd_run && GSD_IDENTITY_STATUS=ok; export GSD_IDENTITY_STATUS; [ "$GSD_IDENTITY_STATUS" = ok ] || echo "WARNING: \"$GSD_TOOLS\" did not prove it is @opengsd/gsd-core - it is either a different package or an @opengsd/gsd-core older than the runtime-identity verb. See docs/how-to/diagnose-a-foreign-gsd-tools.md" >&2; if [ -n "${CLAUDE_ENV_FILE:-}" ] && [ -n "${GSD_TOOLS:-}" ]; then printf "export PATH='%s':\"\$PATH\"\n" "${GSD_TOOLS%/*}" >> "$CLAUDE_ENV_FILE" 2>/dev/null || true; fi
 # Isolation is a NEGOTIATED CAPABILITY, not a runtime id (#2584). Fail-closed to none.
 # #3045 CORE REDESIGN: `dispatch-isolation` PERSISTS this resolution to the
 # run-scoped sentinel the isolation guard hooks read, as an unconditional
@@ -69,13 +69,15 @@ if [ "$ISOLATION" = "none" ] && [ "$USE_WORKTREES" != "false" ]; then
   exit 1
 fi
 
-# Sweep orphaned locked worktrees from prior crashed sessions (#3707).
-[ "$ISOLATION" != "none" ] && gsd_run query worktree.reap-orphans 2>/dev/null || true
-# Auto-degrade if HEAD diverged from the fork base (#683) — both isolation models.
+# Sweep orphaned executor checkouts (and stale checkout records) from prior crashed sessions (#3707).
+[ "$ISOLATION" != "none" ] && gsd_run checkout reap-orphans 2>/dev/null || true
+# Auto-degrade if the main checkout is not on the tip of the phase's merge target (#683) — both
+# isolation models. --phase resolves the target (default branch, or phase/milestone branch).
 if [ "$ISOLATION" != "none" ]; then
-  _SHOULD_DEGRADE=$(gsd_run query worktree.base-check --mode "$ISOLATION" --pick shouldDegrade 2>/dev/null || true)
-  if [ "$_SHOULD_DEGRADE" = "true" ]; then
-    _DEGRADE_MSG=$(gsd_run query worktree.base-check --mode "$ISOLATION" --pick message 2>/dev/null || true)
+  _SHOULD_DEGRADE=$(gsd_run checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER" --pick shouldDegrade 2>/dev/null || true)
+  if [ "$_SHOULD_DEGRADE" != "false" ]; then
+    _DEGRADE_MSG=$(gsd_run checkout base-check --mode "$ISOLATION" --phase "$PHASE_NUMBER" --pick message 2>/dev/null || true)
+    [ -n "$_DEGRADE_MSG" ] || _DEGRADE_MSG="⚠ checkout base-check gave no answer — running this phase sequentially (#3050)."
     [ -n "$_DEGRADE_MSG" ] && printf '%s\n' "$_DEGRADE_MSG" >&2
     USE_WORKTREES=false
     ISOLATION=none
@@ -117,55 +119,75 @@ invocation detail is descriptor data, surfaced by `inspect-dispatch-isolation --
 
 | `ISOLATION` | Fan-out | What the scheduler does |
 |---|---|---|
-| `harness-worktree` | host-driven | Pass the host's own declared isolation flag (`harnessFlag`) on each executor dispatch and let the harness create + bind the worktree. GSD runs no git. |
-| `orchestrator-worktree` | GSD-driven | GSD creates the worktree (`worktree create`), then process-spawns the executor bound to it via the resolved `exec` argv/cwd. GSD performs all git operations. |
+| `harness-worktree` | subagent tool | GSD creates a Fossil checkout per plan (`gsd_run checkout create`), then dispatches the executor with the host's subagent tool (`Agent()`), **no `isolation=` parameter** (a harness can only isolate git), its working directory pinned to the checkout by the `<checkout>` prompt block. |
+| `orchestrator-worktree` | GSD-driven | GSD creates the Fossil checkout (`gsd_run checkout create`), then process-spawns the executor bound to it via the resolved `exec` argv/cwd. GSD performs every merge and cleanup. |
 | `none` | none | Plans run inline, sequentially (unchanged). |
 
 Fail-closed is the invariant: an undeclared, unknown, or unresolvable isolation declaration
-degrades to `none`, never to an unsafe parallel path. A `harness-worktree` host with no
-declared flag, and an `orchestrator-worktree` host whose exec descriptor does not resolve,
-both degrade to `none` rather than dispatching executors that only believe they are isolated.
+degrades to `none`, never to an unsafe parallel path. A checkout that `gsd_run checkout create`
+refuses, and an `orchestrator-worktree` host whose exec descriptor does not resolve, both stop the
+wave (or degrade to `none`) rather than dispatching executors that only believe they are isolated.
 
-## harness-worktree — pass the host flag
+## harness-worktree — GSD creates the checkout, the subagent tool dispatches into it
 
-Read the flag once before dispatching; it is descriptor data, never hardcoded per runtime:
+The harness's own isolation primitive (`isolation="worktree"` on Claude Code) only works for git
+repositories, so it is **never** passed for a Fossil project. GSD creates the checkout and the host's
+subagent tool runs the executor inside it. Run this per plan, **one plan at a time** (each
+`checkout create` makes a branch and a `fossil open`; serializing them keeps the repository's SQLite
+lock uncontended), immediately before that plan's `Agent()` dispatch, substituting `{plan_id}` as the
+dispatch prompt does:
 
 ```bash
-# The flag is the host's DESCRIPTOR, so it is read from the sentinel-free
-# `inspect-dispatch-isolation`. The re-record above already wrote it into the
-# sentinel with the mode (#3045: a forced `harness-worktree` keeps the host's
-# flag), so this read records nothing. A plain `query dispatch-isolation`
-# here would hold a per-plan degrade already recorded for another plan of
-# this run and answer `none` with no flag (#4904), stopping the whole wave.
-HARNESS_FLAG=$(gsd_run query inspect-dispatch-isolation --json 2>/dev/null \
-  | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.harnessFlag?j.harnessFlag:"")}catch{process.stdout.write("")}})')
-[ -n "$HARNESS_FLAG" ] || { echo "FATAL: runtime declares dispatch.isolation=harness-worktree but no harnessIsolationFlag — refusing to dispatch executors that would believe they are isolated." >&2; exit 1; }
+AGENT_ID="agent-p{plan_id}-$(date -u +%s)"
+CHECKOUT_BRANCH="gsd/{plan_id}"
+CHECKOUT_PATH=$(gsd_run checkout create \
+  --plan "{plan_id}" \
+  --branch "$CHECKOUT_BRANCH" \
+  --base "$EXPECTED_BASE" \
+  --manifest "$WAVE_CHECKOUT_MANIFEST" \
+  --agent-id "$AGENT_ID" \
+  --files "$PLAN_FILES" \
+  --deletions "$PLAN_DELETIONS" \
+  --pick checkout_path) || {
+    echo "FATAL: checkout create failed for plan {plan_id}" >&2
+    exit 1
+  }
+[ -n "$CHECKOUT_PATH" ] || { echo "FATAL: checkout create for plan {plan_id} returned no checkout_path" >&2; exit 1; }
+echo "CHECKOUT_PATH=$CHECKOUT_PATH"
+echo "CHECKOUT_BRANCH=$CHECKOUT_BRANCH"
 ```
 
-Substitute `$HARNESS_FLAG`'s value for the `{harnessFlag}` placeholder in the `Agent()` dispatch
-in `execute-phase.md` step 3 (on Claude Code it is literally `isolation="worktree"`).
+Substitute the printed `CHECKOUT_PATH` / `CHECKOUT_BRANCH` values for the `{checkout_path}` /
+`{checkout_branch}` placeholders of the `Agent()` prompt in `execute-phase.md` step 3. `checkout create
+--manifest` records the entry (`{agent_id, checkout_path, branch, expected_base, files_modified,
+declared_deletions}`) in `$WAVE_CHECKOUT_MANIFEST` itself, so **do not** also call `checkout
+record-agent` for these plans. The `<checkout>` block is the executor's ONLY isolation: every Bash call
+it makes starts with `cd "{checkout_path}" &&`, every Read/Edit/Write path is absolute under
+`{checkout_path}`, and it commits with `gsd_run vcs commit` from there (the path-guard hook enforces the
+checkout directory). Merge-back and cleanup are the manifest gauntlet of step 5.5
+(`gsd_run checkout cleanup-wave`).
 
-## orchestrator-worktree — GSD creates the worktree and spawns the executor
+## orchestrator-worktree — GSD creates the checkout and spawns the executor
 
-The host has no harness-native isolation primitive, so **GSD** creates each worktree and process-spawns the executor into it. Fan-out is OS-level (N processes), not the host's subagent tool. Per the Codex `workspace-write` sandbox constraint, **the orchestrator performs every git operation** — create, merge, cleanup; the spawned executor only edits files and commits inside its own worktree.
+The host has no harness-native isolation primitive, so **GSD** creates each Fossil checkout and process-spawns the executor into it. Fan-out is OS-level (N processes), not the host's subagent tool. Per the Codex `workspace-write` sandbox constraint, **the orchestrator performs every checkout operation** — create, merge, cleanup; the spawned executor only edits files and commits (`gsd_run vcs commit`) inside its own checkout. The checkout lives under the placement root `gsd_run checkout list --pick placement_root` (beside the main checkout, outside it), so a sandboxed host must allow writes there.
 
 **Resume-first guard (#4624).** The launching turn may end while external workers are still live — that is expected here, not an error. So before dispatching ANY plan in this section, sweep for workers a previous session left behind:
 
 ```bash
-gsd_run query worktree.worker-status --root "${ORCH_ROOT}/.claude/worktrees" 2>/dev/null || true
+gsd_run checkout worker-status --root "$(gsd_run checkout list --pick placement_root 2>/dev/null)" 2>/dev/null || true
 ```
 
 (An older installed shim without these verbs reports nothing here — its waves stay owned by the #3707 orphan sweep, as before.)
 
-Every entry with `needsReconciliation: true` (recorded running, process gone) is reconciled from its persisted record — SUMMARY + plan-scoped commits + branch state per `execute-phase/steps/completion-reconciliation.md`, merge if artifact-complete, preserve with recovery information otherwise — then marked with `worker-complete`. An entry that is still `running` with `pidAlive: true` is a live worker — wait on it or leave it running; its terminal state surfaces on the next sweep. One caution: pid reuse on a long-lived host can keep a dead worker reading as alive — when a running entry's `startedAt` is older than the executor timeout budget, inspect its log and worktree before trusting liveness. **Never re-dispatch a recorded plan, and never reconcile on narration alone.**
+Every entry with `needsReconciliation: true` (recorded running, process gone) is reconciled from its persisted record — SUMMARY + plan-scoped commits + branch state per `execute-phase/steps/completion-reconciliation.md`, merge if artifact-complete, preserve with recovery information otherwise — then marked with `worker-complete`. An entry that is still `running` with `pidAlive: true` is a live worker — wait on it or leave it running; its terminal state surfaces on the next sweep. One caution: pid reuse on a long-lived host can keep a dead worker reading as alive — when a running entry's `startedAt` is older than the executor timeout budget, inspect its log and checkout before trusting liveness. **Never re-dispatch a recorded plan, and never reconcile on narration alone.**
 
-Run the loop below once per runnable plan in the wave, **one plan at a time** (`git worktree add` races on `.git/config.lock`).
+Run the loop below once per runnable plan in the wave, **one plan at a time** (each `checkout create` makes a branch and a `fossil open`; serializing them keeps the repository's SQLite lock uncontended).
 
-**Before running each bash block below, substitute the plan's identifiers into it** exactly as you do for the `Agent()` prompt on the harness path: replace `{phase_dir}`, `{plan_file}`, `{plan_number}`, `{phase_number}`, `{plan_padded}`, `{plan_id}`, `{phase_name}`, `{project_rel}`, `{config_rel}`, `{prior_wave_summaries}`, `{worker_note}` and `{GSD_WS}` (your own `GSD_WS`: `--ws <name>`, or empty) wherever a bash block or the prompt template uses them with this plan's values. They are template placeholders, not shell variables. `$ORCH_ROOT` and `$EXPECTED_BASE` are real shell variables, already assigned earlier in this step; `$WAVE_WORKTREE_MANIFEST` was initialized above.
+**Before running each bash block below, substitute the plan's identifiers into it** exactly as you do for the `Agent()` prompt on the harness path: replace `{phase_dir}`, `{plan_file}`, `{plan_number}`, `{phase_number}`, `{plan_padded}`, `{plan_id}`, `{phase_name}`, `{project_rel}`, `{config_rel}`, `{prior_wave_summaries}`, `{worker_note}`, `{checkout_path}` and `{checkout_branch}` (the plan's checkout from `gsd_run checkout create`) and `{GSD_WS}` (your own `GSD_WS`: `--ws <name>`, or empty) wherever a bash block or the prompt template uses them with this plan's values. They are template placeholders, not shell variables. `$ORCH_ROOT` and `$EXPECTED_BASE` are real shell variables, already assigned earlier in this step; `$WAVE_CHECKOUT_MANIFEST` was initialized above.
 
-First build the executor prompt. It is the **same prompt text the harness path's `Agent()` call uses** — same executor identity, same execution context, same required-reading contract — with only the harness-only framing removed: drop the `<worktree_branch_check>` build-time embed note (this backend pins the base itself via `worktree create --base` and verifies it at merge) and the `<parallel_execution>` harness block (its SUMMARY-commit semantics ride inside the embedded `execute-plan.md` worktree mode). Keep `<objective>`, `<execution_context>`, `<required_reading>`, `${AGENT_SKILLS}`, and `<success_criteria>` from the harness prompt — substituting the worktree-specific `<execution_context>` framing below. The checkpoint gate rule (#3370, in `per-plan-executor-routing.md`) applies here too: add no prompt text refusing or overriding auto-approval for the default `gate="blocking"` — only `blocking-human` always surfaces.
+First build the executor prompt. It is the **same prompt text the harness path's `Agent()` call uses** — same executor identity, same execution context, same required-reading contract — with only the harness-only framing removed: drop the `<worktree_branch_check>` build-time embed note (this backend pins the base itself via `checkout create --base` and verifies it at merge) and the `<checkout>` cd-prefix rule (the process is spawned with its working directory set to the checkout) and the `<parallel_execution>` harness block (its SUMMARY-commit semantics ride inside the embedded `execute-plan.md` worktree mode). Keep `<objective>`, `<execution_context>`, `<required_reading>`, `${AGENT_SKILLS}`, and `<success_criteria>` from the harness prompt — substituting the checkout-specific `<execution_context>` framing below. The checkpoint gate rule (#3370, in `per-plan-executor-routing.md`) applies here too: add no prompt text refusing or overriding auto-approval for the default `gate="blocking"` — only `blocking-human` always surfaces.
 
-#3637: the process-spawned child has NO host subagent machinery — nothing loads the `gsd-executor` agent definition or the execute-plan workflow unless THIS prompt carries them. A short objective-only prompt forces the child to reconstruct its role from the repository (skill discovery, inference) and leaves it unaware of the gitignored-planning skip semantics, which is how executors ended up force-staging gitignored `SUMMARY.md` files to satisfy an unconditional commit criterion. Build-time embeds below are therefore MANDATORY, and the empty-prompt and placeholder checks after the read fail closed: if any embed source cannot be read, do NOT spawn a generic process and hope — halt the wave (the fail-closed check after `dispatch-isolation` handles the worktree teardown).
+#3637: the process-spawned child has NO host subagent machinery — nothing loads the `gsd-executor` agent definition or the execute-plan workflow unless THIS prompt carries them. A short objective-only prompt forces the child to reconstruct its role from the repository (skill discovery, inference) and leaves it unaware of the ignored-planning skip semantics, which is how executors ended up force-adding ignored `SUMMARY.md` files to satisfy an unconditional commit criterion. Build-time embeds below are therefore MANDATORY, and the empty-prompt and placeholder checks after the read fail closed: if any embed source cannot be read, do NOT spawn a generic process and hope — halt the wave (the fail-closed check after `dispatch-isolation` handles the checkout teardown).
 
 Create the prompt file for THIS plan; the block prints its path as `PROMPT_FILE=<path>`:
 
@@ -216,7 +238,7 @@ fi
 TDD_APPLICABLE="$_TDD_APPLICABLE_RAW"
 
 # The prompt file lives under ORCH_ROOT/.claude, inside every host's writable
-# root (the worktrees live there too). Its name is keyed by plan so the
+# root. It is removed again before the checkout is created, so the main checkout stays clean. Its name is keyed by plan so the
 # read-and-check block finds it by name pattern; leftover files of this plan are removed first.
 # The name carries this wave's manifest name, so two orchestrators in one checkout never touch
 # each other's file for the same phase and plan numbers. A prompt file a crashed wave left
@@ -227,45 +249,52 @@ TDD_APPLICABLE="$_TDD_APPLICABLE_RAW"
 # block finds no prompt file or more than one, or the file holds a NUL byte or cannot be read.
 # The guards that were already here keep exit 1.
 _PROMPT_PREFIX='gsd-executor-prompt'
-_PROMPT_STEM="${_PROMPT_PREFIX}-$(basename "$WAVE_WORKTREE_MANIFEST" .json)-{phase_number}-{plan_number}"
+_PROMPT_STEM="${_PROMPT_PREFIX}-$(basename "$WAVE_CHECKOUT_MANIFEST" .json)-{phase_number}-{plan_number}"
 mkdir -p "${ORCH_ROOT}/.claude" || { echo "FATAL: could not create ${ORCH_ROOT}/.claude for the executor prompt file of plan {plan_number}. Halting." >&2; exit 69; }
 find -H "${ORCH_ROOT}/.claude" -maxdepth 1 -name "${_PROMPT_PREFIX}-*" -mmin +1440 -exec rm -rf -- {} + 2>/dev/null || :
 find -H "${ORCH_ROOT}/.claude" -maxdepth 1 -type f -name "${_PROMPT_STEM}-??????" -exec rm -rf -- {} + || { echo "FATAL: could not remove a leftover executor prompt file of plan {plan_number} under ${ORCH_ROOT}/.claude. Halting." >&2; exit 69; }
 PROMPT_FILE=$(mktemp "${ORCH_ROOT}/.claude/${_PROMPT_STEM}-XXXXXX") || { echo "FATAL: could not create executor prompt file for plan {plan_number} (is ${ORCH_ROOT}/.claude writable?). Halting." >&2; exit 69; } # XXXXXX path-final on BSD/macOS (#1520)
+# The checkout path is fixed here, before the prompt is composed, so the prompt can pin it:
+# the placement root GSD uses for every executor checkout, plus this plan's id.
+CHECKOUT_PATH="$(gsd_run checkout list --pick placement_root)/{plan_id}" || { echo "FATAL: could not resolve the checkout placement root for plan {plan_number}. Halting." >&2; exit 1; }
 echo "PROMPT_FILE=$PROMPT_FILE"
 echo "TDD_APPLICABLE=$TDD_APPLICABLE"
+echo "CHECKOUT_PATH=$CHECKOUT_PATH"
 ```
 
-Write the template below to the `PROMPT_FILE` path block 1 printed, with your file-writing tool and never through the shell, every build-time embed and placeholder substituted. Resolve the conditional embed line of the template from the verdict line block 1 printed after `PROMPT_FILE=`: replace the whole line, its trailing `#` comment included, with `- tdd.md` when the verdict is `true` and with nothing otherwise, and never guess it. `mktemp` created that file empty, so a file tool that refuses to overwrite a file it has not read must read it first:
+Write the template below to the `PROMPT_FILE` path block 1 printed, with your file-writing tool and never through the shell, every build-time embed and placeholder substituted (`{checkout_path}` is the `CHECKOUT_PATH` value block 1 printed). Resolve the conditional embed line of the template from the verdict line block 1 printed after `PROMPT_FILE=`: replace the whole line, its trailing `#` comment included, with `- tdd.md` when the verdict is `true` and with nothing otherwise, and never guess it. `mktemp` created that file empty, so a file tool that refuses to overwrite a file it has not read must read it first:
 
 ```text
 <objective>
 Execute plan {plan_number} of phase {phase_number}-{phase_name}.
 [gsd:dispatch phase="{phase_number}" plan="{plan_id}"]
 Commit each task atomically. Create SUMMARY.md.
-Do NOT update STATE.md or ROADMAP.md — the orchestrator owns those writes after all worktree agents in the wave complete.
+Do NOT update STATE.md or ROADMAP.md — the orchestrator owns those writes after all checkout agents in the wave complete.
 </objective>
 <workstream>GSD_WS="{GSD_WS}"</workstream>
 
 <execution_context>
-You are the gsd-executor agent running in a git worktree GSD created for you.
-Your working directory IS that worktree. Do not cd elsewhere, and do not run
-any git command that targets the main checkout. Use normal git commits WITH
-hooks. Do NOT use --no-verify.
+You are the gsd-executor agent running in a Fossil checkout GSD created for you
+at {checkout_path} (its own branch; `.gsd-checkout.json` at its root names the
+main checkout). Your working directory IS that checkout. Do not cd elsewhere,
+and do not run any fossil or gsd_run vcs command that targets the main
+checkout. Commit each task with `gsd_run vcs commit --files … --message …
+--add-new --user clanker` (an explicit file list — Fossil has no staging
+index); commit hooks run, never bypass them.
 
 ORCHESTRATOR build-time embed (NOT a child-process runtime step): the files
 below were inlined verbatim into this prompt before you were spawned. If any
 section below is missing or truncated, stop and report it — do not improvise
 the executor workflow from repository search.
-- execute-plan.md (the executor workflow you run, including its worktree-mode
-  SUMMARY commit semantics and the gitignored-planning skip contract)
+- execute-plan.md (the executor workflow you run, including its checkout-mode
+  SUMMARY commit semantics and the ignored-planning skip contract)
 - summary.md template
 - checkpoints.md
 ${TDD_APPLICABLE ? "- tdd.md" : ""}  # #3990/#4265: only when this dispatch is TDD (plan type: tdd, a tdd="true" task, or workflow.tdd_mode config)
 - worktree-path-safety.md
 - agents/gsd-executor.md (the ROLE DEFINITION you are executing — its steps
-  0/0a/0b per-commit HEAD/cwd-drift/path-guard discipline applies to every
-  commit you make in this worktree, and its final_commit contract is the
+  0/0a/0b per-commit check-in/cwd-drift/path-guard discipline applies to every
+  commit you make in this checkout, and its final_commit contract is the
   authority for the skip semantics in <success_criteria>)
 
 (Inline the actual contents of each file above at compose time — this block
@@ -276,8 +305,8 @@ REQUIRED ORDER: Write SUMMARY.md, commit, then any narration.
 
 <required_reading>
 Read these files at execution start using the Read tool.
-First resolve repo root so every path is anchored:
-PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
+Your root is your checkout, pinned by the orchestrator (never re-derived from cwd):
+PROJECT_ROOT='{checkout_path}'
 - ${PROJECT_ROOT}/{phase_dir}/{plan_file} (Plan — THE plan you are executing)
 - ${PROJECT_ROOT}/{project_rel} (Project context — core value, requirements, evolution rules)
 - ${PROJECT_ROOT}/{config_rel} (Config, if exists)
@@ -301,9 +330,10 @@ ${AGENT_SKILLS}
 - [ ] Each task committed individually
 - [ ] SUMMARY.md created in the plan directory and committed — OR an
       intentional skip recorded (skipped_gitignored when .planning is
-      gitignored, skipped_commit_docs_false when commit_docs is disabled).
-      Never force-stage gitignored planning artifacts: git add -f on
-      .planning paths is forbidden. An intentional skip is a success path.
+      ignored by the repository's ignore-glob, skipped_commit_docs_false when
+      commit_docs is disabled). Never force-add ignored planning artifacts:
+      fossil add --force (or vcs commit --add-new) on ignored .planning paths
+      is forbidden. An intentional skip is a success path.
 - [ ] No modifications to shared orchestrator artifacts (the orchestrator handles all post-wave shared-file writes)
 </success_criteria>
 ```
@@ -317,7 +347,7 @@ Then read it back and check it:
 # glob error under bash or zsh. No match, or more than one, halts. The exit codes of
 # these halts are listed in block 1.
 _PROMPT_PREFIX='gsd-executor-prompt'
-_PROMPT_NAME="${_PROMPT_PREFIX}-$(basename "$WAVE_WORKTREE_MANIFEST" .json)-{phase_number}-{plan_number}-??????"
+_PROMPT_NAME="${_PROMPT_PREFIX}-$(basename "$WAVE_CHECKOUT_MANIFEST" .json)-{phase_number}-{plan_number}-??????"
 # Count the matches, not the lines of the output, so a newline in a path cannot read as two files.
 _PROMPT_HITS=$(find -H "${ORCH_ROOT}/.claude" -maxdepth 1 -type f -name "$_PROMPT_NAME" -exec printf x \; 2>/dev/null || :)
 if [ "${#_PROMPT_HITS}" -ne 1 ]; then
@@ -354,15 +384,15 @@ rm -rf -- "$PROMPT_FILE" || { echo "FATAL: could not remove the executor prompt 
 #       un-substituted persona marker); those strings surviving to spawn time
 #       mean the embeds were skipped and the child would hold instructions
 #       about files it never received — the milder recurrence of #3637.
-# These run BEFORE worktree creation, so a gate exit leaves nothing to tear
-# down; the post-dispatch-isolation fail-closed check governs the worktree
+# These run BEFORE checkout creation, so a gate exit leaves nothing to tear
+# down; the post-dispatch-isolation fail-closed check governs the checkout
 # itself once one exists.
 grep -q '<required_reading>' <<<"$EXECUTOR_PROMPT" || {
   echo "FATAL: executor prompt for plan {plan_number} is missing the required-reading contract — the template is truncated. Halting rather than spawning a generic process." >&2
   exit 1
 }
 grep -q 'skipped_gitignored' <<<"$EXECUTOR_PROMPT" || {
-  echo "FATAL: executor prompt for plan {plan_number} is missing the gitignored-planning skip semantics — executors without them force-stage planning artifacts (#3637). Halting." >&2
+  echo "FATAL: executor prompt for plan {plan_number} is missing the gitignored-planning skip semantics — executors without them force-add planning artifacts (#3637). Halting." >&2
   exit 1
 }
 grep -q 'Inline the actual contents' <<<"$EXECUTOR_PROMPT" && {
@@ -381,40 +411,40 @@ fi
 
 The prompt reaches the shell only as file contents read by `cat`, so apostrophes, `$(...)`, backticks and quotes in the template or in any spliced embed are never parsed or run; do not escape them. The read-back appends a sentinel `x` inside the command substitution and strips it, which keeps the trailing newlines `$(...)` would drop, so a CRLF, a BOM or trailing newlines the file tool writes reach the executor as written. A prompt file that holds a NUL byte halts instead, because a shell variable cannot carry one.
 
-Run the blocks in one shell, each as its own command: `$ORCH_ROOT`, `$EXPECTED_BASE` and `$WAVE_WORKTREE_MANIFEST` stay set, and `$EXECUTOR_PROMPT` from the read-and-check block reaches the spawn block. No path text is handed from block 1 to the read-and-check block: it finds the file by the same plan-keyed name pattern block 1 created it with.
+Run the blocks in one shell, each as its own command: `$ORCH_ROOT`, `$EXPECTED_BASE`, `$WAVE_CHECKOUT_MANIFEST` and `$CHECKOUT_PATH` stay set, and `$EXECUTOR_PROMPT` from the read-and-check block reaches the spawn block. No path text is handed from block 1 to the read-and-check block: it finds the file by the same plan-keyed name pattern block 1 created it with.
 
 The read-and-check block halts, after removing every match, when the name pattern matches no file or more than one. It reads the file without letting an unreadable file stop it before the FATAL message, and removes the file on every halt, the NUL halt included. On any other halt before the read-and-check block (an unreadable embed source, a failed write of `PROMPT_FILE`, a wave halt), run `rm -rf --` on the path block 1 printed before halting.
 
-Then create the worktree and resolve the spawn:
+Then create the checkout and resolve the spawn:
 
 ```bash
-# 1. Create the worktree. Bounded, manifest-recorded, fail-closed, and
-#    root-confined by the verb itself — never hand-roll `git worktree add`.
+# 1. Create the checkout. Manifest-recorded, fail-closed, and placed by the
+#    verb itself — never hand-roll `fossil open`.
 AGENT_ID="agent-p{plan_number}-$(date -u +%s)"
-WT_BRANCH="worktree-${AGENT_ID}"
-WT_PATH="${ORCH_ROOT}/.claude/worktrees/${AGENT_ID}"
-CREATE_JSON=$(gsd_run query worktree.create \
-  --manifest "$WAVE_WORKTREE_MANIFEST" \
-  --agent-id "$AGENT_ID" \
-  --path "$WT_PATH" \
-  --branch "$WT_BRANCH" \
+CHECKOUT_BRANCH="gsd/{plan_id}"
+CREATED_PATH=$(gsd_run checkout create \
+  --plan "{plan_id}" \
+  --path "$CHECKOUT_PATH" \
+  --branch "$CHECKOUT_BRANCH" \
   --base "$EXPECTED_BASE" \
-  --root "$ORCH_ROOT" \
+  --manifest "$WAVE_CHECKOUT_MANIFEST" \
+  --agent-id "$AGENT_ID" \
   --files "$PLAN_FILES" \
-  --deletions "$PLAN_DELETIONS" 2>&1) || {
-    echo "FATAL: worktree create failed for plan {plan_number}: $CREATE_JSON" >&2
+  --deletions "$PLAN_DELETIONS" \
+  --pick checkout_path) && [ -n "$CREATED_PATH" ] || {
+    echo "FATAL: checkout create failed for plan {plan_number}" >&2
     exit 1
   }
 
-# 2. Resolve the host's headless-exec argv for that worktree. Descriptor
+# 2. Resolve the host's headless-exec argv for that checkout. Descriptor
 #    data — command, args, cwd flag and prompt flag all come from the
-#    capability descriptor, so no host is named here. Scoped to this plan
+#    capability descriptor, so no host is named here. The cwd target is the checkout. Scoped to this plan
 #    (#6303), so a hold reaches it only through a `none` this plan's own
 #    caller recorded, which per-plan-worktree-gate.md replaces for a plan
 #    decided `true` (#4904); a held host answer is exec:null and halts below.
 EXEC_JSON=$(gsd_run query dispatch-isolation --json \
   --phase "${PHASE_NUMBER:-}" --plan "{plan_id}" \
-  --cwd-target "$WT_PATH" \
+  --cwd-target "$CHECKOUT_PATH" \
   --prompt "$EXECUTOR_PROMPT")
 # A non-null executorRuntime with a null fallback means the plan declared executor_runtime and the
 # route resolved the TARGET runtime's exec: follow execute-phase/steps/cross-runtime-executor-dispatch.md
@@ -425,52 +455,52 @@ EXEC_JSON=$(gsd_run query dispatch-isolation --json \
 # 3. MANDATORY fail-closed check. `dispatch-isolation` degrades to
 #    isolation:"none" / exec:null rather than exiting non-zero, so the
 #    command substitution above ALWAYS "succeeds" — the exit code proves
-#    nothing. A worktree already exists at this point (step 1 is a real side
+#    nothing. A checkout already exists at this point (step 1 is a real side
 #    effect), so an unusable exec must NOT be spawned and must NOT be left
 #    behind as an orphan: tear it down through the manifest-scoped cleanup
 #    and halt rather than silently running the wave unisolated.
 EXEC_OK=$(printf '%s' "$EXEC_JSON" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{const j=JSON.parse(s);process.stdout.write(j&&j.isolation==="orchestrator-worktree"&&j.exec&&j.exec.command?"true":"false")}catch{process.stdout.write("false")}})')
 if [ "$EXEC_OK" != "true" ]; then
-  echo "FATAL: could not resolve an orchestrator-exec invocation for plan {plan_number} after its worktree was created. The wave is halted rather than run unisolated. Retained for inspection: $WT_PATH (branch $WT_BRANCH, recorded in $WAVE_WORKTREE_MANIFEST) — run 'gsd_run query worktree.cleanup-wave --manifest \"$WAVE_WORKTREE_MANIFEST\"' to merge/clean it." >&2
+  echo "FATAL: could not resolve an orchestrator-exec invocation for plan {plan_number} after its checkout was created. The wave is halted rather than run unisolated. Retained for inspection: $CHECKOUT_PATH (branch $CHECKOUT_BRANCH, recorded in $WAVE_CHECKOUT_MANIFEST) — run 'gsd_run checkout cleanup-wave --manifest \"$WAVE_CHECKOUT_MANIFEST\"' to merge/clean it." >&2
   exit 1
 fi
 ```
 
-`--files` carries the plan's declared `files_modified` (the same `PLAN_FILES` the per-plan worktree gate extracts) so this backend routes through the SAME advisory scope-conformance check the Claude worktree path uses at merge (#2596) — one validation, both backends. It is advisory and never blocks; omitting it just skips the check.
+`--files` carries the plan's declared `files_modified` (the same `PLAN_FILES` the per-plan checkout gate extracts) so this backend routes through the SAME advisory scope-conformance check the subagent checkout path uses at merge (#2596) — one validation, both backends. It is advisory and never blocks; omitting it just skips the check.
 
-`--deletions` carries the plan's declared `files_deleted` (`PLAN_DELETIONS`, extracted alongside `PLAN_FILES`) so this backend also routes through the deletions guard's opt-in (#3003). Unlike `--files` this one is **not** advisory: omitting it leaves the guard blocking on any deletion at all, which would make a plan that declares a removal merge on the harness path and fail here. Every dispatch surface that records a worktree must pass it.
+`--deletions` carries the plan's declared `files_deleted` (`PLAN_DELETIONS`, extracted alongside `PLAN_FILES`) so this backend also routes through the deletions guard's opt-in (#3003). Unlike `--files` this one is **not** advisory: omitting it leaves the guard blocking on any deletion at all, which would make a plan that declares a removal merge on the harness path and fail here. Every dispatch surface that records a checkout must pass it.
 
-`worktree create` records the entry in `$WAVE_WORKTREE_MANIFEST` itself, so **do not** call `worktree.record-agent` for these plans — that verb is the harness-path counterpart, used because the harness creates the worktree behind GSD's back. Double-recording is deduped by path+branch, but the create verb is the single writer here.
+`checkout create --manifest` records the entry in `$WAVE_CHECKOUT_MANIFEST` itself, so **do not** call `checkout record-agent` for these plans — that verb exists only for a checkout some other tool made. Double-recording is deduped by path+branch, but the create verb is the single writer here.
 
-Spawn `EXEC_JSON`'s `command` + `args` as a background process with its working directory set to `EXEC_JSON.cwd`, capturing the PID (`WORKER_PID=$!`) and redirecting stdout+stderr into a per-worker log placed BESIDE the worktree — `${WT_PATH}.worker.log`, not inside it: cleanup removes the worktree, and the log plus the lifecycle record must survive it. The `cwd` is returned for **every** host, including those whose descriptor has no cwd flag (`cwdFlag: null`) and therefore bind through the process's own working directory — always set it, never assume the flag did the job. Launch from a shell that has `cd`'d into it (`cd "$cwd" && command args &`), not from a process API that only sets the child's working directory: OpenCode 2.x resolves its directory from `$PWD` and ignores a bare cwd change, so a stale inherited `$PWD` would bind the worker to the main checkout.
+Spawn `EXEC_JSON`'s `command` + `args` as a background process with its working directory set to `EXEC_JSON.cwd`, capturing the PID (`WORKER_PID=$!`) and redirecting stdout+stderr into a per-worker log placed BESIDE the checkout — `${CHECKOUT_PATH}.worker.log`, not inside it (inside, it would be an unmanaged file that blocks `checkout remove`): cleanup removes the checkout, and the log plus the lifecycle record must survive it. The `cwd` is returned for **every** host, including those whose descriptor has no cwd flag (`cwdFlag: null`) and therefore bind through the process's own working directory — always set it, never assume the flag did the job. Launch from a shell that has `cd`'d into it (`cd "$cwd" && command args &`), not from a process API that only sets the child's working directory: OpenCode 2.x resolves its directory from `$PWD` and ignores a bare cwd change, so a stale inherited `$PWD` would bind the worker to the main checkout.
 
 **Record the launch before any wait (#4624).** A bare background `wait` left the wave with no durable lifecycle: when the orchestrator's turn ended first, a finished worker sat undiscovered and a blocked one sat unreported, and a resumed session had nothing to recover from. Immediately after the spawn — before waiting on anything — persist the launch identity and result location:
 
 ```bash
-WORKER_LOG="${WT_PATH}.worker.log"
-gsd_run query worktree.worker-record \
-  --path "$WT_PATH" \
+WORKER_LOG="${CHECKOUT_PATH}.worker.log"
+gsd_run checkout worker-record \
+  --path "$CHECKOUT_PATH" \
   --pid "$WORKER_PID" \
   --plan "{plan_number}" \
   --summary-path "{phase_dir}/{plan_padded}-SUMMARY.md" \
   --log-file "$WORKER_LOG" || {
-    echo "FATAL: worker launch not recorded for plan {plan_number} — either a running record already exists for this worktree (a resumed session dispatched it: reconcile that worker per completion-reconciliation.md, never spawn a second one) or the record write failed (surface the error output)." >&2
+    echo "FATAL: worker launch not recorded for plan {plan_number} — either a running record already exists for this checkout (a resumed session dispatched it: reconcile that worker per completion-reconciliation.md, never spawn a second one) or the record write failed (surface the error output)." >&2
     exit 1
   }
 ```
 
-**Wait until terminal, reconcile BEFORE recording the outcome (#4217/#4624).** Wait for the wave's executors to reach a terminal process state (`wait` on the captured PIDs, or poll `worktree.worker-status --root "${ORCH_ROOT}/.claude/worktrees"` and read `pidAlive`). While a worker's record is `running`, it is a reconciliation candidate the moment its process dies — a crash between classification and recording can never strand it. So the ordering is: run the **existing** artifact reconciliation (`execute-phase/steps/completion-reconciliation.md`) FIRST — SUMMARY + plan-scoped commits + branch state decide the outcome: a worker that exits 0 with no artifacts is not done, and one that exits non-zero with artifacts complete may still merge. Merge artifact-complete workers through the manifest-only gauntlet below; preserve a blocked/failed worktree untouched. Only then record the terminal outcome, carrying the recovery information:
+**Wait until terminal, reconcile BEFORE recording the outcome (#4217/#4624).** Wait for the wave's executors to reach a terminal process state (`wait` on the captured PIDs, or poll `gsd_run checkout worker-status --root "$(gsd_run checkout list --pick placement_root)"` and read `pidAlive`). While a worker's record is `running`, it is a reconciliation candidate the moment its process dies — a crash between classification and recording can never strand it. So the ordering is: run the **existing** artifact reconciliation (`execute-phase/steps/completion-reconciliation.md`) FIRST — SUMMARY + plan-scoped commits + branch state decide the outcome: a worker that exits 0 with no artifacts is not done, and one that exits non-zero with artifacts complete may still merge. Merge artifact-complete workers through the manifest-only gauntlet below; preserve a blocked/failed checkout untouched. Only then record the terminal outcome, carrying the recovery information:
 
 ```bash
-gsd_run query worktree.worker-complete --path "$WT_PATH" --exit-code "$WORKER_EXIT" \
+gsd_run checkout worker-complete --path "$CHECKOUT_PATH" --exit-code "$WORKER_EXIT" \
   --note "{worker_note}"
 ```
 
-`{worker_note}` carries the blocker description and the log path for a preserved worktree (`$WT_PATH.worker.log`), or is empty for a clean finish.
+`{worker_note}` carries the blocker description and the log path for a preserved checkout (`$CHECKOUT_PATH.worker.log`), or is empty for a clean finish.
 
-The executor never touches `STATE.md`/`ROADMAP.md`, and that guard needs no new code — `execute-plan` auto-detects worktree mode via the `IS_WORKTREE` (`.git`-is-a-file) primitive, which a GSD-created worktree trips identically to a harness-created one.
+The executor never touches `STATE.md`/`ROADMAP.md`, and that guard needs no new code — `execute-plan` auto-detects checkout mode via the `IS_WORKTREE` probe (a `.gsd-checkout.json` marker at the checkout root), which every GSD-created executor checkout carries, whichever isolation model dispatched it.
 
-Merge-back, validation, and cleanup are the **existing** gauntlet, unchanged: the serialized `worktree.cleanup-wave` merge loop that stops the wave and retains the worktree on conflict, and manifest-only cleanup (never glob-inferred). Because the manifest shape is identical, the orchestrator path reuses it verbatim.
+Merge-back, validation, and cleanup are the **existing** gauntlet, unchanged: the serialized `gsd_run checkout cleanup-wave` merge loop (in the main checkout: `fossil update trunk` + `fossil merge <branch>` + commit, per entry) that stops the wave and retains the checkout on conflict, and manifest-only cleanup (never glob-inferred). Because the manifest shape is identical, the orchestrator path reuses it verbatim.
 
-> **Declared-scope conformance (#2596):** ADR-1239 specifies that *both* isolation adapters route their merge through a check that each plan branch's committed diff stayed inside its declared `files_modified` scope. That check now exists, advisory-first, and is wired into **both** paths: this one passes `--files "$PLAN_FILES"` to `worktree create` above, the harness path passes it to `worktree record-agent`, and `cleanup-wave` runs the one comparison for both. A path outside the declared scope is reported in the result's `warnings` array; it does not block the merge. Promotion to a hard gate is a separate, disclosed change.
+> **Declared-scope conformance (#2596):** ADR-1239 specifies that *both* isolation adapters route their merge through a check that each plan branch's committed diff stayed inside its declared `files_modified` scope. That check now exists, advisory-first, and is wired into **both** paths: both pass `--files "$PLAN_FILES"` to `checkout create`, and `cleanup-wave` runs the one comparison for both. A path outside the declared scope is reported in the result's `warnings` array; it does not block the merge. Promotion to a hard gate is a separate, disclosed change.
 

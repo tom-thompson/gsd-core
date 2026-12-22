@@ -1,6 +1,6 @@
 # 如何执行阶段
 
-**目标：** 通过基于波次的并行执行来运行已规划的阶段，并将每个计划作为原子性 git 提交落地。
+**目标：** 通过基于波次的并行执行来运行已规划的阶段，并将每个计划作为原子性 Fossil 提交落地。
 
 **前置条件：** 该阶段至少有一个 `PLAN.md` 文件。如果规划尚未完成，请先运行 `/gsd-plan-phase N` —— 参见[规划阶段](plan-a-phase.md)。
 
@@ -27,7 +27,7 @@ Phase 1: Core middleware — 3 plans across 2 wave(s)
 | 2    | 01-03          | Express middleware wrapper |
 ```
 
-第 1 波次的计划并行运行（每个在独立的 git 工作树中）。第 2 波次等待所有第 1 波次提交合并后才开始。
+第 1 波次的计划并行运行（每个在独立的 Fossil checkout 中，分支为 `gsd/<phase>-<plan>`）。第 2 波次等待所有第 1 波次提交合并后才开始。
 
 关于底层代理协调模型，请参见[多代理编排](../explanation/multi-agent-orchestration.md)。
 
@@ -79,7 +79,7 @@ GSD Core 会跳过 `SUMMARY.md` 已存在的计划，并从第一个未完成的
 
 所有波次完成后，`STATE.md` 和 `ROADMAP.md` 会自动更新。`VERIFICATION.md` 仅在阶段完全完成时写入。
 
-Git 历史记录中每个任务会有一个提交（来自各执行器），随后是编排器的跟踪提交。
+Fossil 时间线中每个任务会有一个提交（来自各执行器），随后是编排器的跟踪提交。
 
 ---
 

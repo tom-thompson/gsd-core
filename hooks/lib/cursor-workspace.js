@@ -1,6 +1,6 @@
 // cursor-workspace.js — shared workspace resolution for Cursor lifecycle hooks (#2587).
 //
-// No `gsd-hook-version:` marker, deliberately — matching hooks/lib/git-cmd.js.
+// No `gsd-hook-version:` marker, deliberately — matching hooks/lib/vcs-cmd.js.
 // Neither copy path that stages hooks/lib/*.js substitutes the version
 // placeholder (copyLibDir stamps .sh files only), and the managed-hooks
 // staleness scan covers top-level hooks/ names, not hooks/lib/. A marker here

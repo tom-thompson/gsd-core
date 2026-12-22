@@ -73,9 +73,8 @@ Para integrar uma base de código existente antes de iniciar um novo milestone, 
 | `--validate` | `/gsd-quick` | Adicionar verificação de plano e verificação pós-execução |
 | `--chain` | `/gsd-discuss-phase` | Encadear automaticamente discuss → plan → execute sem pausas |
 | `--skip-research` | `/gsd-plan-phase` | Pular agentes de pesquisa quando o domínio já é familiar |
-| `--draft` | `/gsd-ship` | Criar um PR como rascunho em vez de pronto para revisão |
 
-Para a referência completa de comandos com todas as flags, consulte [`docs/COMMANDS.md`](COMMANDS.md). Para opções de configuração (perfis de modelo, agentes de workflow, branching git), consulte [`docs/CONFIGURATION.md`](CONFIGURATION.md).
+Para a referência completa de comandos com todas as flags, consulte [`docs/COMMANDS.md`](COMMANDS.md). Para opções de configuração (perfis de modelo, agentes de workflow, branching `vcs.*`, armazenamento de planejamento, tickets), consulte [`docs/CONFIGURATION.md`](CONFIGURATION.md).
 
 ---
 
@@ -114,7 +113,7 @@ Para a referência completa de comandos com todas as flags, consulte [`docs/COMM
              │  └──────────┬─────────┘    │
              │             │              │
              │  ┌──────────▼─────────┐    │
-             │  │ /gsd-ship          │    │  <- Create PR (optional)
+             │  │ /gsd-ship          │    │  <- Merge to trunk + sync
              │  └──────────┬─────────┘    │
              │             │              │
              │     Next Phase?────────────┘
@@ -330,9 +329,9 @@ As threads podem ser promovidas a fases (`/gsd-phase`) ou itens de backlog (`/gs
 
 Workstreams e workspaces fornecem isolamento, mas em níveis diferentes.
 
-**Workstreams** compartilham a mesma base de código e histórico git, mas isolam artefatos de planejamento — mais leves, bons para trabalhar em múltiplas áreas de milestone simultaneamente. Consulte [Trabalhar em paralelo com workstreams](how-to/work-in-parallel-with-workstreams.md).
+**Workstreams** compartilham a mesma base de código e histórico Fossil, mas isolam artefatos de planejamento — mais leves, bons para trabalhar em múltiplas áreas de milestone simultaneamente. Consulte [Trabalhar em paralelo com workstreams](how-to/work-in-parallel-with-workstreams.md).
 
-**Workspaces** criam worktrees de repositório separados com seus próprios `.planning/` — mais pesados, para isolamento de feature branch ou multi-repositório. Consulte [Isolar trabalho com workspaces](how-to/isolate-work-with-workspaces.md).
+**Workspaces** criam checkouts Fossil (ou clones) separados com seus próprios `.planning/` — mais pesados, para isolamento de feature branch ou multi-repositório. Consulte [Isolar trabalho com workspaces](how-to/isolate-work-with-workspaces.md).
 
 | Comando                            | Propósito                                                     |
 | ---------------------------------- | ------------------------------------------------------------- |
@@ -429,7 +428,7 @@ A etapa de revisão se encaixa após a execução e antes do UAT:
 ## Referência de comandos e configuração
 
 - **Referência de comandos:** consulte [`docs/COMMANDS.md`](COMMANDS.md) para flags, subcomandos e exemplos de cada comando estável.
-- **Referência de configuração:** consulte [`docs/CONFIGURATION.md`](CONFIGURATION.md) para o esquema completo do `config.json`, tabela de perfis de modelo, estratégias de branching git e configurações de segurança.
+- **Referência de configuração:** consulte [`docs/CONFIGURATION.md`](CONFIGURATION.md) para o esquema completo do `config.json`, tabela de perfis de modelo, estratégias de branching (`vcs.*`) e configurações de segurança.
 - **Modo Discuss:** consulte [`docs/workflow-discuss-mode.md`](workflow-discuss-mode.md) para o modo entrevista vs suposições.
 
 ---
@@ -447,7 +446,7 @@ claude --dangerously-skip-permissions
 /gsd-plan-phase 1           # Research + plan + verify
 /gsd-execute-phase 1        # Parallel execution
 /gsd-verify-work 1          # Manual UAT
-/gsd-ship 1                 # Create PR from verified work
+/gsd-ship 1                 # Merge verified work into trunk, fossil sync
 /gsd-ui-review 1            # Visual audit (frontend phases)
 /clear
 /gsd-progress --next                   # Auto-detect and run next step
@@ -766,7 +765,7 @@ Mude para o perfil `inherit`: `/gsd-config --profile inherit`. Isso faz com que 
 
 ### Trabalhando em um projeto sensível/privado
 
-Defina `commit_docs: false` durante `/gsd-new-project` ou via `/gsd-settings`. Adicione `.planning/` ao seu `.gitignore`.
+Com `planning.store: "wiki"` (padrão em projetos Fossil novos), os documentos de planejamento ficam no wiki do Fossil e `.planning/` é um espelho local ignorado: nada de planejamento entra no checkout. Com `planning.store: "files"`, defina `commit_docs: false` durante `/gsd-new-project` ou via `/gsd-settings` e adicione `.planning` ao `ignore-glob` do Fossil (`.fossil-settings/ignore-glob` ou `fossil settings ignore-glob`). Se `.planning/` já tiver sido commitado, execute `fossil forget .planning`, adicione o glob e faça check-in. Um `.gitignore` não tem efeito em projetos Fossil.
 
 ### Uma atualização do GSD sobrescreveu minhas alterações locais
 
@@ -778,29 +777,28 @@ Consulte [docs/manual-update.md](../manual-update.md) para um procedimento de at
 
 ### Diagnósticos de workflow (`/gsd-forensics`)
 
-Quando um workflow falha de forma não óbvia, execute `/gsd-forensics` para gerar um relatório de diagnóstico cobrindo anomalias de histórico git, integridade de artefatos e inconsistências de estado. A saída vai para `.planning/forensics/`.
+Quando um workflow falha de forma não óbvia, execute `/gsd-forensics` para gerar um relatório de diagnóstico cobrindo anomalias de histórico do Fossil, checkouts de executor órfãos, integridade de artefatos e inconsistências de estado. A saída vai para `.planning/forensics/`.
 
 ### Subagente executor recebe "Permission denied" em comandos Bash
 
 Adicione os padrões necessários ao `~/.claude/settings.json`. Padrões principais necessários para todas as stacks:
 
 ```json
-"Bash(git add:*)",
-"Bash(git commit:*)",
-"Bash(git merge:*)",
-"Bash(git worktree:*)",
-"Bash(git rebase:*)",
-"Bash(git reset:*)",
-"Bash(git checkout:*)",
-"Bash(git switch:*)",
-"Bash(git restore:*)",
-"Bash(git stash:*)",
-"Bash(git rm:*)",
-"Bash(git mv:*)",
-"Bash(git fetch:*)",
-"Bash(git cherry-pick:*)",
-"Bash(git apply:*)",
-"Bash(gh:*)"
+"Bash(fossil add:*)",
+"Bash(fossil commit:*)",
+"Bash(fossil merge:*)",
+"Bash(fossil open:*)",
+"Bash(fossil close:*)",
+"Bash(fossil update:*)",
+"Bash(fossil revert:*)",
+"Bash(fossil stash:*)",
+"Bash(fossil forget:*)",
+"Bash(fossil mv:*)",
+"Bash(fossil branch:*)",
+"Bash(fossil tag:*)",
+"Bash(fossil sync:*)",
+"Bash(fossil wiki:*)",
+"Bash(fossil ticket:*)"
 ```
 
 **Permissões por projeto:** adicione o mesmo bloco `permissions.allow` ao `.claude/settings.local.json` na raiz do seu projeto em vez de `~/.claude/settings.json`.
@@ -823,7 +821,7 @@ Para desativar a execução paralela completamente: `/gsd-settings` → defina `
 | Problema                                    | Solução                                                                       |
 | ------------------------------------------- | ----------------------------------------------------------------------------- |
 | Contexto perdido / nova sessão              | `/gsd-resume-work` ou `/gsd-progress`                                         |
-| Fase deu errado                             | `git revert` dos commits da fase, depois replanejar                           |
+| Fase deu errado                             | `/gsd-undo --phase NN` (reverte os check-ins da fase), depois replanejar      |
 | Precisa mudar o escopo                      | `/gsd-phase` (padrão), `/gsd-phase --insert` ou `/gsd-phase --remove`         |
 | Algo quebrou                                | `/gsd-debug "description"` (adicione `--diagnose` para análise sem correções) |
 | STATE.md fora de sincronia                  | `state validate` e depois `state sync`                                        |

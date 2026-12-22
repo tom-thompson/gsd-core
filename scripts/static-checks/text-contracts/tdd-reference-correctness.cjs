@@ -63,10 +63,10 @@ module.exports = {
 
     tdd
       .has(/Unexpected GREEN in RED phase/, 'tdd.md must carry the fail-fast rule')
-      .has(/git log --oneline -E --grep/, 'tdd.md must carry the git-log gate validation script')
+      .has(/gsd_run vcs log --limit \d+ --raw \| grep -E/, 'tdd.md must carry the vcs-log gate validation script')
       .has(/## TDD Gate Compliance/, 'tdd.md must carry the TDD Gate Compliance SUMMARY.md contract');
     ctx.doc('agents/gsd-executor.md')
-      .lacks(/git log --oneline -E --grep/, 'gsd-executor.md must not restate the git-log gate validation script: it lives only in tdd.md')
+      .lacks(/gsd_run vcs log --limit \d+ --raw \| grep -E/, 'gsd-executor.md must not restate the vcs-log gate validation script: it lives only in tdd.md')
       .lacks(/If a test passes unexpectedly during RED, STOP/, 'gsd-executor.md must not restate the fail-fast rule prose: it lives only in tdd.md');
   },
 };

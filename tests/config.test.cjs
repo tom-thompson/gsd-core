@@ -171,8 +171,8 @@ describe('config-ensure-section command', () => {
     assert.strictEqual(typeof config.model_profile, 'string');
     assert.strictEqual(typeof config.commit_docs, 'boolean');
     assert.strictEqual(typeof config.parallelization, 'boolean');
-    assert.ok(config.git && typeof config.git === 'object', 'git should be an object');
-    assert.strictEqual(typeof config.git.branching_strategy, 'string');
+    assert.ok(config.vcs && typeof config.vcs === 'object', 'git should be an object');
+    assert.strictEqual(typeof config.vcs.branching_strategy, 'string');
     assert.ok(config.workflow && typeof config.workflow === 'object', 'workflow should be an object');
     assert.strictEqual(typeof config.workflow.research, 'boolean');
     assert.strictEqual(typeof config.workflow.plan_check, 'boolean');
@@ -311,14 +311,14 @@ describe('config-set command', () => {
     assert.strictEqual(config.workflow.use_worktrees, false);
   });
 
-  test('sets git.base_branch for non-main default branches', () => {
+  test('sets vcs.base_branch for non-main default branches', () => {
     writeConfig(tmpDir, {});
 
-    const result = runGsdTools('config-set git.base_branch master', tmpDir);
+    const result = runGsdTools('config-set vcs.base_branch master', tmpDir);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const config = readConfig(tmpDir);
-    assert.strictEqual(config.git.base_branch, 'master');
+    assert.strictEqual(config.vcs.base_branch, 'master');
   });
 
   test('sets intel.enabled to opt into the intel subsystem', () => {
@@ -348,9 +348,9 @@ describe('config-set command', () => {
   });
 });
 
-// ─── config-set git.protected_branches (#3552) ──────────────────────────────
+// ─── config-set vcs.protected_branches (#3552) ──────────────────────────────
 
-describe('config-set git.protected_branches (#3552)', () => {
+describe('config-set vcs.protected_branches (#3552)', () => {
   let tmpDir;
 
   beforeEach(() => {
@@ -365,18 +365,18 @@ describe('config-set git.protected_branches (#3552)', () => {
   test('accepts and persists multiple non-empty branch names', () => {
     const branches = ['develop', 'next'];
     const result = runGsdTools(
-      ['config-set', 'git.protected_branches', JSON.stringify(branches)],
+      ['config-set', 'vcs.protected_branches', JSON.stringify(branches)],
       tmpDir,
     );
 
     assert.ok(result.success, `Command failed: ${result.error}`);
-    assert.deepStrictEqual(readConfig(tmpDir).git.protected_branches, branches);
+    assert.deepStrictEqual(readConfig(tmpDir).vcs.protected_branches, branches);
   });
 
   test('rejects invalid shapes and preserves the previous list', () => {
     const previous = ['develop', 'next'];
     const seed = runGsdTools(
-      ['config-set', 'git.protected_branches', JSON.stringify(previous)],
+      ['config-set', 'vcs.protected_branches', JSON.stringify(previous)],
       tmpDir,
     );
     assert.ok(seed.success, `Seed failed: ${seed.error}`);
@@ -392,7 +392,7 @@ describe('config-set git.protected_branches (#3552)', () => {
 
     for (const invalidValue of invalidValues) {
       const result = runGsdTools(
-        ['config-set', 'git.protected_branches', JSON.stringify(invalidValue)],
+        ['config-set', 'vcs.protected_branches', JSON.stringify(invalidValue)],
         tmpDir,
       );
       assert.strictEqual(
@@ -401,7 +401,7 @@ describe('config-set git.protected_branches (#3552)', () => {
         `Expected rejection for ${JSON.stringify(invalidValue)}, got: ${result.output}`,
       );
       assert.deepStrictEqual(
-        readConfig(tmpDir).git.protected_branches,
+        readConfig(tmpDir).vcs.protected_branches,
         previous,
         `Rejected value ${JSON.stringify(invalidValue)} must not change the prior list`,
       );
@@ -410,24 +410,24 @@ describe('config-set git.protected_branches (#3552)', () => {
 
   test('is absent by default and null removes the configured list', () => {
     assert.ok(
-      !Object.prototype.hasOwnProperty.call(readConfig(tmpDir).git, 'protected_branches'),
+      !Object.prototype.hasOwnProperty.call(readConfig(tmpDir).vcs, 'protected_branches'),
       'config-ensure-section must not add a protected_branches default',
     );
 
     const setResult = runGsdTools(
-      ['config-set', 'git.protected_branches', '["develop","next"]'],
+      ['config-set', 'vcs.protected_branches', '["develop","next"]'],
       tmpDir,
     );
     assert.ok(setResult.success, `Set failed: ${setResult.error}`);
 
     const unsetResult = runGsdTools(
-      ['config-set', 'git.protected_branches', 'null'],
+      ['config-set', 'vcs.protected_branches', 'null'],
       tmpDir,
     );
     assert.ok(unsetResult.success, `Unset failed: ${unsetResult.error}`);
     assert.ok(
-      !Object.prototype.hasOwnProperty.call(readConfig(tmpDir).git, 'protected_branches'),
-      'git.protected_branches must be absent after unset',
+      !Object.prototype.hasOwnProperty.call(readConfig(tmpDir).vcs, 'protected_branches'),
+      'vcs.protected_branches must be absent after unset',
     );
   });
 
@@ -437,7 +437,7 @@ describe('config-set git.protected_branches (#3552)', () => {
     fs.mkdirSync(path.join(ambientHome, '.gsd'));
     fs.writeFileSync(
       path.join(ambientHome, '.gsd', 'defaults.json'),
-      JSON.stringify({ git: { protected_branches: ['release'] } }),
+      JSON.stringify({ vcs: { protected_branches: ['release'] } }),
     );
     const controlDir = createTempProject();
     const seededDir = createTempProject();
@@ -451,10 +451,10 @@ describe('config-set git.protected_branches (#3552)', () => {
     // Positive control: an unsandboxed seed must pick up the canary, or the
     // assertion below would pass without proving anything.
     assert.ok(control.success, `Control seed failed: ${control.error}`);
-    assert.deepStrictEqual(readConfig(controlDir).git.protected_branches, ['release']);
+    assert.deepStrictEqual(readConfig(controlDir).vcs.protected_branches, ['release']);
     assert.ok(seeded.success, `Seed failed: ${seeded.error}`);
     assert.ok(
-      !Object.prototype.hasOwnProperty.call(readConfig(seededDir).git, 'protected_branches'),
+      !Object.prototype.hasOwnProperty.call(readConfig(seededDir).vcs, 'protected_branches'),
       'seedProjectConfig must not inherit protected_branches from the ambient defaults.json',
     );
   });
@@ -530,20 +530,20 @@ describe('config-get command', () => {
     });
   });
 
-  test('gets git.base_branch after it is set', () => {
-    runGsdTools('config-set git.base_branch master', tmpDir);
-    const result = runGsdTools('config-get git.base_branch', tmpDir);
+  test('gets vcs.base_branch after it is set', () => {
+    runGsdTools('config-set vcs.base_branch master', tmpDir);
+    const result = runGsdTools('config-get vcs.base_branch', tmpDir);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const output = JSON.parse(result.output);
     assert.strictEqual(output, 'master');
   });
 
-  test('errors for git.base_branch when not explicitly set', () => {
-    // Default config from config-ensure-section does not include git.base_branch,
+  test('errors for vcs.base_branch when not explicitly set', () => {
+    // Default config from config-ensure-section does not include vcs.base_branch,
     // so config-get should return "Key not found" — this triggers auto-detect
     // fallback in the workflow (origin/HEAD detection).
-    const result = runGsdTools('config-get git.base_branch', tmpDir);
+    const result = runGsdTools('config-get vcs.base_branch', tmpDir);
     assert.strictEqual(result.success, false);
     assert.ok(
       result.error.includes('Key not found'),
@@ -596,10 +596,10 @@ describe('config-new-project command', () => {
     assert.strictEqual(typeof config.brave_search, 'boolean');
 
     // git section present with all three keys
-    assert.ok(config.git && typeof config.git === 'object', 'git section should exist');
-    assert.strictEqual(config.git.branching_strategy, 'none');
-    assert.strictEqual(config.git.phase_branch_template, 'gsd/phase-{phase}-{slug}');
-    assert.strictEqual(config.git.milestone_branch_template, 'gsd/{milestone}-{slug}');
+    assert.ok(config.vcs && typeof config.vcs === 'object', 'git section should exist');
+    assert.strictEqual(config.vcs.branching_strategy, 'none');
+    assert.strictEqual(config.vcs.phase_branch_template, 'gsd/phase-{phase}-{slug}');
+    assert.strictEqual(config.vcs.milestone_branch_template, 'gsd/{milestone}-{slug}');
 
     // workflow section present with all keys
     assert.ok(config.workflow && typeof config.workflow === 'object', 'workflow section should exist');
@@ -641,7 +641,7 @@ describe('config-new-project command', () => {
     assert.strictEqual(config.workflow.verifier, true);
     assert.strictEqual(config.workflow.nyquist_validation, false);
     // Defaults still present for non-chosen keys
-    assert.strictEqual(config.git.branching_strategy, 'none');
+    assert.strictEqual(config.vcs.branching_strategy, 'none');
     assert.strictEqual(typeof config.search_gitignored, 'boolean');
   });
 
@@ -654,8 +654,8 @@ describe('config-new-project command', () => {
     assert.strictEqual(config.commit_docs, true);
     assert.strictEqual(config.parallelization, true);
     assert.strictEqual(config.search_gitignored, false);
-    assert.ok(config.git && typeof config.git === 'object');
-    assert.strictEqual(config.git.branching_strategy, 'none');
+    assert.ok(config.vcs && typeof config.vcs === 'object');
+    assert.strictEqual(config.vcs.branching_strategy, 'none');
     assert.ok(config.workflow && typeof config.workflow === 'object');
     assert.strictEqual(config.workflow.nyquist_validation, true);
     assert.strictEqual(config.workflow.auto_advance, false);
@@ -791,7 +791,7 @@ describe('config-new-project — refuses what config-set refuses (#5268)', () =>
     { key: 'workflow.human_verify_mode', cli: 'never', json: 'never' },
     { key: 'workflow.security_asvs_level', cli: '9', json: 9 },
     { key: 'workflow.drift_threshold', cli: '0', json: 0 },
-    { key: 'git.create_tag', cli: 'yes', json: 'yes' },
+    { key: 'vcs.create_tag', cli: 'yes', json: 'yes' },
     { key: 'hooks.context_warning_threshold', cli: '0', json: 0 },
     { key: 'plan_review.source_grounding_authority', cli: 'bogus', json: 'bogus' },
     { key: 'statusline.state_format', cli: 'wide', json: 'wide' },
@@ -1127,7 +1127,7 @@ describe('config-new-project — refuses what config-set refuses (#5268)', () =>
   // Choices are JSON-typed: config-set parses the text "true" to a boolean and
   // "5" to a number, while a JSON string stays a string and is held to the
   // key's typed rule. The documented difference from config-set, pinned.
-  for (const [keyPath, text] of [['workflow.research', 'true'], ['git.create_tag', 'false'], ['context_window', '5'], ['workflow.security_asvs_level', '2']]) {
+  for (const [keyPath, text] of [['workflow.research', 'true'], ['vcs.create_tag', 'false'], ['context_window', '5'], ['workflow.security_asvs_level', '2']]) {
     test(`a string where ${keyPath} takes a ${text === 'true' || text === 'false' ? 'boolean' : 'number'} is refused, though config-set coerces the same text`, () => {
       const viaSet = runGsdTools(['config-set', keyPath, text], projectDir());
       assert.ok(viaSet.success, `positive control: config-set must accept ${keyPath} ${text}: ${viaSet.error}`);
@@ -1408,13 +1408,13 @@ describe('config-set <key> null — unset/clear (#2046)', () => {
   });
 
   test('idempotent: config-set <never-set key> null succeeds with no crash and no key written', () => {
-    const result = runGsdTools('config-set git.base_branch null', tmpDir);
+    const result = runGsdTools('config-set vcs.base_branch null', tmpDir);
     assert.ok(result.success, `Command failed: ${result.error}`);
 
     const config = readConfig(tmpDir);
     assert.ok(
-      !config.git || !Object.prototype.hasOwnProperty.call(config.git, 'base_branch'),
-      'git.base_branch must not be present after unsetting a key that was never set'
+      !config.vcs || !Object.prototype.hasOwnProperty.call(config.vcs, 'base_branch'),
+      'vcs.base_branch must not be present after unsetting a key that was never set'
     );
   });
 
@@ -2899,13 +2899,13 @@ describe('#6124 — config-set workflow._auto_chain_active false does not dirty 
 'use strict';
 
 /**
- * #3086 — git.create_tag config gate for milestone tagging.
+ * #3086 — vcs.create_tag config gate for milestone tagging.
  *
  * Tests:
- *   A. Default value: fresh project returns `true` for git.create_tag
+ *   A. Default value: fresh project returns `true` for vcs.create_tag
  *   B. config-set false → config-get returns false
  *   C. Invalid value (e.g. "maybe") is rejected by schema validator
- *   D. complete-milestone.md workflow contains the <config-check> gate for git.create_tag
+ *   D. complete-milestone.md workflow contains the <config-check> gate for vcs.create_tag
  */
 
 const { describe, test } = require('node:test');
@@ -2923,11 +2923,11 @@ const WORKFLOW_PATH = path.join(
   'complete-milestone.md',
 );
 
-describe('#5231: git.commit_timeout_ms config key', () => {
+describe('#5231: vcs.commit_timeout_ms config key', () => {
   test('fresh project: config-get returns the 30000 default', (t) => {
     const tmpDir = createTempProject('gsd-5231-default-');
     t.after(() => cleanup(tmpDir));
-    const r = runGsdTools(['config-get', 'git.commit_timeout_ms'], tmpDir, homeSandboxEnv(tmpDir));
+    const r = runGsdTools(['config-get', 'vcs.commit_timeout_ms'], tmpDir, homeSandboxEnv(tmpDir));
     assert.ok(r.success, `config-get failed:\n${r.error}`);
     assert.strictEqual(r.output.trim(), '30000');
   });
@@ -2939,15 +2939,15 @@ describe('#5231: git.commit_timeout_ms config key', () => {
     const stored = () => {
       const raw = fs.readFileSync(path.join(tmpDir, '.planning', 'config.json'), 'utf8');
       const parsed = JSON.parse(raw);
-      assert.ok(parsed && typeof parsed.git === 'object' && parsed.git !== null, `no git object in config.json: ${raw}`);
-      return parsed.git.commit_timeout_ms;
+      assert.ok(parsed && typeof parsed.vcs === 'object' && parsed.vcs !== null, `no git object in config.json: ${raw}`);
+      return parsed.vcs.commit_timeout_ms;
     };
     // [value, accepted?] — 0/1/2 around the floor, ceiling-1/ceiling/ceiling+1 (3600000), then non-integers and non-numbers.
     const cases = [['60000', true], ['1', true], ['0', false], ['2', true], ['3599999', true], ['3600000', true],
       ['3600001', false], ['9007199254740991', false], ['9007199254740992', false], ['-1', false], ['abc', false], ['1500.5', false], ['', false], [' ', false]];
     let last;
     for (const [value, ok] of cases) {
-      const r = runGsdTools(['--json-errors', 'config-set', 'git.commit_timeout_ms', value], tmpDir, env);
+      const r = runGsdTools(['--json-errors', 'config-set', 'vcs.commit_timeout_ms', value], tmpDir, env);
       if (ok) {
         assert.ok(r.success, `'${value}' should be accepted:\n${r.error}`);
         last = Number(value);
@@ -2960,45 +2960,45 @@ describe('#5231: git.commit_timeout_ms config key', () => {
       assert.strictEqual(stored(), last, `after '${value}' the stored value must be the last accepted number`);
       assert.strictEqual(typeof stored(), 'number');
     }
-    assert.strictEqual(runGsdTools(['config-get', 'git.commit_timeout_ms'], tmpDir, env).output.trim(), '3600000');
+    assert.strictEqual(runGsdTools(['config-get', 'vcs.commit_timeout_ms'], tmpDir, env).output.trim(), '3600000');
   });
 
   test('config-set null deletes the key and config-get returns the default again', (t) => {
     const tmpDir = createTempProject('gsd-5231-null-');
     t.after(() => cleanup(tmpDir));
     const env = homeSandboxEnv(tmpDir);
-    assert.ok(runGsdTools(['config-set', 'git.commit_timeout_ms', '60000'], tmpDir, env).success);
-    const r = runGsdTools(['config-set', 'git.commit_timeout_ms', 'null'], tmpDir, env);
+    assert.ok(runGsdTools(['config-set', 'vcs.commit_timeout_ms', '60000'], tmpDir, env).success);
+    const r = runGsdTools(['config-set', 'vcs.commit_timeout_ms', 'null'], tmpDir, env);
     assert.ok(r.success, `config-set null failed:\n${r.error}`);
     const raw = fs.readFileSync(path.join(tmpDir, '.planning', 'config.json'), 'utf8');
     const parsed = JSON.parse(raw);
     assert.ok(parsed && typeof parsed === 'object', `config.json is not an object: ${raw}`);
-    const git = parsed.git ?? {};
+    const git = parsed.vcs ?? {};
     assert.ok(!('commit_timeout_ms' in git), 'the key must be gone from config.json');
-    assert.strictEqual(runGsdTools(['config-get', 'git.commit_timeout_ms'], tmpDir, env).output.trim(), '30000');
+    assert.strictEqual(runGsdTools(['config-get', 'vcs.commit_timeout_ms'], tmpDir, env).output.trim(), '30000');
   });
 
   test('config-get prints the stored value raw for an invalid hand-edited value (own or root-inherited)', (t) => {
     const tmpDir = createTempProject('gsd-5231-handedit-');
     t.after(() => cleanup(tmpDir));
-    fs.writeFileSync(path.join(tmpDir, '.planning', 'config.json'), JSON.stringify({ git: { commit_timeout_ms: 0 } }));
-    const own = runGsdToolsCaptured(['config-get', 'git.commit_timeout_ms'], tmpDir, homeSandboxEnv(tmpDir));
+    fs.writeFileSync(path.join(tmpDir, '.planning', 'config.json'), JSON.stringify({ vcs: { commit_timeout_ms: 0 } }));
+    const own = runGsdToolsCaptured(['config-get', 'vcs.commit_timeout_ms'], tmpDir, homeSandboxEnv(tmpDir));
     assert.strictEqual(own.exitCode, 0, own.stderr);
     assert.strictEqual(own.stdout.trim(), '0');
     fs.mkdirSync(path.join(tmpDir, '.planning', 'workstreams', 'ws'), { recursive: true });
-    const inh = runGsdToolsCaptured(['config-get', 'git.commit_timeout_ms'], tmpDir, { ...homeSandboxEnv(tmpDir), GSD_WORKSTREAM: 'ws' });
+    const inh = runGsdToolsCaptured(['config-get', 'vcs.commit_timeout_ms'], tmpDir, { ...homeSandboxEnv(tmpDir), GSD_WORKSTREAM: 'ws' });
     assert.strictEqual(inh.exitCode, 0, inh.stderr);
     assert.strictEqual(inh.stdout.trim(), '0');
   });
 });
 
-describe('#3086: git.create_tag config key', () => {
-  test('A. fresh project: config-get git.create_tag returns true (default)', (t) => {
+describe('#3086: vcs.create_tag config key', () => {
+  test('A. fresh project: config-get vcs.create_tag returns true (default)', (t) => {
     const tmpDir = createTempProject('gsd-3086-default-');
     t.after(() => cleanup(tmpDir));
 
-    const result = runGsdTools(['config-get', 'git.create_tag'], tmpDir, homeSandboxEnv(tmpDir));
-    assert.ok(result.success, `config-get git.create_tag failed:\n${result.error}`);
+    const result = runGsdTools(['config-get', 'vcs.create_tag'], tmpDir, homeSandboxEnv(tmpDir));
+    assert.ok(result.success, `config-get vcs.create_tag failed:\n${result.error}`);
     assert.strictEqual(
       result.output.trim(),
       'true',
@@ -3006,14 +3006,14 @@ describe('#3086: git.create_tag config key', () => {
     );
   });
 
-  test('B. config-set git.create_tag false → config-get returns false', (t) => {
+  test('B. config-set vcs.create_tag false → config-get returns false', (t) => {
     const tmpDir = createTempProject('gsd-3086-set-false-');
     t.after(() => cleanup(tmpDir));
 
-    const setResult = runGsdTools(['config-set', 'git.create_tag', 'false'], tmpDir, homeSandboxEnv(tmpDir));
-    assert.ok(setResult.success, `config-set git.create_tag false failed:\n${setResult.error}`);
+    const setResult = runGsdTools(['config-set', 'vcs.create_tag', 'false'], tmpDir, homeSandboxEnv(tmpDir));
+    assert.ok(setResult.success, `config-set vcs.create_tag false failed:\n${setResult.error}`);
 
-    const getResult = runGsdTools(['config-get', 'git.create_tag'], tmpDir, homeSandboxEnv(tmpDir));
+    const getResult = runGsdTools(['config-get', 'vcs.create_tag'], tmpDir, homeSandboxEnv(tmpDir));
     assert.ok(getResult.success, `config-get after set failed:\n${getResult.error}`);
     assert.strictEqual(
       getResult.output.trim(),
@@ -3022,11 +3022,11 @@ describe('#3086: git.create_tag config key', () => {
     );
   });
 
-  test('C. config-set git.create_tag with invalid value "maybe" is rejected', (t) => {
+  test('C. config-set vcs.create_tag with invalid value "maybe" is rejected', (t) => {
     const tmpDir = createTempProject('gsd-3086-invalid-');
     t.after(() => cleanup(tmpDir));
 
-    const result = runGsdTools(['config-set', 'git.create_tag', 'maybe'], tmpDir, homeSandboxEnv(tmpDir));
+    const result = runGsdTools(['config-set', 'vcs.create_tag', 'maybe'], tmpDir, homeSandboxEnv(tmpDir));
     assert.ok(
       !result.success,
       `Expected config-set to fail for invalid value "maybe", but it succeeded`,
@@ -3035,30 +3035,30 @@ describe('#3086: git.create_tag config key', () => {
 
   test('D. complete-milestone.md gates git_tag behind state:git-create-tag (#2994: <config-check> hoisted into cmdInitCompleteMilestone)', () => {
     // #2994: the inline <config-check> (`gsd-tools.cjs query config-get
-    // git.create_tag ... || echo "true"`) that used to gate the git_tag step's
+    // vcs.create_tag ... || echo "true"`) that used to gate the git_tag step's
     // own inclusion was hoisted into `detectGitCreateTag` (src/init.cts),
     // consumed by the new `cmdInitCompleteMilestone` entry point and exposed
     // as the init-bundle's `git_create_tag` field / the `state:git-create-tag`
     // when= atom. The workflow markdown no longer contains a literal
-    // <config-check> block or `git.create_tag` string — it gates the whole
+    // <config-check> block or `vcs.create_tag` string — it gates the whole
     // git_tag step behind a gsd:section marker instead.
     const content = fs.readFileSync(WORKFLOW_PATH, 'utf8');
     assert.ok(
-      content.includes('<!-- gsd:section id="git-tag" when="state:git-create-tag" -->'),
+      content.includes('<!-- gsd:section id="vcs-tag" when="state:git-create-tag" -->'),
       'complete-milestone.md must gate the git_tag step behind the state:git-create-tag section marker',
     );
     assert.ok(
-      content.includes('gsd-core/workflows/complete-milestone/steps/git-tag.md'),
-      'complete-milestone.md must point the git-tag section at its step file',
+      content.includes('gsd-core/workflows/complete-milestone/steps/vcs-tag.md'),
+      'complete-milestone.md must point the vcs-tag section at its step file',
     );
 
     const stepFile = fs.readFileSync(
-      path.join(__dirname, '..', 'gsd-core', 'workflows', 'complete-milestone', 'steps', 'git-tag.md'),
+      path.join(__dirname, '..', 'gsd-core', 'workflows', 'complete-milestone', 'steps', 'vcs-tag.md'),
       'utf8',
     );
     assert.ok(
-      stepFile.includes('<step name="git_tag">') && stepFile.includes('git tag -a'),
-      'git-tag.md step file must contain the git_tag step body (git tag creation)',
+      stepFile.includes('<step name="vcs_tag">') && stepFile.includes('gsd_run vcs tag "v[X.Y]"'),
+      'vcs-tag.md step file must contain the vcs_tag step body (Fossil tag creation)',
     );
   });
 
@@ -3067,34 +3067,34 @@ describe('#3086: git.create_tag config key', () => {
   // but its EFFECT is observable through `init complete-milestone`'s
   // `git_create_tag` output field (wired at cmdInitCompleteMilestone,
   // gsd-core/bin/lib/init-command-router.cjs's 'complete-milestone' handler)
-  // -- driving the real CLI with git.create_tag set both ways proves
+  // -- driving the real CLI with vcs.create_tag set both ways proves
   // detectGitCreateTag resolves THAT config key specifically (not just that
   // config-get does, which tests A/B above already cover) without reading
   // init.cts's source text.
-  test('D2. init complete-milestone\'s git_create_tag field tracks the git.create_tag config key (behavioral form of detectGitCreateTag)', (t) => {
+  test('D2. init complete-milestone\'s git_create_tag field tracks the vcs.create_tag config key (behavioral form of detectGitCreateTag)', (t) => {
     const tmpDir = createTempProject('gsd-3086-detect-git-create-tag-');
     t.after(() => cleanup(tmpDir));
 
-    const setFalse = runGsdTools(['config-set', 'git.create_tag', 'false'], tmpDir, homeSandboxEnv(tmpDir));
-    assert.ok(setFalse.success, `config-set git.create_tag false failed:\n${setFalse.error}`);
+    const setFalse = runGsdTools(['config-set', 'vcs.create_tag', 'false'], tmpDir, homeSandboxEnv(tmpDir));
+    assert.ok(setFalse.success, `config-set vcs.create_tag false failed:\n${setFalse.error}`);
 
     const falseResult = runGsdTools(['init', 'complete-milestone'], tmpDir, homeSandboxEnv(tmpDir));
     assert.ok(falseResult.success, `init complete-milestone failed:\n${falseResult.error}`);
     assert.strictEqual(
       JSON.parse(falseResult.output).git_create_tag,
       false,
-      'init complete-milestone must report git_create_tag: false once git.create_tag is set false',
+      'init complete-milestone must report git_create_tag: false once vcs.create_tag is set false',
     );
 
-    const setTrue = runGsdTools(['config-set', 'git.create_tag', 'true'], tmpDir, homeSandboxEnv(tmpDir));
-    assert.ok(setTrue.success, `config-set git.create_tag true failed:\n${setTrue.error}`);
+    const setTrue = runGsdTools(['config-set', 'vcs.create_tag', 'true'], tmpDir, homeSandboxEnv(tmpDir));
+    assert.ok(setTrue.success, `config-set vcs.create_tag true failed:\n${setTrue.error}`);
 
     const trueResult = runGsdTools(['init', 'complete-milestone'], tmpDir, homeSandboxEnv(tmpDir));
     assert.ok(trueResult.success, `init complete-milestone failed:\n${trueResult.error}`);
     assert.strictEqual(
       JSON.parse(trueResult.output).git_create_tag,
       true,
-      'init complete-milestone must report git_create_tag: true once git.create_tag is set true',
+      'init complete-milestone must report git_create_tag: true once vcs.create_tag is set true',
     );
   });
 });
@@ -3237,8 +3237,12 @@ describe('ship.pr_body_sections config (#3167)', () => {
     assert.match(workflow, /\{phase_number\}[\s\S]*\{phase_name\}[\s\S]*\{phase_dir\}[\s\S]*\{base_branch\}[\s\S]*\{padded_phase\}/);
     assert.match(workflow, /User Stories & Acceptance Criteria/);
     assert.match(workflow, /Definition of Done/);
-    assert.match(workflow, /--body-file/);
-    assert.match(workflow, /trap 'rm -f "\$\{PR_BODY_FILE:-\}"' EXIT/);
+    // Fossil port: the ship note (merge check-in comment) goes through a temp file, not a PR body.
+    // ship.md loads the merge body from ship/steps/merge-and-sync.md (size budget).
+    assert.match(workflow, /ship\/steps\/merge-and-sync\.md/);
+    const mergeStep = readRepoFile('gsd-core/workflows/ship/steps/merge-and-sync.md');
+    assert.match(mergeStep, /SHIP_NOTE_FILE=\$\(mktemp/);
+    assert.match(mergeStep, /trap 'rm -f "\$\{SHIP_NOTE_FILE:-\}"' EXIT/);
   });
 
   test('default config and documentation describe ship.pr_body_sections', () => {
@@ -3539,7 +3543,7 @@ describe('bug #3212 execute-phase stall detection and safe resume', () => {
     assert.match(workflow, /EXECUTOR_STALL_THRESHOLD_MINUTES=.*executor\.stall_threshold_minutes/);
     assert.match(workflow, /DISPATCH_TS=/, 'execute-phase must record dispatch timestamp');
     assert.match(workflow, /EXPECTED_BRANCH=/, 'execute-phase must record expected branch');
-    assert.match(workflow, /git log "\$\{EXPECTED_BRANCH\}" --since="\$\{DISPATCH_TS\}"/, 'stall check must inspect branch commits since dispatch');
+    assert.match(workflow, /gsd_run vcs log --branch "\$\{EXPECTED_BRANCH\}"[\s\S]{0,200}newer than `\$\{DISPATCH_TS\}`/, 'stall check must inspect branch check-ins since dispatch');
     assert.match(workflow, /continue waiting/, 'stall warning must offer continue waiting');
     assert.match(workflow, /kill and retry/, 'stall warning must offer kill and retry');
     assert.match(workflow, /kill and switch to inline execution/, 'stall warning must offer inline fallback');
@@ -4316,8 +4320,8 @@ const LEAVES = {
   'workflow.security_asvs_level': orNull(fc.integer({ min: -1, max: 5 })),
   'workflow.drift_threshold': orNull(fc.integer({ min: -1, max: 3 })),
   'workflow.human_verify_mode': orNull(fc.constantFrom('mid-flight', 'end-of-phase', 'never')),
-  'git.create_tag': orNull(fc.oneof(fc.boolean(), fc.constant('yes'))),
-  'git.branching_strategy': orNull(fc.constantFrom('none', 'phase', 'milestone', 'sometimes')),
+  'vcs.create_tag': orNull(fc.oneof(fc.boolean(), fc.constant('yes'))),
+  'vcs.branching_strategy': orNull(fc.constantFrom('none', 'phase', 'milestone', 'sometimes')),
   'hooks.context_warning_threshold': orNull(fc.integer({ min: -1, max: 101 })),
   'review.default_reviewers': orNull(fc.subarray(['codex', 'Codex', 'gemini', 'not-a-reviewer'])),
   'ship.pr_body_sections': orNull(fc.constantFrom([], 'x', [{}])),

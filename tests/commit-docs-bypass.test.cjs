@@ -513,10 +513,11 @@ const { describe, test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { createTempGitProject, cleanup, runGsdTools } = require('./helpers.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-// #3145: class-norm timeout, not a per-suite value — see helpers/timeouts.cjs.
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { runGsdTools } = require('./helpers.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, headOf, withFossilEnv } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
+const vcs = require('../gsd-core/bin/lib/vcs.cjs');
 
 // Repo root resolution. This test file lives in `<repo>/tests/`. Use a single
 // parent reference (the established repo-wide pattern, e.g. tests/helpers.cjs
@@ -539,8 +540,11 @@ const COMMIT_REASON = Object.freeze({
   SKIPPED_GITIGNORED: 'skipped_gitignored',
 });
 
-function git(args, cwd) {
-  return gitOrThrow(args, { cwd, timeoutMs: GIT_TIMEOUT_MS });
+/** Paths fossil reports as pending ADDED under .planning/ — Fossil's counterpart of the staged set. */
+function addedPlanning(fx) {
+  const st = withFossilEnv(fx, () => vcs.status(fx.dir));
+  assert.ok(st.ok, st.reason);
+  return st.value.filter(f => f.status === 'ADDED' && f.path.startsWith('.planning/')).map(f => f.path);
 }
 
 describe('bug #3678 — executor must respect commit_docs:false', () => {
@@ -581,12 +585,15 @@ describe('bug #3678 — executor must respect commit_docs:false', () => {
     });
   });
 
-  describe('B — SDK behavior: commit_docs:false leaves repo state untouched', () => {
+  describe('B — SDK behavior: commit_docs:false leaves repo state untouched', { skip: skipUnless('fossil') }, () => {
     let tmpDir;
+    let fx;
+    const gsd = (args) => withFossilEnv(fx, () => runGsdTools(args, tmpDir));
 
     beforeEach(() => {
-      tmpDir = createTempGitProject();
-      // .planning/ already exists from createTempGitProject's setup.
+      fx = createFossilProject();
+      tmpDir = fx.dir;
+      // .planning/ already exists from createFossilProject's setup.
       // Set commit_docs to false on the config.
       const configPath = path.join(tmpDir, '.planning', 'config.json');
       let config = {};
@@ -604,13 +611,10 @@ describe('bug #3678 — executor must respect commit_docs:false', () => {
       fs.appendFileSync(statePath, '\n<!-- token edit for #3678 repro -->\n');
     });
 
-    afterEach(() => cleanup(tmpDir));
+    afterEach(() => cleanupFossilProject(fx));
 
     test('B1: commit returns committed:false with skipped envelope', () => {
-      const result = runGsdTools(
-        'commit "docs(test): noop" --files .planning/STATE.md',
-        tmpDir,
-      );
+      const result = gsd(['commit', 'docs(test): noop', '--files', '.planning/STATE.md']);
       assert.ok(result.success, `gsd-tools commit should exit 0 even when skipped: ${result.error || ''}`);
       const envelope = JSON.parse(result.output);
       assert.strictEqual(envelope.committed, false, 'committed must be false when commit_docs is false');
@@ -626,116 +630,56 @@ describe('bug #3678 — executor must respect commit_docs:false', () => {
       );
     });
 
-    test('B2: commit_docs:false leaves the git index empty (no .planning/ staged)', () => {
-      runGsdTools(
-        'commit "docs(test): noop" --files .planning/STATE.md',
-        tmpDir,
-      );
-      const stagedAll = git(['diff', '--cached', '--name-only'], tmpDir);
-      const stagedPlanning = stagedAll
-        .split(/\r?\n/)
-        .map(s => s.trim())
-        .filter(s => s.startsWith('.planning/'));
-      assert.deepStrictEqual(
-        stagedPlanning,
-        [],
-        'no .planning/ files should be staged when commit_docs is false',
-      );
+    test('B2: commit_docs:false adds nothing under .planning/ to the checkout', () => {
+      gsd(['commit', 'docs(test): noop', '--files', '.planning/STATE.md']);
+      assert.deepStrictEqual(addedPlanning(fx), [], 'no .planning/ file may be put under management when commit_docs is false');
     });
 
-    test('B3: commit_docs:false produces no new commits', () => {
-      const headBefore = git(['rev-parse', 'HEAD'], tmpDir).trim();
-      runGsdTools(
-        'commit "docs(test): noop" --files .planning/STATE.md',
-        tmpDir,
-      );
-      const headAfter = git(['rev-parse', 'HEAD'], tmpDir).trim();
-      assert.strictEqual(
-        headAfter,
-        headBefore,
-        'HEAD must not advance when commit_docs is false',
-      );
+    test('B3: commit_docs:false produces no new check-in', () => {
+      const headBefore = headOf(fx);
+      gsd(['commit', 'docs(test): noop', '--files', '.planning/STATE.md']);
+      assert.strictEqual(headOf(fx), headBefore, 'the checkout must not advance when commit_docs is false');
     });
   });
 
-  describe('G — gitignore auto-detect pins the other COMMIT_REASON member', () => {
-    // Parity anchor for #3585's Generative Fix Divergence finding: describe
-    // block B above behaviorally pins SKIPPED_COMMIT_DOCS_FALSE (an explicit
-    // `commit_docs: false` in config.json), but SKIPPED_GITIGNORED was pinned
-    // by nothing except the "keep in sync" comment on COMMIT_REASON above —
-    // production could rename that string and every existing test here would
-    // still pass. This block drives the OTHER path: `.planning/config.json`
-    // is left absent entirely (not present-with-key-unset — a present,
-    // even-empty config.json routes through loadConfigResolved's own
-    // gitignore auto-detect override, which resolves `commit_docs` to
-    // `false` and returns SKIPPED_COMMIT_DOCS_FALSE first, never reaching
-    // the gitignored reason), so `commit_docs` is never set anywhere and the
-    // skip is driven purely by `.gitignore` containing `.planning/`.
+  describe('G — ignore-glob auto-detect pins the other COMMIT_REASON member', { skip: skipUnless('fossil') }, () => {
+    // Parity anchor for #3585: block B pins SKIPPED_COMMIT_DOCS_FALSE; this
+    // drives the OTHER path. `.planning/config.json` is left absent entirely (a
+    // present config routes through the loader's own ignore auto-detect and
+    // returns SKIPPED_COMMIT_DOCS_FALSE first), so the skip is driven purely by
+    // the repository's ignore-glob matching `.planning`. The reason keeps its
+    // documented `skipped_gitignored` name (agents pattern-match on it).
     let tmpDir;
+    let fx;
+    const gsd = (args) => withFossilEnv(fx, () => runGsdTools(args, tmpDir));
 
     beforeEach(() => {
-      tmpDir = createTempGitProject();
-      // .planning/ already exists from createTempGitProject's setup, and no
-      // config.json is written — commit_docs is left completely absent.
-      const gitignorePath = path.join(tmpDir, '.gitignore');
-      fs.writeFileSync(gitignorePath, '.planning/\n');
-      git(['add', gitignorePath], tmpDir);
-      git(['commit', '-m', 'chore: add gitignore'], tmpDir);
-
-      const statePath = path.join(tmpDir, '.planning', 'STATE.md');
-      if (!fs.existsSync(statePath)) {
-        fs.writeFileSync(statePath, '---\nproject: test\n---\n# State\n');
-      }
-      fs.appendFileSync(statePath, '\n<!-- token edit for #3585 gitignore-auto-detect parity anchor -->\n');
+      fx = createFossilProject();
+      tmpDir = fx.dir;
+      // A bare directory glob: fossil.exe on Windows expands a `*` in its own argv.
+      fossilOrThrow(fx, ['settings', 'ignore-glob', '.planning']);
+      fs.writeFileSync(path.join(tmpDir, '.planning', 'STATE.md'), '---\nproject: test\n---\n# State\n');
     });
 
-    afterEach(() => cleanup(tmpDir));
+    afterEach(() => cleanupFossilProject(fx));
 
-    test('G1: commit returns skipped:true with reason SKIPPED_GITIGNORED (parity anchor for the enum member the comment claims is kept in sync)', () => {
-      const result = runGsdTools(
-        'commit "docs(test): noop" --files .planning/STATE.md',
-        tmpDir,
-      );
+    test('G1: commit returns skipped:true with reason SKIPPED_GITIGNORED', () => {
+      const result = gsd(['commit', 'docs(test): noop', '--files', '.planning/STATE.md']);
       assert.ok(result.success, `gsd-tools commit should exit 0 even when skipped: ${result.error || ''}`);
       const envelope = JSON.parse(result.output);
-      assert.strictEqual(envelope.skipped, true, 'envelope must carry skipped:true for the gitignore auto-detect path');
-      assert.strictEqual(
-        envelope.reason,
-        COMMIT_REASON.SKIPPED_GITIGNORED,
-        'reason must be the canonical skipped_gitignored code (frozen enum) — this is the '
-        + 'behavioral pin for the member describe block B never exercises',
-      );
+      assert.strictEqual(envelope.skipped, true, 'envelope must carry skipped:true for the ignore auto-detect path');
+      assert.strictEqual(envelope.reason, COMMIT_REASON.SKIPPED_GITIGNORED);
     });
 
-    test('G2: gitignore auto-detect skip leaves the git index empty (no .planning/ staged)', () => {
-      runGsdTools(
-        'commit "docs(test): noop" --files .planning/STATE.md',
-        tmpDir,
-      );
-      const stagedAll = git(['diff', '--cached', '--name-only'], tmpDir);
-      const stagedPlanning = stagedAll
-        .split(/\r?\n/)
-        .map(s => s.trim())
-        .filter(s => s.startsWith('.planning/'));
-      assert.deepStrictEqual(
-        stagedPlanning,
-        [],
-        'no .planning/ files should be staged when .planning/ is gitignored',
-      );
+    test('G2: the ignore auto-detect skip adds nothing under .planning/', () => {
+      gsd(['commit', 'docs(test): noop', '--files', '.planning/STATE.md']);
+      assert.deepStrictEqual(addedPlanning(fx), []);
     });
 
-    test('G3: gitignore auto-detect skip produces no new commits', () => {
-      const headBefore = git(['rev-parse', 'HEAD'], tmpDir).trim();
-      runGsdTools(
-        'commit "docs(test): noop" --files .planning/STATE.md',
-        tmpDir,
-      );
-      const headAfter = git(['rev-parse', 'HEAD'], tmpDir).trim();
-      assert.strictEqual(
-        headAfter,
-        headBefore,
-        'HEAD must not advance when .planning/ is gitignored',
-      );
+    test('G3: the ignore auto-detect skip produces no new check-in', () => {
+      const headBefore = headOf(fx);
+      gsd(['commit', 'docs(test): noop', '--files', '.planning/STATE.md']);
+      assert.strictEqual(headOf(fx), headBefore);
     });
   });
 
@@ -845,10 +789,11 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
 const fc = require('./helpers/fast-check-setup.cjs');
-const { cleanup, createTempGitProject, captureFdSync, isolateGitConfigEnv } = require('./helpers.cjs');
+const { captureFdSync } = require('./helpers.cjs');
 const { seedPhase } = require('./fixtures/index.cjs');
-const { gitOrThrow } = require('./helpers/git-fixture.cjs');
-const { GIT_TIMEOUT_MS } = require('./helpers/timeouts.cjs');
+const { skipUnless } = require('./helpers/bash-probe.cjs');
+const { createFossilProject, cleanupFossilProject, headOf } = require('./helpers/fossil-project.cjs');
+const { fossilOrThrow } = require('./helpers/fossil-repo.cjs');
 
 const commands = require('../gsd-core/bin/lib/commands.cjs');
 const { resolveProjectContext } = require('../gsd-core/bin/lib/project-context.cjs');
@@ -867,8 +812,17 @@ const {
   cmdCommit,
 } = commands;
 
-function git(args, cwd) {
-  return gitOrThrow(args, { cwd, timeoutMs: GIT_TIMEOUT_MS });
+/** process.env carries the fixture's FOSSIL_HOME/FOSSIL_USER for in-process fossil spawns; returns the restorer. */
+function useFossilEnv(fx) {
+  const saved = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+  process.env.FOSSIL_HOME = fx.home;
+  process.env.FOSSIL_USER = fx.user;
+  return () => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  };
 }
 
 function writeConfig(tmpDir, config) {
@@ -918,17 +872,18 @@ function runConfigSetExpectError(tmpDir, keyPath, value) {
   return payload;
 }
 
-describe('#3587 per-phase commit_docs override', () => {
+describe('#3587 per-phase commit_docs override', { skip: skipUnless('fossil') }, () => {
   let tmpDir;
-  let restoreGitConfig;
+  let fx;
+  let restoreFossilEnv;
 
   // A global core.excludesFile that lists `.planning` would gitignore every
   // fixture's `.planning/` and turn C3's and D3's commits into skips.
-  beforeEach(() => { restoreGitConfig = isolateGitConfigEnv(); tmpDir = createTempGitProject(); });
+  beforeEach(() => { fx = createFossilProject(); tmpDir = fx.dir; restoreFossilEnv = useFossilEnv(fx); });
   // Restore first: restoreGitConfig() puts every GIT_* variable back before it
   // removes anything, so a cleanup that throws cannot leave later suites on the
   // isolated git config.
-  afterEach(() => { restoreGitConfig(); cleanup(tmpDir); });
+  afterEach(() => { restoreFossilEnv(); cleanupFossilProject(fx); });
 
   // ── A: registration — the key must actually exist ──────────────────────
   describe('A: registration', () => {
@@ -1103,9 +1058,7 @@ describe('#3587 per-phase commit_docs override', () => {
     });
 
     test('C2: unsetPerPhaseIsByteIdenticalGitignored — no per-phase key, C unset, G=true skips with the pre-existing reason', () => {
-      fs.writeFileSync(path.join(tmpDir, '.gitignore'), '.planning/\n');
-      git(['add', '.gitignore'], tmpDir);
-      git(['commit', '-m', 'chore: gitignore'], tmpDir);
+      fossilOrThrow(fx, ['settings', 'ignore-glob', '.planning']);
       const statePath = path.join(tmpDir, '.planning', 'STATE.md');
       fs.writeFileSync(statePath, '# State\n');
       const envelope = runCommit(tmpDir, 'docs(test): noop', ['.planning/STATE.md']);
@@ -1118,10 +1071,10 @@ describe('#3587 per-phase commit_docs override', () => {
       writeConfig(tmpDir, {});
       const statePath = path.join(tmpDir, '.planning', 'STATE.md');
       fs.writeFileSync(statePath, '# State\n');
-      const headBefore = git(['rev-parse', 'HEAD'], tmpDir).trim();
+      const headBefore = headOf(fx);
       const envelope = runCommit(tmpDir, 'docs(test): noop', ['.planning/STATE.md']);
       assert.strictEqual(envelope.committed, true);
-      const headAfter = git(['rev-parse', 'HEAD'], tmpDir).trim();
+      const headAfter = headOf(fx);
       assert.notStrictEqual(headAfter, headBefore, 'a real commit must have been made');
     });
 
@@ -1159,16 +1112,15 @@ describe('#3587 per-phase commit_docs override', () => {
     test('D3: perPhaseEnableActuallyCommits — per-phase override ENABLES a commit under project commit_docs:false; the file lands', () => {
       writeConfig(tmpDir, { commit_docs: false, phase_commit_docs: { '03': true } });
       seedPhase(tmpDir, '03-widgets', { '03-PLAN.md': '# Plan\n' });
-      const headBefore = git(['rev-parse', 'HEAD'], tmpDir).trim();
+      const headBefore = headOf(fx);
       const envelope = runCommit(tmpDir, 'docs(test): plan', ['.planning/phases/03-widgets/03-PLAN.md']);
       assert.strictEqual(envelope.committed, true);
-      const headAfter = git(['rev-parse', 'HEAD'], tmpDir).trim();
+      const headAfter = headOf(fx);
       assert.notStrictEqual(headAfter, headBefore);
-      const committedFiles = git(['show', '--name-only', '--pretty=format:', 'HEAD'], tmpDir)
-        .split('\n').map((s) => s.trim()).filter(Boolean);
-      assert.ok(
-        committedFiles.includes('.planning/phases/03-widgets/03-PLAN.md'),
-        `expected the per-phase-enabled file to land in the commit; got: ${committedFiles.join(', ')}`,
+      assert.strictEqual(
+        fossilOrThrow(fx, ['cat', '.planning/phases/03-widgets/03-PLAN.md', '-r', 'current']),
+        '# Plan',
+        'expected the per-phase-enabled file to land in the check-in',
       );
     });
   });
@@ -1315,7 +1267,10 @@ describe('#3587 per-phase commit_docs override', () => {
   const assert = require('node:assert/strict');
   const fs = require('fs');
   const path = require('path');
-  const { cleanup, createTempGitProject, captureFdSync, runGsdTools, isolateConfigReadEnv } = require('./helpers.cjs');
+  const { cleanup, captureFdSync, runGsdTools, isolateConfigReadEnv } = require('./helpers.cjs');
+  const { skipUnless: skipUnlessTool } = require('./helpers/bash-probe.cjs');
+  const { createFossilProject: createFossilProj, cleanupFossilProject: cleanupFossilProj } = require('./helpers/fossil-project.cjs');
+  const { fossilOrThrow: fossilRun } = require('./helpers/fossil-repo.cjs');
   const configCli = require('../gsd-core/bin/lib/config.cjs');
   const { loadConfigResolved, CONFIG_REASON } = require('../gsd-core/bin/lib/config-loader.cjs');
 
@@ -1324,8 +1279,10 @@ describe('#3587 per-phase commit_docs override', () => {
     fs.writeFileSync(path.join(tmpDir, '.planning', 'config.json'), JSON.stringify(config, null, 2));
   }
 
-  describe('#5470 config-get commit_docs returns the runtime-resolved policy', () => {
+  describe('#5470 config-get commit_docs returns the runtime-resolved policy', { skip: skipUnlessTool('fossil') }, () => {
     let tmpDir;
+    let fx;
+    let savedFossilEnv;
     let gsdHome;
     let isolation;
 
@@ -1334,11 +1291,19 @@ describe('#3587 per-phase commit_docs override', () => {
     beforeEach(() => {
       isolation = isolateConfigReadEnv();
       gsdHome = isolation.gsdHome;
-      tmpDir = createTempGitProject();
+      fx = createFossilProj();
+      tmpDir = fx.dir;
+      savedFossilEnv = { FOSSIL_HOME: process.env.FOSSIL_HOME, FOSSIL_USER: process.env.FOSSIL_USER };
+      process.env.FOSSIL_HOME = fx.home;
+      process.env.FOSSIL_USER = fx.user;
     });
     afterEach(() => {
+      for (const [k, v] of Object.entries(savedFossilEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       isolation.restore();
-      cleanup(tmpDir);
+      cleanupFossilProj(fx);
     });
 
     function configGet(keyPath, defaultValue) {
@@ -1346,7 +1311,7 @@ describe('#3587 per-phase commit_docs override', () => {
     }
 
     function gitignorePlanning() {
-      fs.writeFileSync(path.join(tmpDir, '.gitignore'), '.planning/\n');
+      fossilRun(fx, ['settings', 'ignore-glob', '.planning']);
     }
 
     /** Runs fn with GSD_WORKSTREAM set, restoring the caller's value. */
@@ -1557,7 +1522,11 @@ describe('#3587 per-phase commit_docs override', () => {
     });
 
     test('multiRepo: true with detected sub-repos reads false through both keys', () => {
-      for (const name of ['app', 'lib']) fs.mkdirSync(path.join(tmpDir, name, '.git'), { recursive: true });
+      // A sub-repo is a directory holding a Fossil checkout database (detectSubRepos checks existence only).
+      for (const name of ['app', 'lib']) {
+        fs.mkdirSync(path.join(tmpDir, name), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, name, '.fslckout'), '');
+      }
       writeConfig(tmpDir, { multiRepo: true });
       assert.strictEqual(runtimeCommitDocs(), false);
       assert.strictEqual(configGet('commit_docs'), 'false');

@@ -1,6 +1,6 @@
 # Como executar uma fase
 
-**Objetivo:** Executar uma fase planejada por meio de execução paralela em ondas e registrar cada plano como um commit git atômico.
+**Objetivo:** Executar uma fase planejada por meio de execução paralela em ondas e registrar cada plano como check-ins atômicos no Fossil.
 
 **Pré-requisitos:** A fase deve ter pelo menos um arquivo `PLAN.md`. Se o planejamento ainda não foi concluído, execute `/gsd-plan-phase N` primeiro — consulte [Planejar uma fase](plan-a-phase.md).
 
@@ -27,7 +27,7 @@ Phase 1: Core middleware — 3 plans across 2 wave(s)
 | 2    | 01-03          | Express middleware wrapper |
 ```
 
-Os planos da Onda 1 são executados em paralelo (cada um em um worktree git isolado). A Onda 2 aguarda até que todos os commits da Onda 1 sejam mesclados.
+Os planos da Onda 1 são executados em paralelo (cada um em um checkout Fossil isolado). A Onda 2 aguarda até que todos os commits da Onda 1 sejam mesclados.
 
 Para o modelo de coordenação de agentes subjacente, consulte [Orquestração multi-agente](../explanation/multi-agent-orchestration.md).
 
@@ -79,7 +79,7 @@ Após a conclusão de todas as ondas, o diretório da fase contém:
 
 `STATE.md` e `ROADMAP.md` são atualizados automaticamente após a conclusão de todas as ondas. `VERIFICATION.md` é gerado somente quando a fase está totalmente completa.
 
-O histórico git exibirá um commit por tarefa (de cada executor), seguido de commits de rastreamento do orquestrador.
+O timeline do Fossil exibirá um check-in por tarefa (de cada executor), seguido de commits de rastreamento do orquestrador.
 
 ---
 
